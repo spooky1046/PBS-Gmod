@@ -157,6 +157,26 @@ LUA_FUNCTION( LoadSound )
     return 1;
 }
 
+// pbs.LoadSoundNow( name, bytes ) -> id (0 = failed), state: decodes on the calling thread.
+// For small files only (the Lua side keeps a per-frame budget).
+LUA_FUNCTION( LoadSoundNow )
+{
+    const char* name = LUA->CheckString( 1 );
+    unsigned int len = 0;
+    const char* bytes = LUA->GetString( 2, &len );
+    if ( !g_engine || !bytes || len == 0 )
+    {
+        LUA->PushNumber( 0 );
+        LUA->PushNumber( -2 );
+        return 2;
+    }
+    const std::vector<uint8_t> data( reinterpret_cast<const uint8_t*>( bytes ), reinterpret_cast<const uint8_t*>( bytes ) + len );
+    const pbs::SoundId id = g_engine->Sounds().DecodeNow( name, data );
+    LUA->PushNumber( id );
+    LUA->PushNumber( int( g_engine->Sounds().State( id ) ) );
+    return 2;
+}
+
 // pbs.SoundState( id ) -> state (1 ready, 0 pending, -1 failed, -2 unknown), error
 LUA_FUNCTION( SoundState )
 {
@@ -191,13 +211,15 @@ LUA_FUNCTION( SoundInfo )
     return 1;
 }
 
-// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay ) -> handle (0 = not played)
+// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay )
+//   -> handle (0 = not played), "ok" | "notready" | "notloaded" | "busy" | "queuefull"
 LUA_FUNCTION( Play )
 {
     if ( !g_engine )
     {
         LUA->PushNumber( 0 );
-        return 1;
+        LUA->PushString( "notready" );
+        return 2;
     }
     pbs::PlayParams p;
     p.sound = pbs::SoundId( LUA->CheckNumber( 1 ) );
@@ -209,8 +231,11 @@ LUA_FUNCTION( Play )
     p.flags = uint32_t( OptNumber( LUA, 11, 0.0f ) );
     p.loop = LUA->IsType( 12, Type::Bool ) && LUA->GetBool( 12 );
     p.speedOfSoundDelay = LUA->IsType( 13, Type::Bool ) && LUA->GetBool( 13 );
-    LUA->PushNumber( g_engine->Play( p ) );
-    return 1;
+    pbs::PlayResult result;
+    LUA->PushNumber( g_engine->Play( p, &result ) );
+    static const char* const kResults[] = { "ok", "notready", "notloaded", "busy", "queuefull" };
+    LUA->PushString( kResults[ int( result ) ] );
+    return 2;
 }
 
 // pbs.Update( handle, x, y, z, vx, vy, vz, volume, pitch )
@@ -321,6 +346,7 @@ LUA_FUNCTION( Stats )
     const pbs::EngineStats s = g_engine->Stats();
     LUA->PushNumber( s.activeVoices );          LUA->SetField( -2, "activeVoices" );
     LUA->PushNumber( s.rejectedVoices );        LUA->SetField( -2, "rejectedVoices" );
+    LUA->PushNumber( s.stolenVoices );          LUA->SetField( -2, "stolenVoices" );
     LUA->PushNumber( s.droppedCommands );       LUA->SetField( -2, "droppedCommands" );
     LUA->PushNumber( double( s.blocks ) );      LUA->SetField( -2, "blocks" );
     LUA->PushNumber( double( s.lateBlocks ) );  LUA->SetField( -2, "lateBlocks" );
@@ -443,7 +469,7 @@ GMOD_MODULE_OPEN()
     struct Entry { const char* name; CFunc fn; };
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
-        { "LoadSound", LoadSound }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
+        { "LoadSound", LoadSound }, { "LoadSoundNow", LoadSoundNow }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
         { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },

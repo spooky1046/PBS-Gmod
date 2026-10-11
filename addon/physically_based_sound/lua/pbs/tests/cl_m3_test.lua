@@ -18,6 +18,14 @@ hook.Add( "CreateMove", "pbs_m3_attack", function( cmd )
 	if ( SysTime() < attackUntil ) then cmd:SetButtons( bit.bor( cmd:GetButtons(), IN_ATTACK ) ) end
 end )
 
+-- Per-weapon trace: which sound names played locally, came from the server, or were dropped.
+local weapon
+local function TraceSound( what, name, entIndex )
+	if ( !weapon ) then return end
+	weapon[ what ] = weapon[ what ] or {}
+	weapon[ what ][ name ] = ( weapon[ what ][ name ] or 0 ) + 1
+end
+
 local watch
 hook.Add( "Think", "pbs_m3_flex", function()
 	if ( !watch ) then return end
@@ -47,12 +55,22 @@ net.Receive( "pbs_m3", function()
 	if ( cmd == "phase" ) then
 		local engine = PBS.module and PBS.module.Stats() or {}
 		Write( { phase = a, relay = table.Copy( PBS.Relay.stats ), voices = engine.activeVoices, refused = engine.rejectedVoices,
-			dropped = engine.droppedCommands, late = engine.lateBlocks, maxMs = engine.maxBlockMs, limiterDb = engine.limiterReductionDb,
+			dropped = engine.droppedCommands, late = engine.lateBlocks, stolen = engine.stolenVoices, soundMB = ( engine.soundMemoryBytes or 0 ) / 1e6, maxMs = engine.maxBlockMs, limiterDb = engine.limiterReductionDb,
 			ready = PBS.Engine.Ready(), vanilla = PBS.Engine.UseVanilla() } )
 	elseif ( cmd == "attack" ) then
 		attackUntil = SysTime() + b
 	elseif ( cmd == "ab" ) then
 		RunConsoleCommand( "pbs_ab", a )
+	elseif ( cmd == "weapon" ) then
+		weapon = { class = a }
+		PBS.Relay.trace = TraceSound
+	elseif ( cmd == "weapon_end" ) then
+		if ( weapon ) then
+			weapon.phase = "weapon"
+			Write( weapon )
+		end
+		weapon = nil
+		PBS.Relay.trace = nil
 	elseif ( cmd == "flex" ) then
 		watch = { index = tonumber( a ), stop = SysTime() + b, label = label, samples = 0, min = {}, max = {} }
 	end

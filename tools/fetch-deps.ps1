@@ -33,7 +33,7 @@ try {
         Remove-Item -Recurse -Force (Join-Path $gmb ".git")
     }
 
-    # miniaudio 0.11.25 (single header: device output plus WAV/MP3 decoding).
+    # miniaudio 0.11.25 (single header: device output plus WAV/MP3/FLAC decoding).
     $ma = Join-Path $third "miniaudio"
     if ($Force -or -not (Test-Path (Join-Path $ma "miniaudio.h"))) {
         New-Item -ItemType Directory -Force -Path $ma | Out-Null
@@ -41,6 +41,15 @@ try {
         Get-Verified "https://raw.githubusercontent.com/mackron/miniaudio/0.11.25/miniaudio.h" "ac7af4de748b7e26b777f37e01cee313a308a7296a3eb080e2906b320cc55c89" $f
         Copy-Item $f $ma
         Invoke-WebRequest -Uri "https://raw.githubusercontent.com/mackron/miniaudio/0.11.25/LICENSE" -OutFile (Join-Path $ma "LICENSE") -UseBasicParsing
+    }
+
+    # stb_vorbis 1.22 as shipped with miniaudio 0.11.25 (OGG decoding; MW Base uses OGG).
+    $vorbis = Join-Path $ma "extras\stb_vorbis.c"
+    if ($Force -or -not (Test-Path $vorbis)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $vorbis) | Out-Null
+        $f = Join-Path $tmp "stb_vorbis.c"
+        Get-Verified "https://raw.githubusercontent.com/mackron/miniaudio/0.11.25/extras/stb_vorbis.c" "4c7cb2ff1f7011e9d67950446b7eb9ca044f2e464d76bfbb0b84dd2e23e65636" $f
+        Copy-Item $f $vorbis
     }
 
     # Steam Audio 4.8.1 SDK: headers and the Windows x64 libraries only.

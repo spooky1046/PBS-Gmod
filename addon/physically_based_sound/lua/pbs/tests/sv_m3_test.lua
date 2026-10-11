@@ -110,7 +110,9 @@ local function Run()
 	-- 1. Host weapons: client-predicted shots.
 	for _, class in ipairs( Weapons( config.perBase or 2 ) ) do
 		Arm( ply, class ) Wait( 1.2 )
+		ToClient( "weapon", class )
 		ToClient( "attack", "", 1.2 ) Wait( 1.8 )
+		ToClient( "weapon_end" )
 	end
 	ply:StripWeapons()
 	Phase( "weapons_host" )

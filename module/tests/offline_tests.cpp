@@ -329,6 +329,58 @@ static void TestVoices( Rig& rig, SoundId shortNoise )
     rig.Render( 0.6f );
 }
 
+static void TestVoiceStealing( Rig& rig, SoundId noise )
+{
+    std::printf( "voice stealing\n" );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    rig.engine.StopAll();
+    rig.Render( 0.2f );
+    const auto before = rig.engine.Stats();
+
+    PlayParams far; far.sound = noise; far.position = { 3000.0f, 0.0f, 0.0f };
+    int started = 0;
+    for ( int i = 0; i < 64; i++ ) if ( rig.engine.Play( far ) ) started++;
+    Check( started == 64, Fmt( "64 distant voices fill the mix (%.0f)", double( started ) ) );
+
+    PlayParams near = far; near.position = { 50.0f, 0.0f, 0.0f }; near.level = 100;
+    PlayResult result;
+    Check( rig.engine.Play( near, &result ) != kNoVoice && result == PlayResult::Ok, "a loud nearby sound still starts when the mix is full" );
+    Check( rig.engine.Stats().stolenVoices - before.stolenVoices == 1, "one distant voice gave way for it" );
+
+    PlayParams farther = far; farther.position = { 4000.0f, 0.0f, 0.0f };
+    Check( rig.engine.Play( farther, &result ) == kNoVoice && result == PlayResult::Busy, "a sound quieter than everything playing is refused as busy" );
+
+    rig.Render( 0.1f );
+    Check( rig.engine.Stats().activeVoices == 64, Fmt( "the voice that gave way is gone after its fade (%.0f active)", double( rig.engine.Stats().activeVoices ) ) );
+
+    // Without rendering, voices that give way can't finish fading: the reserve limits how many
+    // can start at once.
+    int burst = 0;
+    for ( int i = 0; i < 40; i++ ) if ( rig.engine.Play( near ) ) burst++;
+    Check( burst == 32, Fmt( "a burst of loud sounds starts as many as the 32 reserve slots allow (%.0f)", double( burst ) ) );
+    rig.Render( 0.1f );
+    Check( rig.engine.Play( near ) != kNoVoice, "after the fades, loud sounds start again" );
+
+    // A loop slightly further away than 63 one-shots: the one-shots still give way first.
+    rig.engine.StopAll();
+    rig.Render( 0.1f );
+    PlayParams loop = far; loop.loop = true;
+    const VoiceHandle loopHandle = rig.engine.Play( loop );
+    PlayParams closer = far; closer.position = { 2900.0f, 0.0f, 0.0f };
+    for ( int i = 0; i < 63; i++ ) rig.engine.Play( closer );
+    PlayParams closest = far; closest.position = { 2800.0f, 0.0f, 0.0f };
+    rig.engine.Play( closest );
+    rig.Render( 0.1f );
+    rig.engine.Stop( loopHandle, 0.0f );
+    rig.Render( 0.05f );
+    Check( rig.engine.Stats().activeVoices == 63, "a loop is kept over slightly louder one-shots (one-shots give way first)" );
+
+    rig.engine.StopAll();
+    rig.Render( 0.2f );
+    Check( rig.engine.Stats().activeVoices == 0, "everything stops" );
+}
+
 static void TestSpeedOfSoundDelay( Rig& rig, SoundId click )
 {
     std::printf( "speed-of-sound delay\n" );
@@ -426,6 +478,9 @@ static void TestDecoding( Rig& rig )
         const bool ok = d && std::abs( int( d->frames ) - rig.rate / 2 ) < 64 && d->channels == c.channels;
         Check( ok, std::string( c.name ) + Fmt( " decodes to %.0f frames at 48 kHz", d ? double( d->frames ) : -1.0 ) );
     }
+    const SoundId now = rig.engine.Sounds().DecodeNow( "decode_now", MakeWav( Sine( 4800, 48000, 440.0f, 0.5f ), 1, 48000, 16, 1 ) );
+    Check( rig.engine.Sounds().State( now ) == SoundState::Ready, "a small WAV decoded on the spot is ready immediately" );
+    Check( rig.engine.Sounds().DecodeNow( "decode_now", {} ) == now, "decoding the same name again returns the same sound" );
     SoundId bad = rig.Load( "garbage", std::vector<uint8_t>( 100, 7 ) );
     Check( rig.engine.Sounds().State( bad ) == SoundState::Failed, "garbage data fails cleanly" );
 }
@@ -553,6 +608,7 @@ int main( int argc, char** argv )
     TestScaleAndDistance( rig, noise );
     TestLimiter( rig, loud );
     TestVoices( rig, shortNoise );
+    TestVoiceStealing( rig, noise );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

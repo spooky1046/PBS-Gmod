@@ -50,6 +50,10 @@ namespace pbs
         // Queue a decode. The same name returns the existing id. Called on the game thread.
         SoundId Request( const std::string& name, std::vector<uint8_t> bytes );
 
+        // Decode right away on the calling thread (small files, so a sound's first play isn't
+        // a miss). The same name returns the existing id, decoded or not.
+        SoundId DecodeNow( const std::string& name, const std::vector<uint8_t>& bytes );
+
         SoundState State( SoundId id ) const;
         std::string Error( SoundId id ) const;
 

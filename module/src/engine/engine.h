@@ -29,7 +29,8 @@ namespace pbs
     {
         int sampleRate = 48000;
         int frameSize = 256;        // samples per processing block (5.3 ms at 48 kHz)
-        int maxVoices = 64;
+        int maxVoices = 64;         // sounds heard at once; when full, the quietest gives way
+        int reserveVoices = 32;     // extra slots so voices that give way can fade out
         float limiterCeilingDb = -1.0f;
         bool openDevice = true;     // false for offline tests: call Render() yourself
     };
@@ -60,7 +61,8 @@ namespace pbs
     struct EngineStats
     {
         uint32_t activeVoices = 0;
-        uint32_t rejectedVoices = 0;    // no free slot
+        uint32_t rejectedVoices = 0;    // full, and the new sound was the quietest
+        uint32_t stolenVoices = 0;      // faded out to make room for a louder sound
         uint32_t droppedCommands = 0;   // command queue full
         uint64_t blocks = 0;
         uint64_t lateBlocks = 0;        // processing took longer than the block lasts
@@ -75,6 +77,15 @@ namespace pbs
         size_t soundMemoryBytes = 0;
     };
 
+    enum class PlayResult
+    {
+        Ok,
+        NotReady,       // engine not running
+        NotLoaded,      // sound not decoded (yet)
+        Busy,           // every voice is louder than the new sound
+        QueueFull,
+    };
+
     class Engine
     {
     public:
@@ -87,7 +98,7 @@ namespace pbs
 
         SoundBank& Sounds() { return m_sounds; }
 
-        VoiceHandle Play( const PlayParams& params );
+        VoiceHandle Play( const PlayParams& params, PlayResult* result = nullptr );
         void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
         void Stop( VoiceHandle voice, float fadeSeconds );
         void StopAll();
@@ -120,6 +131,8 @@ namespace pbs
         void ReleaseVoice( Voice& v );
         void DrainFreedSlots();
         bool PushCommand( const Command& c );
+        float Loudness( float volume, int level, bool loops, Vec3 position ) const;
+        void MarkStopping( uint32_t slot );
 
         EngineConfig m_config;
         bool m_initialised = false;
@@ -131,9 +144,24 @@ namespace pbs
 
         std::vector<std::unique_ptr<Voice>> m_voices;
 
-        // Game-thread view of which slots are free, and the generation counter per slot.
-        std::vector<uint16_t> m_generation;
-        std::vector<bool> m_slotBusy;
+        // Game-thread view of the slots: which are in use, and enough about each sound to
+        // pick the quietest one when every voice is taken.
+        struct SlotInfo
+        {
+            bool busy = false;
+            bool stopping = false;    // fading out or ended: doesn't count as heard
+            uint16_t generation = 0;
+            float volume = 1.0f;
+            int level = 75;
+            bool loops = false;
+            Vec3 position;
+            uint64_t order = 0;       // start order, older first when equally quiet
+        };
+        std::vector<SlotInfo> m_slots;
+        uint32_t m_heard = 0;         // busy and not stopping
+        uint64_t m_playOrder = 0;
+        ListenerState m_gameListener;
+        DistanceSettings m_gameDistance;
 
         std::unique_ptr<SpscQueue<Command, 4096>> m_commands;
         std::unique_ptr<SpscQueue<uint32_t, 1024>> m_freedSlots;
@@ -150,6 +178,7 @@ namespace pbs
         // Shared counters.
         std::atomic<uint32_t> m_activeVoices{ 0 };
         std::atomic<uint32_t> m_rejected{ 0 };
+        std::atomic<uint32_t> m_stolen{ 0 };
         std::atomic<uint32_t> m_dropped{ 0 };
         std::atomic<uint64_t> m_blocks{ 0 };
         std::atomic<uint64_t> m_lateBlocks{ 0 };

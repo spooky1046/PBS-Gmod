@@ -46,6 +46,41 @@ namespace pbs
         return id;
     }
 
+    SoundId SoundBank::DecodeNow( const std::string& name, const std::vector<uint8_t>& bytes )
+    {
+        SoundId id;
+        {
+            std::lock_guard<std::mutex> lock( m_mutex );
+            auto it = m_byName.find( name );
+            if ( it != m_byName.end() ) return it->second;
+            auto entry = std::make_unique<Entry>();
+            entry->name = name;
+            m_entries.push_back( std::move( entry ) );
+            id = SoundId( m_entries.size() );
+            m_byName[ name ] = id;
+        }
+
+        // Decoded outside the lock; the entry stays Pending (and unused) until it's done.
+        auto data = std::make_unique<SoundData>();
+        std::string error;
+        const bool ok = Decode( bytes, *data, error );
+
+        std::lock_guard<std::mutex> lock( m_mutex );
+        Entry& e = *m_entries[ id - 1 ];
+        if ( ok )
+        {
+            m_memoryBytes += data->samples.size() * sizeof( float );
+            e.data = std::move( data );
+            e.state = int( SoundState::Ready );
+        }
+        else
+        {
+            e.error = error;
+            e.state = int( SoundState::Failed );
+        }
+        return id;
+    }
+
     SoundState SoundBank::State( SoundId id ) const
     {
         std::lock_guard<std::mutex> lock( m_mutex );

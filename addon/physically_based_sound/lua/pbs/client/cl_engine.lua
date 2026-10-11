@@ -164,19 +164,23 @@ end )
 
 -- Play a Source sound name (soundscript or path, with sound characters) at a position.
 -- Returns a voice handle, or nil if the sound isn't loaded yet (caller falls back).
+-- Returns a handle, or nil and why: "busy" means every voice is louder than this sound, so
+-- it is dropped (as Source drops it when its channels are full); anything else means PBS
+-- can't play it yet and vanilla should.
 function Engine.Play( name, pos, vel, opts )
-	if ( !Engine.Ready() ) then return nil end
+	if ( !Engine.Ready() ) then return nil, "notready" end
 	opts = opts or {}
 	local wave, level, pitch, volume = PBS.Sounds.Resolve( name, opts.level or 75, opts.pitch or 100, opts.volume or 1 )
-	if ( !isstring( wave ) ) then return nil end
+	if ( !isstring( wave ) ) then return nil, "noname" end
 	local path, flags = PBS.Sounds.Parse( wave )
-	local id = PBS.Sounds.Get( path )
-	if ( !id ) then return nil end
+	local id = PBS.Sounds.Get( path, true )
+	if ( !id ) then return nil, "notloaded" end
 
 	vel = vel or vector_origin
-	local handle = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
+	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
 		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool() )
-	return handle != 0 and handle or nil
+	if ( handle == 0 ) then return nil, result or "notloaded" end
+	return handle
 end
 
 function Engine.Update( handle, pos, vel, volume, pitch )
@@ -189,10 +193,11 @@ function Engine.Stop( handle, fade )
 	if ( handle and PBS.engineReady ) then PBS.module.Stop( handle, fade or 0.05 ) end
 end
 
--- Preload so the first play isn't a miss.
+-- Preload so the first play isn't a miss (every wave a soundscript can pick).
 function Engine.Preload( name )
-	local wave = PBS.Sounds.Resolve( name, 75, 100, 1 )
-	if ( isstring( wave ) ) then PBS.Sounds.Get( ( PBS.Sounds.Parse( wave ) ) ) end
+	for _, wave in ipairs( PBS.Sounds.Waves( name ) ) do
+		if ( isstring( wave ) ) then PBS.Sounds.Get( ( PBS.Sounds.Parse( wave ) ) ) end
+	end
 end
 
 -- Length and loop information of a loaded sound (nil until it is decoded).

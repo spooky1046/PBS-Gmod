@@ -84,6 +84,7 @@ namespace pbs
         }
 
         constexpr int kTailBlocks = 4;   // ~20 ms for the HRTF filters to ring out
+        constexpr float kStealFadeSeconds = 0.015f;   // a voice giving way fades this fast (no click)
 
         inline float Hermite( float xm1, float x0, float x1, float x2, float t )
         {
@@ -129,7 +130,8 @@ namespace pbs
         }
 
         m_voices.clear();
-        for ( int i = 0; i < config.maxVoices; i++ )
+        const int slots = std::min( config.maxVoices + std::max( 0, config.reserveVoices ), 1024 );   // freed-slot queue holds 1024
+        for ( int i = 0; i < slots; i++ )
         {
             auto v = std::make_unique<Voice>();
             v->slot = uint32_t( i );
@@ -149,8 +151,8 @@ namespace pbs
             m_voices.push_back( std::move( v ) );
         }
 
-        m_generation.assign( config.maxVoices, 0 );
-        m_slotBusy.assign( config.maxVoices, false );
+        m_slots.assign( size_t( slots ), SlotInfo{} );
+        m_heard = 0;
         m_commands = std::make_unique<SpscQueue<Command, 4096>>();
         m_freedSlots = std::make_unique<SpscQueue<uint32_t, 1024>>();
         m_mixL.assign( config.frameSize, 0.0f );
@@ -250,26 +252,91 @@ namespace pbs
         uint32_t slot;
         while ( m_freedSlots && m_freedSlots->Pop( slot ) )
         {
-            if ( slot < m_slotBusy.size() ) m_slotBusy[ slot ] = false;
+            if ( slot >= m_slots.size() || !m_slots[ slot ].busy ) continue;
+            if ( !m_slots[ slot ].stopping ) m_heard--;
+            m_slots[ slot ].busy = false;
+            m_slots[ slot ].stopping = false;
         }
     }
 
-    VoiceHandle Engine::Play( const PlayParams& params )
+    // How loud a playing sound is for the listener right now (linear), for choosing which
+    // one gives way when every voice is taken. Loops count double: cutting one is a sound that
+    // never comes back, while a one-shot would end soon anyway.
+    float Engine::Loudness( float volume, int level, bool loops, Vec3 position ) const
     {
+        const Vec3 d = position - m_gameListener.position;
+        const float gain = volume * DistanceGain( UnitsToMetres( std::sqrt( Dot( d, d ) ) ), level, m_gameDistance );
+        return loops ? gain * 2.0f : gain;
+    }
+
+    void Engine::MarkStopping( uint32_t slot )
+    {
+        if ( slot >= m_slots.size() || !m_slots[ slot ].busy || m_slots[ slot ].stopping ) return;
+        m_slots[ slot ].stopping = true;
+        m_heard--;
+    }
+
+    VoiceHandle Engine::Play( const PlayParams& params, PlayResult* result )
+    {
+        PlayResult dummy;
+        PlayResult& r = result ? *result : dummy;
+        r = PlayResult::NotReady;
         if ( !m_initialised ) return kNoVoice;
         DrainFreedSlots();
 
         const SoundData* data = m_sounds.Get( params.sound );
-        if ( !data ) return kNoVoice;
-
-        auto it = std::find( m_slotBusy.begin(), m_slotBusy.end(), false );
-        if ( it == m_slotBusy.end() )
+        if ( !data )
         {
-            m_rejected++;
+            r = PlayResult::NotLoaded;
             return kNoVoice;
         }
-        const uint32_t slot = uint32_t( it - m_slotBusy.begin() );
-        uint16_t gen = uint16_t( m_generation[ slot ] + 1 );
+
+        int slotIndex = -1;
+        for ( size_t i = 0; i < m_slots.size(); i++ )
+            if ( !m_slots[ i ].busy ) { slotIndex = int( i ); break; }
+
+        SlotInfo info;
+        info.busy = true;
+        info.volume = params.volume;
+        info.level = params.level;
+        info.loops = params.loop || data->Loops();
+        info.position = params.position;
+
+        // Every voice is taken: the quietest one gives way if the new sound is louder (plan A16,
+        // as Source steals channels). Equally quiet: the oldest goes.
+        int victim = -1;
+        if ( m_heard >= uint32_t( m_config.maxVoices ) )
+        {
+            float lowest = 0.0f;
+            for ( size_t i = 0; i < m_slots.size(); i++ )
+            {
+                const SlotInfo& s = m_slots[ i ];
+                if ( !s.busy || s.stopping ) continue;
+                const float p = Loudness( s.volume, s.level, s.loops, s.position );
+                if ( victim < 0 || p < lowest || ( p == lowest && s.order < m_slots[ size_t( victim ) ].order ) )
+                {
+                    victim = int( i );
+                    lowest = p;
+                }
+            }
+            const float mine = Loudness( info.volume, info.level, info.loops, info.position );
+            if ( victim < 0 || lowest >= mine )
+            {
+                m_rejected++;
+                r = PlayResult::Busy;
+                return kNoVoice;
+            }
+        }
+        if ( slotIndex < 0 )
+        {
+            // Every slot is busy, including those still fading out.
+            m_rejected++;
+            r = PlayResult::Busy;
+            return kNoVoice;
+        }
+
+        const uint32_t slot = uint32_t( slotIndex );
+        uint16_t gen = uint16_t( m_slots[ slot ].generation + 1 );
         if ( gen == 0 ) gen = 1;
 
         Command c;
@@ -278,11 +345,24 @@ namespace pbs
         c.generation = gen;
         c.play = params;
         c.data = data;
-        if ( !PushCommand( c ) ) return kNoVoice;
+        if ( !PushCommand( c ) )
+        {
+            r = PlayResult::QueueFull;
+            return kNoVoice;
+        }
 
-        m_generation[ slot ] = gen;
-        m_slotBusy[ slot ] = true;
+        if ( victim >= 0 )
+        {
+            Stop( ( VoiceHandle( m_slots[ size_t( victim ) ].generation ) << 16 ) | ( uint32_t( victim ) + 1 ), kStealFadeSeconds );
+            m_stolen++;
+        }
+
+        info.generation = gen;
+        info.order = ++m_playOrder;
+        m_slots[ slot ] = info;
+        m_heard++;
         m_activeVoices++;
+        r = PlayResult::Ok;
         return ( VoiceHandle( gen ) << 16 ) | ( slot + 1 );
     }
 
@@ -293,6 +373,11 @@ namespace pbs
         c.type = CommandType::Update;
         c.slot = ( voice & 0xFFFF ) - 1;
         c.generation = uint16_t( voice >> 16 );
+        if ( c.slot < m_slots.size() && m_slots[ c.slot ].busy && m_slots[ c.slot ].generation == c.generation )
+        {
+            m_slots[ c.slot ].position = position;
+            m_slots[ c.slot ].volume = volume;
+        }
         c.position = position;
         c.velocity = velocity;
         c.volume = volume;
@@ -308,7 +393,7 @@ namespace pbs
         c.slot = ( voice & 0xFFFF ) - 1;
         c.generation = uint16_t( voice >> 16 );
         c.fadeSeconds = fadeSeconds;
-        PushCommand( c );
+        if ( PushCommand( c ) && c.slot < m_slots.size() && m_slots[ c.slot ].generation == c.generation ) MarkStopping( c.slot );
     }
 
     void Engine::StopAll()
@@ -316,7 +401,8 @@ namespace pbs
         if ( !m_initialised ) return;
         Command c;
         c.type = CommandType::StopAll;
-        PushCommand( c );
+        if ( PushCommand( c ) )
+            for ( size_t i = 0; i < m_slots.size(); i++ ) MarkStopping( uint32_t( i ) );
     }
 
     void Engine::SetListener( const ListenerState& listener )
@@ -325,6 +411,7 @@ namespace pbs
         Command c;
         c.type = CommandType::Listener;
         c.listener = listener;
+        m_gameListener = listener;
         PushCommand( c );
     }
 
@@ -334,6 +421,7 @@ namespace pbs
         Command c;
         c.type = CommandType::Settings;
         c.settings = settings;
+        m_gameDistance = settings.distance;
         PushCommand( c );
     }
 
@@ -352,6 +440,7 @@ namespace pbs
         EngineStats s;
         s.activeVoices = m_activeVoices.load();
         s.rejectedVoices = m_rejected.load();
+        s.stolenVoices = m_stolen.load();
         s.droppedCommands = m_dropped.load();
         s.blocks = m_blocks.load();
         s.lateBlocks = m_lateBlocks.load();
@@ -460,7 +549,7 @@ namespace pbs
     {
         v.active = false;
         v.data = nullptr;
-        m_freedSlots->Push( v.slot );   // capacity >= maxVoices, cannot fail
+        m_freedSlots->Push( v.slot );   // capacity >= slot count, cannot fail
         m_activeVoices--;
     }
 

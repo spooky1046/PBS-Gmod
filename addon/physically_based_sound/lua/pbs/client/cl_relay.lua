@@ -20,7 +20,7 @@ local locals = {}         -- "entIndex|name" -> sound captured on this client
 local recentLocal = {}    -- "entIndex|name" -> time this client last played it
 local reportedLoops = {}  -- wave name -> true once reported to the server
 
-local stats = { relayed = 0, localTaken = 0, vanillaFallback = 0, dupes = 0, unknownIds = 0, watchdogStops = 0, stops = 0 }
+local stats = { relayed = 0, localTaken = 0, vanillaFallback = 0, dupes = 0, unknownIds = 0, watchdogStops = 0, stops = 0, busyDrops = 0 }
 Relay.stats = stats
 
 -- Tell the server whether relayed sounds should come to us through PBS.
@@ -78,18 +78,28 @@ end
 --
 -- Relayed sounds.
 --
+-- Optional test hook: Relay.trace( what, soundName, entIndex ).
+local function Trace( what, name, entIndex )
+	if ( Relay.trace ) then Relay.trace( what, name, entIndex ) end
+end
+
 local function PlayRelayed( e, name )
 	local key = e.ent .. "|" .. name
 	if ( recentLocal[ key ] and SysTime() - recentLocal[ key ] < DEDUPE_WINDOW ) then
 		stats.dupes = stats.dupes + 1
+		Trace( "dupe", name, e.ent )
 		return
 	end
 
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
-	local handle = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol } )
+	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol } )
 
-	if ( handle ) then
+	if ( why == "busy" ) then
+		stats.busyDrops = stats.busyDrops + 1
+		Trace( "busy", name, e.ent )
+	elseif ( handle ) then
+		Trace( "relayed", name, e.ent )
 		local ends, loops = SoundEnds( name, e.pitch )
 		if ( loops ) then ReportLoop( name ) end
 		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime() }
@@ -101,6 +111,7 @@ local function PlayRelayed( e, name )
 		C.reemitting = false
 		relayed[ e.inst ] = { vanilla = true, ent = ent, name = name, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
 		stats.vanillaFallback = stats.vanillaFallback + 1
+		Trace( "fallback", name, e.ent )
 	end
 end
 
@@ -194,9 +205,15 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	if ( Rules.Classify( data ) != "take" ) then return end
 
 	local ent = data.Entity
-	local handle = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), IsValid( ent ) and ent:GetVelocity() or nil,
+	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), IsValid( ent ) and ent:GetVelocity() or nil,
 		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume } )
-	if ( !handle ) then return end   -- not decoded yet: vanilla this time, PBS from the next one
+	if ( why == "busy" ) then
+		stats.busyDrops = stats.busyDrops + 1
+		Trace( "busy", name, entIndex )
+		return false
+	end
+	if ( !handle ) then Trace( "vanilla", name, entIndex ) return end   -- not decoded yet: vanilla this time, PBS from the next one
+	Trace( "local", name, entIndex )
 
 	local old = locals[ key ]
 	if ( old and data.Channel != CHAN_STATIC ) then StopSoundRecord( old, 0.02 ) end

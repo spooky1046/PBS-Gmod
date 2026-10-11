@@ -9,6 +9,8 @@ local Sounds = PBS.Sounds
 
 local CHUNK_BYTES = 256 * 1024       -- read at most this much per frame
 local MAX_FILE_BYTES = 64 * 1024 * 1024
+local NOW_MAX_FILE = 256 * 1024      -- WAVs up to this size are decoded on first play...
+local NOW_FRAME_BUDGET = 1024 * 1024 -- ...within this many bytes per frame
 
 -- Source sound characters (Source SDK soundchars.h) -> engine flags.
 local FLAG = {
@@ -50,13 +52,40 @@ end
 local cache = {}       -- path -> { id = number|nil, state = "reading"|"queued"|"ready"|"failed", err }
 local readQueue = {}   -- paths waiting to be read
 
+-- Small WAVs are read and decoded on the spot, so a sound's first play isn't a miss.
+-- Larger files and other formats (OGG, MP3 take longer to decode) go through the queue.
+local nowFrame, nowUsed = -1, 0
+local function LoadNow( path, entry )
+	if ( !PBS.module.LoadSoundNow or string.lower( string.GetExtensionFromFilename( path ) or "" ) != "wav" ) then return false end
+	local frame = FrameNumber()
+	if ( frame != nowFrame ) then nowFrame, nowUsed = frame, 0 end
+	if ( nowUsed >= NOW_FRAME_BUDGET ) then return false end
+	local f = file.Open( "sound/" .. path, "rb", "GAME" )
+	if ( !f ) then return false end   -- the queued read reports it
+	local size = f:Size()
+	if ( size <= 0 or size > NOW_MAX_FILE or nowUsed + size > NOW_FRAME_BUDGET ) then f:Close() return false end
+	local bytes = f:Read( size ) or ""
+	f:Close()
+	nowUsed = nowUsed + size
+	local id, state = PBS.module.LoadSoundNow( path, bytes )
+	if ( !id or id == 0 ) then return false end
+	entry.id = id
+	if ( state == 1 ) then entry.state = "ready"
+	elseif ( state and state < 0 ) then entry.state = "failed" entry.err = "decode failed"
+	else entry.state = "queued" end
+	return true
+end
+
 -- Request a file. Returns the module sound id once it's decoded, or nil while loading
--- (the caller plays vanilla meanwhile, plan A9).
-function Sounds.Get( path )
+-- (the caller plays vanilla meanwhile, plan A9). now: try to decode it immediately.
+function Sounds.Get( path, now )
 	local entry = cache[ path ]
 	if ( !entry ) then
 		entry = { state = "reading" }
 		cache[ path ] = entry
+		if ( now and PBS.module and LoadNow( path, entry ) ) then
+			return entry.state == "ready" and entry.id or nil
+		end
 		readQueue[ #readQueue + 1 ] = path
 		return nil
 	end
@@ -128,4 +157,68 @@ hook.Add( "Think", "pbs_sound_reader", function()
 			end
 		end
 	end
+end )
+
+-- Every wave a sound name can play (all of a soundscript's random choices).
+function Sounds.Waves( name )
+	local props = sound.GetProperties( name )
+	if ( !props ) then return { name } end
+	if ( istable( props.sound ) ) then return props.sound end
+	return { props.sound }
+end
+
+--
+-- Preload the local player's weapons, so the first shot after picking one up or switching
+-- to it isn't vanilla (OGG and large files can't be decoded on the spot). Sound names are
+-- found by scanning the weapon's table and its bases.
+--
+local SOUND_EXT = { wav = true, ogg = true, mp3 = true }
+local scannedClasses = {}
+
+local function LooksLikeSound( v )
+	if ( #v < 4 or #v > 200 ) then return false end
+	local ext = string.match( v, "%.(%w+)$" )
+	if ( ext and SOUND_EXT[ string.lower( ext ) ] ) then return true end
+	return !string.find( v, "/", 1, true ) and sound.GetProperties( v ) != nil   -- soundscripts like "Weapon_X.Single"
+end
+
+local function Scan( t, depth, seen, out )
+	if ( depth > 5 or seen[ t ] ) then return end
+	seen[ t ] = true
+	for _, v in pairs( t ) do
+		if ( isstring( v ) ) then
+			if ( LooksLikeSound( v ) ) then out[ v ] = true end
+		elseif ( istable( v ) ) then
+			Scan( v, depth + 1, seen, out )
+		end
+	end
+end
+
+function Sounds.PreloadWeapon( class )
+	if ( scannedClasses[ class ] ) then return end
+	scannedClasses[ class ] = true
+	local names, seen = {}, {}
+	local stored, guard = weapons.GetStored( class ), 0
+	while ( stored and guard < 8 ) do
+		Scan( stored, 0, seen, names )
+		stored = stored.Base and weapons.GetStored( stored.Base ) or nil
+		guard = guard + 1
+	end
+	local n = 0
+	for name in pairs( names ) do
+		for _, wave in ipairs( Sounds.Waves( name ) ) do
+			if ( isstring( wave ) ) then
+				Sounds.Get( ( Sounds.Parse( wave ) ) )
+				n = n + 1
+			end
+		end
+	end
+	return n
+end
+
+hook.Add( "Think", "pbs_preload_weapons", function()
+	local ply = LocalPlayer()
+	if ( !IsValid( ply ) ) then return end
+	local wep = ply:GetActiveWeapon()
+	if ( IsValid( wep ) ) then Sounds.PreloadWeapon( wep:GetClass() ) end
 end )
