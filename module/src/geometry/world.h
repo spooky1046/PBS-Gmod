@@ -1,0 +1,150 @@
+#pragma once
+
+// The map as sound sees it (plan A14), built from the BSP:
+//  - convex solids (brushes, prop collision hulls) for wall thickness, with a BVH;
+//  - a triangle mesh of everything that blocks, for Steam Audio's ray tracing;
+//  - displacements (terrain) as open surfaces;
+//  - brush entity models that move (doors, trains, breakables) in their own space.
+//
+// Everything here is in Source units and Source axes. coords.h converts to Steam Audio's
+// space when the scene is created. Built once per map on a worker thread, then read-only
+// (queries are safe from any thread).
+
+#include "bsp.h"
+
+#include <array>
+#include <atomic>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace pbs::geo
+{
+    enum class SolidKind : uint8_t
+    {
+        Block,   // CONTENTS_SOLID / CONTENTS_WINDOW, props
+        Grate,   // CONTENTS_GRATE: mostly open
+        Water,   // a separate medium, not an obstacle
+    };
+
+    // Rotation (columns: forward, left, up, as Source's AngleMatrix) and origin.
+    struct Transform
+    {
+        float m[ 3 ][ 3 ] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        Vec3 origin;
+
+        Vec3 Rotate( Vec3 v ) const;
+        Vec3 RotateInverse( Vec3 v ) const;
+        Vec3 Apply( Vec3 p ) const { return Rotate( p ) + origin; }
+        Vec3 ApplyInverse( Vec3 p ) const { return RotateInverse( p - origin ); }
+        static Transform FromAngles( Vec3 origin, Vec3 anglesDegrees );
+    };
+
+    struct ConvexSolid
+    {
+        std::vector<Plane> planes;   // inside where dot(normal, p) <= dist for every plane
+        Vec3 mins, maxs;
+        int surface = -1;            // index into World::surfaces
+        SolidKind kind = SolidKind::Block;
+    };
+
+    struct TriangleMesh
+    {
+        std::vector<Vec3> vertices;
+        std::vector<std::array<int32_t, 3>> triangles;
+        std::vector<int32_t> surfaces;   // per triangle
+
+        void AddPolygon( const std::vector<Vec3>& polygon, int surface );   // convex, fan-triangulated
+        void Append( const TriangleMesh& other, const Transform* transform );
+        void Bounds( Vec3& mins, Vec3& maxs ) const;
+    };
+
+    // Bounding volume hierarchy over boxes; Query visits every item whose box the segment touches.
+    class Bvh
+    {
+    public:
+        void Build( const std::vector<Vec3>& mins, const std::vector<Vec3>& maxs );
+        void Query( Vec3 a, Vec3 b, const std::function<void( int )>& visit ) const;
+        bool Empty() const { return m_nodes.empty(); }
+
+    private:
+        struct Node { Vec3 mins, maxs; int left = -1, right = -1, first = 0, count = 0; };
+        int BuildNode( std::vector<int>& items, int first, int count, const std::vector<Vec3>& mins, const std::vector<Vec3>& maxs );
+        std::vector<Node> m_nodes;
+        std::vector<int> m_items;
+    };
+
+    // Where a segment from a to b runs inside a convex solid: [enter, exit] as fractions 0..1.
+    bool ClipSegment( const ConvexSolid& solid, Vec3 a, Vec3 b, float& enter, float& exit );
+    bool PointInside( const ConvexSolid& solid, Vec3 p, float epsilon = 0.0f );
+
+    // Builds a convex solid from a triangle soup (a physics hull), planes facing outwards.
+    bool SolidFromHull( const std::vector<Vec3>& triangleSoup, int surface, ConvexSolid& out );
+
+    // Geometry of one brush model in its own space (a door, train, breakable).
+    struct ModelGeometry
+    {
+        std::vector<ConvexSolid> solids;
+        TriangleMesh mesh;
+        Bvh bvh;
+    };
+
+    // Collision hulls of a static prop model, supplied by the Lua side.
+    struct PropModel
+    {
+        std::vector<std::vector<Vec3>> hulls;   // triangle soups in model space
+        std::string surface;                    // the model's surfaceprop
+    };
+
+    struct BuildStats
+    {
+        int brushesBlock = 0, brushesGrate = 0, brushesWater = 0, brushesSkipped = 0;
+        int displacements = 0, staticEntities = 0, dynamicModels = 0;
+        int propsPlaced = 0, propsSkipped = 0, propsMissing = 0;
+        int triangles = 0;
+    };
+
+    struct World
+    {
+        // Surface names: texture names of brush sides, then "prop:<surfaceprop>". Each maps
+        // to an acoustic material on the Lua side.
+        std::vector<std::string> surfaces;
+        std::unordered_map<std::string, int> surfaceIndex;
+        std::vector<int> surfaceMaterial;            // filled in later (material table index)
+
+        std::vector<ConvexSolid> solids;             // static, world space
+        Bvh solidBvh;
+        TriangleMesh mesh;                           // static blocking triangles (Steam Audio)
+        TriangleMesh terrain;                        // displacements (also in mesh)
+        Bvh terrainBvh;
+        std::vector<ModelGeometry> models;           // index = BSP model; dynamic brush models only
+        std::vector<int> dynamicModelIndices;
+        Vec3 mins, maxs;                             // world model bounds
+        BuildStats stats;
+
+        int SurfaceId( const std::string& name );
+
+        // Every solid the segment passes through: visit(solid, enterFraction, exitFraction).
+        void TraceSolids( Vec3 a, Vec3 b, const std::function<void( const ConvexSolid&, float, float )>& visit ) const;
+        // Every terrain triangle the segment crosses: visit(triangle, fraction).
+        void TraceTerrain( Vec3 a, Vec3 b, const std::function<void( int, float )>& visit ) const;
+        // First blocking hit along a->b (solids and terrain), as a fraction; 1 when clear.
+        float FirstHit( Vec3 a, Vec3 b ) const;
+        bool InsideBlockingSolid( Vec3 p ) const;
+    };
+
+    struct BuildInput
+    {
+        const Bsp* bsp = nullptr;
+        std::unordered_map<std::string, PropModel> propModels;   // by model name, from Lua
+        const std::atomic<bool>* cancel = nullptr;
+        std::function<void( float )> progress;                   // 0..1
+    };
+
+    bool BuildWorld( const BuildInput& input, World& out, std::string& error );
+
+    // Brush entity classes that move or disappear, and those that are static walls.
+    bool IsDynamicBrushClass( const std::string& classname );
+    bool IsStaticBrushClass( const std::string& classname );
+}

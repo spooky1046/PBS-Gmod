@@ -10,6 +10,7 @@
 //  - audio thread: Render(), called by the device. No locks, no allocation, no file IO.
 //  - decoder thread: inside SoundBank.
 
+#include "../acoustics/occlusion.h"
 #include "distance.h"
 #include "limiter.h"
 #include "sound_bank.h"
@@ -97,6 +98,7 @@ namespace pbs
         bool IsInitialised() const { return m_initialised; }
 
         SoundBank& Sounds() { return m_sounds; }
+        Occlusion* GetOcclusion() { return m_occlusion.get(); }
 
         VoiceHandle Play( const PlayParams& params, PlayResult* result = nullptr );
         void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
@@ -189,5 +191,6 @@ namespace pbs
         std::atomic<uint32_t> m_deviceStops{ 0 };
 
         std::unique_ptr<Device> m_device;
+        std::unique_ptr<Occlusion> m_occlusion;
     };
 }

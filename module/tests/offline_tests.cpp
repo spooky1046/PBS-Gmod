@@ -10,6 +10,9 @@
 #include "engine/engine.h"
 #include "engine/limiter.h"
 #include "engine/loopback.h"
+#include "geometry/bsp.h"
+#include "geometry/world.h"
+#include "acoustics/occlusion.h"
 
 #include <phonon.h>
 
@@ -40,10 +43,10 @@ namespace
         std::printf( "  [%s] %s\n", ok ? "pass" : "FAIL", what.c_str() );
     }
 
-    std::string Fmt( const char* f, double a, double b = 0.0, double c = 0.0 )
+    std::string Fmt( const char* f, double a, double b = 0.0, double c = 0.0, double d = 0.0 )
     {
         char buf[ 256 ];
-        std::snprintf( buf, sizeof( buf ), f, a, b, c );
+        std::snprintf( buf, sizeof( buf ), f, a, b, c, d );
         return buf;
     }
 
@@ -549,6 +552,249 @@ static void TestDistanceVariant( Rig& rig )
 
 // Plays half a second of quiet noise on the real output device and checks that the loopback
 // meter hears it (pbs_tests.exe --loopback).
+static geo::ConvexSolid Box( Vec3 lo, Vec3 hi )
+{
+    geo::ConvexSolid b;
+    b.planes = { { { 1, 0, 0 }, hi.x }, { { -1, 0, 0 }, -lo.x }, { { 0, 1, 0 }, hi.y }, { { 0, -1, 0 }, -lo.y }, { { 0, 0, 1 }, hi.z }, { { 0, 0, -1 }, -lo.z } };
+    b.mins = lo;
+    b.maxs = hi;
+    return b;
+}
+
+static void TestGeometryBasics()
+{
+    std::printf( "geometry basics\n" );
+    const geo::ConvexSolid box = Box( { 0, 0, 0 }, { 100, 100, 100 } );
+    float t0 = 0, t1 = 0;
+    const bool hit = geo::ClipSegment( box, { -50, 50, 50 }, { 150, 50, 50 }, t0, t1 );
+    Check( hit && std::fabs( t0 - 0.25f ) < 1e-5f && std::fabs( t1 - 0.75f ) < 1e-5f, Fmt( "a segment through a 100-unit box is inside from 0.25 to 0.75 (%.3f-%.3f)", t0, t1 ) );
+    Check( !geo::ClipSegment( box, { -50, 150, 50 }, { 150, 150, 50 }, t0, t1 ), "a segment beside the box misses it" );
+
+    // A cube as a triangle soup, like a physics hull.
+    const Vec3 c[ 8 ] = { { 0, 0, 0 }, { 10, 0, 0 }, { 10, 10, 0 }, { 0, 10, 0 }, { 0, 0, 10 }, { 10, 0, 10 }, { 10, 10, 10 }, { 0, 10, 10 } };
+    const int f[ 12 ][ 3 ] = { { 0, 1, 2 }, { 0, 2, 3 }, { 4, 6, 5 }, { 4, 7, 6 }, { 0, 4, 5 }, { 0, 5, 1 }, { 1, 5, 6 }, { 1, 6, 2 }, { 2, 6, 7 }, { 2, 7, 3 }, { 3, 7, 4 }, { 3, 4, 0 } };
+    std::vector<Vec3> soup;
+    for ( const auto& t : f ) for ( int k = 0; k < 3; k++ ) soup.push_back( c[ t[ k ] ] );
+    geo::ConvexSolid hull;
+    const bool hullOk = geo::SolidFromHull( soup, 0, hull );
+    Check( hullOk && hull.planes.size() == 6, Fmt( "a cube hull becomes a solid with 6 planes (%.0f)", double( hull.planes.size() ) ) );
+    Check( geo::PointInside( hull, { 5, 5, 5 } ) && !geo::PointInside( hull, { 15, 5, 5 } ), "the hull contains its centre and not a point outside" );
+
+    const geo::Transform yaw90 = geo::Transform::FromAngles( {}, { 0, 90, 0 } );
+    const Vec3 fwd = yaw90.Rotate( { 1, 0, 0 } );
+    Check( std::fabs( fwd.y - 1.0f ) < 1e-5f && std::fabs( fwd.x ) < 1e-5f, "yaw 90 turns forward (+X) to the left (+Y), as in Source" );
+    const geo::Transform pitch90 = geo::Transform::FromAngles( {}, { 90, 0, 0 } );
+    Check( std::fabs( pitch90.Rotate( { 1, 0, 0 } ).z + 1.0f ) < 1e-5f, "pitch 90 looks down" );
+    const geo::Transform any = geo::Transform::FromAngles( { 10, 20, 30 }, { 15, 40, 70 } );
+    const Vec3 p{ 3, -7, 11 }, back = any.ApplyInverse( any.Apply( p ) );
+    Check( std::fabs( back.x - p.x ) + std::fabs( back.y - p.y ) + std::fabs( back.z - p.z ) < 1e-4f, "a transform and its inverse round-trip" );
+}
+
+// A wall across the X axis from x0 to x1, effectively infinite in Y and Z.
+static std::shared_ptr<geo::World> WallWorld( float x0, float x1, float halfWidth = 4000.0f )
+{
+    auto w = std::make_shared<geo::World>();
+    w->surfaces = { "concrete" };
+    w->surfaceMaterial = { 0 };
+    geo::ConvexSolid wall = Box( { x0, -halfWidth, -4000 }, { x1, halfWidth, 4000 } );
+    wall.surface = 0;
+    w->solids.push_back( wall );
+    w->solidBvh.Build( { wall.mins }, { wall.maxs } );
+    w->mins = { -10000, -10000, -10000 };
+    w->maxs = { 10000, 10000, 10000 };
+    return w;
+}
+
+static AcousticMaterial Concrete()
+{
+    AcousticMaterial m;
+    m.name = "concrete";
+    m.transmission[ 0 ] = 0.015f; m.transmission[ 1 ] = 0.002f; m.transmission[ 2 ] = 0.001f;   // Steam Audio preset
+    m.referenceMetres = 0.20f;
+    return m;
+}
+
+static void TestOcclusion()
+{
+    std::printf( "occlusion and transmission\n" );
+    Occlusion occ( 4 );
+    OcclusionSettings settings;
+    settings.floor[ 0 ] = settings.floor[ 1 ] = settings.floor[ 2 ] = 0.0f;   // raw values for these checks
+    occ.SetSettings( settings );
+    occ.SetWorld( WallWorld( 100, 116 ), { Concrete() } );
+
+    const DirectPath clear = occ.Compute( { 0, 0, 0 }, { 0, 300, 0 } );
+    Check( clear.occlusion == 1.0f, "nothing in the way: fully visible" );
+    const DirectPath blocked = occ.Compute( { 0, 0, 0 }, { 300, 0, 0 } );
+    Check( blocked.occlusion == 0.0f, Fmt( "behind a 16-unit wall: fully occluded (%.2f)", blocked.occlusion ) );
+    float expect[ 3 ];
+    MaterialTransmission( Concrete(), UnitsToMetres( 16.0f ), expect );
+    Check( std::fabs( blocked.transmission[ 1 ] - expect[ 1 ] ) < 1e-4f,
+           Fmt( "transmission through it matches the material at 0.41 m (mid %.4f, expect %.4f)", blocked.transmission[ 1 ], expect[ 1 ] ) );
+    Check( blocked.transmission[ 0 ] > blocked.transmission[ 1 ] && blocked.transmission[ 1 ] > blocked.transmission[ 2 ],
+           "lows get through better than highs (muffled)" );
+
+    // Thicker walls let through less, in every band.
+    float last[ 3 ] = { 2, 2, 2 };
+    bool monotonic = true;
+    for ( float thick : { 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f, 128.0f } )
+    {
+        Occlusion o( 1 );
+        o.SetSettings( settings );
+        o.SetWorld( WallWorld( 100, 100 + thick ), { Concrete() } );
+        const DirectPath r = o.Compute( { 0, 0, 0 }, { 400, 0, 0 } );
+        for ( int k = 0; k < 3; k++ )
+        {
+            if ( !( r.transmission[ k ] <= last[ k ] ) ) monotonic = false;
+            last[ k ] = r.transmission[ k ];
+        }
+    }
+    Check( monotonic, "transmission falls monotonically with wall thickness (2 to 128 units)" );
+
+    // Two separate walls lose more than one wall of their combined thickness.
+    {
+        auto w = WallWorld( 100, 108 );
+        geo::ConvexSolid second = Box( { 200, -4000, -4000 }, { 208, 4000, 4000 } );
+        second.surface = 0;
+        w->solids.push_back( second );
+        w->solidBvh.Build( { w->solids[ 0 ].mins, second.mins }, { w->solids[ 0 ].maxs, second.maxs } );
+        Occlusion o( 1 );
+        o.SetSettings( settings );
+        o.SetWorld( w, { Concrete() } );
+        const DirectPath two = o.Compute( { 0, 0, 0 }, { 400, 0, 0 } );
+        Check( two.transmission[ 1 ] < blocked.transmission[ 1 ], Fmt( "two 8-unit walls let through less than one 16-unit wall (%.4f vs %.4f)", two.transmission[ 1 ], blocked.transmission[ 1 ] ) );
+        const auto crossings = o.Crossings( { 0, 0, 0 }, { 400, 0, 0 } );
+        Check( crossings.size() == 2 && std::fabs( crossings[ 0 ].metres - UnitsToMetres( 8.0f ) ) < 1e-3f, Fmt( "the line crosses two walls of 0.20 m (%.0f crossings)", double( crossings.size() ) ) );
+    }
+
+    // Near the edge of a wall, part of the sound shows (volumetric).
+    {
+        Occlusion o( 1 );
+        o.SetSettings( settings );
+        o.SetWorld( WallWorld( 100, 116, 200 ), { Concrete() } );   // the wall ends at y = +-200
+        const DirectPath again1 = o.Compute( { 0, 0, 0 }, { 300, 300, 0 } );
+        const DirectPath again2 = o.Compute( { 0, 0, 0 }, { 300, 300, 0 } );
+        Check( again1.occlusion == again2.occlusion, "the same setup gives exactly the same occlusion" );
+        const DirectPath past = o.Compute( { 0, 0, 0 }, { 300, 700, 0 } );
+        Check( past.occlusion == 1.0f, "a sound beyond the end of the wall is visible" );
+        float frac = -1.0f;
+        for ( float y = 300.0f; y < 700.0f; y += 2.0f )
+        {
+            const DirectPath r = o.Compute( { 0, 0, 0 }, { 300, y, 0 } );
+            if ( r.occlusion > 0.0f && r.occlusion < 1.0f ) { frac = r.occlusion; break; }
+        }
+        Check( frac > 0.0f && frac < 1.0f, Fmt( "moving out from behind the wall passes through partial occlusion (%.2f)", frac ) );
+    }
+
+    // The floor: a blocked sound keeps at least this much.
+    {
+        Occlusion o( 1 );
+        OcclusionSettings withFloor;
+        o.SetSettings( withFloor );
+        o.SetWorld( WallWorld( 100, 400 ), { Concrete() } );
+        const DirectPath r = o.Compute( { 0, 0, 0 }, { 600, 0, 0 } );
+        Check( r.transmission[ 0 ] >= withFloor.floor[ 0 ] && r.transmission[ 2 ] >= withFloor.floor[ 2 ], "with the floor on, a blocked sound keeps the floor" );
+    }
+
+    // Listener inside a wall (noclip): no occlusion rather than silence.
+    {
+        const DirectPath r = occ.Compute( { 108, 0, 0 }, { 300, 0, 0 } );
+        Check( r.occlusion == 1.0f, "a listener inside a wall hears sounds unoccluded" );
+    }
+}
+
+static void TestOcclusionInEngine( Rig& rig, SoundId noise )
+{
+    std::printf( "occlusion in the engine\n" );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    rig.engine.StopAll();
+    rig.Render( 0.1f );
+    PlayParams p; p.sound = noise; p.position = { 300.0f, 0.0f, 0.0f }; p.loop = true;
+
+    VoiceHandle h = rig.engine.Play( p );
+    rig.Render( 0.3f );
+    const double clear = Rms( rig.Render( 0.5f ), 0 );
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.05f );   // let the limiter's look-ahead empty
+
+    rig.engine.GetOcclusion()->SetWorld( WallWorld( 100, 116 ), { Concrete() } );
+    h = rig.engine.Play( p );
+    const auto start = rig.Render( 0.02f );   // first blocks: the estimate made at Play
+    rig.Render( 0.3f );
+    const double blocked = Rms( rig.Render( 0.5f ), 0 );
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.05f );
+    const double drop = Db( clear ) - Db( blocked );
+    Check( drop > 12.0, Fmt( "a sound behind a concrete wall is %.1f dB quieter", drop ) );
+    const double startDrop = Db( clear ) - Db( Rms( start, 0 ) );
+    Check( startDrop > 10.0, Fmt( "and it starts quiet, not at full loudness (%.1f dB down in the first 20 ms)", startDrop ) );
+    rig.engine.GetOcclusion()->ClearWorld();
+}
+
+// Runs on a real map when the GMod install is there (skipped otherwise).
+static void TestMapGeometry()
+{
+    const char* env = std::getenv( "PBS_TEST_MAP" );
+    const std::string path = env ? env : "C:/Program Files (x86)/Steam/steamapps/common/GarrysMod/garrysmod/maps/gm_construct.bsp";
+    std::ifstream file( path, std::ios::binary );
+    if ( !file )
+    {
+        std::printf( "map geometry: skipped (no %s)\n", path.c_str() );
+        return;
+    }
+    std::printf( "map geometry (%s)\n", path.c_str() );
+    const std::vector<uint8_t> bytes( ( std::istreambuf_iterator<char>( file ) ), std::istreambuf_iterator<char>() );
+    geo::Bsp bsp;
+    std::string error;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool parsed = geo::ParseBspFile( bytes, bsp, error );
+    Check( parsed, "the BSP parses" + ( error.empty() ? std::string() : ": " + error ) );
+    if ( !parsed ) return;
+    std::printf( "    %zu brushes, %zu sides, %zu models, %zu displacements, %zu static props (%zu models, version %d), %zu brush entities\n",
+                 bsp.brushes.size(), bsp.sides.size(), bsp.models.size(), bsp.dispInfos.size(), bsp.props.size(), bsp.propModels.size(),
+                 bsp.staticPropVersion, bsp.brushEntities.size() );
+    size_t inModels = 0;
+    for ( const auto& m : bsp.modelBrushes ) inModels += m.size();
+    Check( inModels > 0 && inModels <= bsp.brushes.size(), Fmt( "brushes are found through the models' trees (%.0f of %.0f)", double( inModels ), double( bsp.brushes.size() ) ) );
+
+    geo::World world;
+    geo::BuildInput in;
+    in.bsp = &bsp;
+    const bool built = geo::BuildWorld( in, world, error );
+    const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+    Check( built, "the world builds" + ( error.empty() ? std::string() : ": " + error ) );
+    if ( !built ) return;
+    const auto& st = world.stats;
+    std::printf( "    built in %.0f ms: %d blocking, %d grate, %d water, %d skipped brushes; %d displacements; %d static and %d moving brush entities; %d triangles, %zu surfaces\n",
+                 ms, st.brushesBlock, st.brushesGrate, st.brushesWater, st.brushesSkipped, st.displacements, st.staticEntities, st.dynamicModels, st.triangles, world.surfaces.size() );
+    Vec3 lo, hi;
+    world.mesh.Bounds( lo, hi );
+    const float slack = 2.0f;
+    Check( lo.x >= world.mins.x - slack && lo.y >= world.mins.y - slack && lo.z >= world.mins.z - slack &&
+           hi.x <= world.maxs.x + slack && hi.y <= world.maxs.y + slack && hi.z <= world.maxs.z + slack,
+           Fmt( "the triangles stay inside the map's bounds (x %.0f..%.0f, map %.0f..%.0f)", lo.x, hi.x, world.mins.x, world.maxs.x ) );
+
+    // Straight down through the middle of the map hits something before the bottom.
+    const Vec3 mid = ( world.mins + world.maxs ) * 0.5f;
+    const float down = world.FirstHit( { mid.x, mid.y, world.maxs.z - 1 }, { mid.x, mid.y, world.mins.z + 1 } );
+    Check( down < 1.0f, Fmt( "a line straight down through the map hits a surface (at %.2f of the way)", down ) );
+
+    // Segment queries are fast enough for the simulation thread.
+    std::mt19937 rng( 7 );
+    std::uniform_real_distribution<float> ux( world.mins.x, world.maxs.x ), uy( world.mins.y, world.maxs.y ), uz( world.mins.z, world.maxs.z );
+    const auto q0 = std::chrono::steady_clock::now();
+    int hits = 0;
+    for ( int i = 0; i < 2000; i++ )
+    {
+        const Vec3 a{ ux( rng ), uy( rng ), uz( rng ) }, b{ ux( rng ), uy( rng ), uz( rng ) };
+        if ( world.FirstHit( a, b ) < 1.0f ) hits++;
+    }
+    const double us = std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - q0 ).count() / 2000.0;
+    Check( us < 200.0, Fmt( "a random segment query takes %.1f us (budget 200 us)", us ) );
+    std::printf( "    %d of 2000 random segments hit geometry\n", hits );
+}
+
 static int LoopbackCheck()
 {
     LoopbackMeter meter;
@@ -592,6 +838,9 @@ int main( int argc, char** argv )
 
     TestCoordinates();
     TestDistanceCurve();
+    TestGeometryBasics();
+    TestMapGeometry();
+    TestOcclusion();
     TestAirAbsorption();
 
     Rig rig;
@@ -609,6 +858,7 @@ int main( int argc, char** argv )
     TestLimiter( rig, loud );
     TestVoices( rig, shortNoise );
     TestVoiceStealing( rig, noise );
+    TestOcclusionInEngine( rig, noise );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

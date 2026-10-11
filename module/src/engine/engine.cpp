@@ -29,6 +29,8 @@ namespace pbs
 
         PlayParams play;
         const SoundData* data = nullptr;
+        DirectPath path;          // occlusion estimate at the start
+        bool hasPath = false;
 
         Vec3 position, velocity;
         float volume = 1.0f, pitch = 1.0f;
@@ -63,6 +65,10 @@ namespace pbs
         float fadeGain = 1.0f;
         float fadeStep = 0.0f;        // per block, > 0 while stopping
         float appliedGain = -1.0f;    // gain at the end of the last block (< 0: not started)
+        DirectPath pathTarget;        // occlusion/transmission: latest result
+        DirectPath pathApplied;       // what is applied, eased towards the target
+        bool usePath = false;
+        bool primeDirect = false;     // run the direct effect once on silence before the first block
     };
 
     struct Engine::Device
@@ -153,6 +159,8 @@ namespace pbs
 
         m_slots.assign( size_t( slots ), SlotInfo{} );
         m_heard = 0;
+        m_occlusion = std::make_unique<Occlusion>( slots );
+        m_occlusion->Start();
         m_commands = std::make_unique<SpscQueue<Command, 4096>>();
         m_freedSlots = std::make_unique<SpscQueue<uint32_t, 1024>>();
         m_mixL.assign( config.frameSize, 0.0f );
@@ -216,6 +224,8 @@ namespace pbs
         // Stop the audio thread first: nothing below may run while Render() can.
         if ( m_device && m_device->initialised ) ma_device_uninit( &m_device->device );
         m_device.reset();
+        if ( m_occlusion ) m_occlusion->Stop();
+        m_occlusion.reset();
 
         m_sounds.Stop();
 
@@ -256,6 +266,7 @@ namespace pbs
             if ( !m_slots[ slot ].stopping ) m_heard--;
             m_slots[ slot ].busy = false;
             m_slots[ slot ].stopping = false;
+            if ( m_occlusion ) m_occlusion->ClearSource( slot );
         }
     }
 
@@ -345,11 +356,18 @@ namespace pbs
         c.generation = gen;
         c.play = params;
         c.data = data;
+        if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
+        {
+            // One line now, so a sound behind a wall doesn't start at full loudness.
+            c.path = m_occlusion->Estimate( m_gameListener.position, params.position );
+            c.hasPath = true;
+        }
         if ( !PushCommand( c ) )
         {
             r = PlayResult::QueueFull;
             return kNoVoice;
         }
+        if ( m_occlusion ) m_occlusion->SetSource( slot, gen, params.position );
 
         if ( victim >= 0 )
         {
@@ -377,6 +395,7 @@ namespace pbs
         {
             m_slots[ c.slot ].position = position;
             m_slots[ c.slot ].volume = volume;
+            if ( m_occlusion ) m_occlusion->SetSource( c.slot, c.generation, position );
         }
         c.position = position;
         c.velocity = velocity;
@@ -412,6 +431,7 @@ namespace pbs
         c.type = CommandType::Listener;
         c.listener = listener;
         m_gameListener = listener;
+        if ( m_occlusion ) m_occlusion->SetListener( listener.position );
         PushCommand( c );
     }
 
@@ -496,6 +516,10 @@ namespace pbs
                 v.fadeGain = 1.0f;
                 v.fadeStep = 0.0f;
                 v.appliedGain = -1.0f;
+                v.pathTarget = c.path;
+                v.pathApplied = c.path;
+                v.usePath = c.hasPath;
+                v.primeDirect = true;
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -726,6 +750,34 @@ namespace pbs
             air.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
             iplAirAbsorptionCalculate( m_context, srcSA, lisSA, &air, direct.airAbsorption );
             direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION );
+        }
+        // Occlusion and transmission: the latest result from the occlusion thread, eased in over
+        // about 60 ms so moving past a doorway doesn't step.
+        if ( m_occlusion && v.params.level > 0 )
+        {
+            DirectPath latest;
+            if ( !m_occlusion->WorldLoaded() ) v.pathTarget = DirectPath{};
+            else if ( m_occlusion->Result( v.slot, v.generation, latest ) ) { v.pathTarget = latest; v.usePath = true; }
+            const float a = 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+            v.pathApplied.occlusion += ( v.pathTarget.occlusion - v.pathApplied.occlusion ) * a;
+            for ( int k = 0; k < 3; k++ ) v.pathApplied.transmission[ k ] += ( v.pathTarget.transmission[ k ] - v.pathApplied.transmission[ k ] ) * a;
+            if ( v.usePath )
+            {
+                direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION | IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION );
+                direct.transmissionType = IPL_TRANSMISSIONTYPE_FREQDEPENDENT;
+                direct.occlusion = std::clamp( v.pathApplied.occlusion, 0.0f, 1.0f );
+                for ( int k = 0; k < 3; k++ ) direct.transmission[ k ] = std::clamp( v.pathApplied.transmission[ k ], 0.0f, 1.0f );
+            }
+        }
+        if ( v.primeDirect )
+        {
+            // The direct effect eases from "no effect" to its parameters over one block. Run
+            // it once on silence so a blocked sound doesn't start with a loud 5 ms burst.
+            std::fill( v.out.data[ 0 ], v.out.data[ 0 ] + block, 0.0f );
+            IPLAudioBuffer silence{ 1, block, v.out.data };
+            IPLAudioBuffer scratch{ 1, block, v.out.data + 1 };
+            iplDirectEffectApply( v.direct, &direct, &silence, &scratch );
+            v.primeDirect = false;
         }
         iplDirectEffectApply( v.direct, &direct, &v.in, &v.directOut );
 
