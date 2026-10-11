@@ -96,6 +96,7 @@ LUA_FUNCTION( Init )
 // pbs.Shutdown(): releases everything in reverse order of creation.
 LUA_FUNCTION( Shutdown )
 {
+    (void)LUA;
     ReleaseContext();
     pbs::UnloadSteamAudio();
     return 0;
@@ -168,6 +169,7 @@ GMOD_MODULE_OPEN()
 
 GMOD_MODULE_CLOSE()
 {
+    (void)LUA;
     ReleaseContext();
     pbs::UnloadSteamAudio();
     return 0;
