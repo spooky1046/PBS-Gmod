@@ -12,7 +12,7 @@
 | Limiter: +20 dB overload never exceeds the ceiling | **Pass**: sample peak 0.817 under the 0.891 (−1 dBFS) ceiling; true-peak estimate −0.94 dBFS | `pbs_tests.exe`, `reports/m2/limiter_overload.wav` |
 | Ringing tone never exceeds its cap | **Not applicable yet**: ear ringing is built in M6 | — |
 | Pause/resume, device changes without crash or stuck audio | **Pass for restarts and pause** (3 device restarts, voices continue; pause fades over one block). **Unplugging a real headset is still to be checked by you** (H-19) | `m2_smoke1` |
-| Zero deadline misses in 10 min idle, < 0.1 % under load | See "Stability" below | `m2_idle10min` |
+| Zero deadline misses in 10 min idle, < 0.1 % under load | **Pass**: 10 minutes with 3 emitters, 112,505 audio blocks, **0 late**, worst block 0.22 ms of the 5.3 ms budget; 64 voices offline: worst 0.1 ms | `m2_idle10min`, `pbs_tests.exe` |
 | Latency measured and documented | **25.3 ms** from mix to device: Windows' shared-mode period on your output is 10 ms, 2 periods are buffered, plus one 5.3 ms engine block. Low-latency shared mode (IAudioClient3) was tried and not offered by this device | Stats, `pbs_tests.exe --loopback` |
 | A/B loudness-matched within 1 dB | **Pass**: 12 distance/level points (1.3 m to 163 m, levels 75 to 140) re-measured with the fitted settings, all within 1 dB of vanilla (RMS 0.58 dB, worst 0.97 dB) | `m2ab_validate2` |
 
@@ -40,7 +40,14 @@ Notes:
 
 ## Stability
 
-Filled in from the 10-minute run (`m2_idle10min`) below.
+10-minute run in GMod (`m2_idle10min`): 112,505 blocks processed, none late, worst block
+0.22 ms, game frame time p50 5.75 ms / p99 6.0 ms; device restarts and pause/resume after it
+all fine. With the calibrated levels the limiter now barely works (−0.5 dB at most in steady
+play, −3.7 dB when paused voices all resumed at once); before calibration it was squashing
+11 dB.
+
+"Late" means the engine took longer than the block lasts. Glitches inside Windows' own audio
+engine are not visible to the module; your listening check covers those.
 
 ## Hypotheses
 
