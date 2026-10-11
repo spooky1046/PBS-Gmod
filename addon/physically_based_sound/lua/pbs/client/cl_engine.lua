@@ -80,6 +80,7 @@ function Engine.Start()
 	PBS.engineReady = true
 	PushSettings()
 	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "audio engine running\n" )
+	hook.Run( "PBS_EngineStarted" )
 	return true
 end
 
@@ -87,6 +88,7 @@ function Engine.Stop()
 	if ( PBS.module and PBS.engineReady ) then PBS.module.Shutdown() end
 	PBS.engineReady = false
 	PBS.Sounds.Reset()
+	hook.Run( "PBS_EngineStopped" )
 end
 
 cvars.AddChangeCallback( "pbs_enable", function( _, _, new )

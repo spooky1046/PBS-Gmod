@@ -90,7 +90,7 @@ namespace pbs
         // Moving geometry: a brush model of the map (doors, trains) or a set of hulls, placed
         // by its entity's transform. key is the entity index.
         void SetModelObject( int key, int model, const geo::Transform& transform );
-        void SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int surface, const geo::Transform& transform );
+        void SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform );
         void MoveObject( int key, const geo::Transform& transform );
         void RemoveObject( int key );
 
@@ -114,6 +114,7 @@ namespace pbs
         {
             int model = -1;                                    // brush model, or -1 for hulls
             std::shared_ptr<geo::ModelGeometry> hulls;         // when model < 0
+            int material = -1;                                 // overrides the surfaces' materials
             geo::Transform transform;
         };
 

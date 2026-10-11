@@ -1,3 +1,3 @@
 #pragma once
 
-#define PBS_VERSION "0.3.0-m3"
+#define PBS_VERSION "0.4.0-m4"

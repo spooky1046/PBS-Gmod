@@ -1,0 +1,383 @@
+-- Map processing (plan A14, A15): reads the map's BSP through GMod's file system, collects
+-- static prop collision hulls, has the module build the sound geometry on a worker thread,
+-- assigns materials and turns occlusion on. Also keeps moving geometry (doors, trains,
+-- breakables) in step with their entities.
+--
+-- Runs by itself when a map loads. Commands: pbs_map (window), pbs_map_rescan,
+-- pbs_map_cancel, pbs_map_delete.
+
+PBS.Map = PBS.Map or {}
+local Map = PBS.Map
+
+local cv = {
+	auto = CreateClientConVar( "pbs_map_auto", "1", true, false, "Process each map automatically when it loads." ),
+	occlusion = CreateClientConVar( "pbs_occlusion", "1", true, false, "Walls and objects block and muffle sound." ),
+	thickness = CreateClientConVar( "pbs_occlusion_thickness", "1", true, false, "Thicker walls muffle more." ),
+	samples = CreateClientConVar( "pbs_occlusion_samples", "16", true, false, "Rays per sound for occlusion (1-64).", 1, 64 ),
+	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a blocked sound still comes through (1 = default, 0 = none).", 0, 4 ),
+}
+
+local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
+local PROP_BUDGET = 4                 -- prop models measured per frame
+local FLOOR = { 0.18, 0.08, 0.03 }    -- per band at pbs_occlusion_floor 1
+
+Map.state = { phase = "idle", progress = 0, message = "", stats = nil, startTime = 0, seconds = 0 }
+local job       -- coroutine while reading and measuring
+
+local function SetPhase( phase, message, progress )
+	Map.state.phase = phase
+	Map.state.message = message or ""
+	if ( progress ) then Map.state.progress = progress end
+end
+
+function Map.PushSettings()
+	if ( !PBS.module or !PBS.module.SetOcclusionSettings ) then return end
+	local f = cv.floor:GetFloat()
+	PBS.module.SetOcclusionSettings( {
+		enabled = cv.occlusion:GetBool(),
+		thickness = cv.thickness:GetBool(),
+		samples = cv.samples:GetInt(),
+		floor = { math.min( 1, FLOOR[ 1 ] * f ), math.min( 1, FLOOR[ 2 ] * f ), math.min( 1, FLOOR[ 3 ] * f ) },
+	} )
+end
+for name, c in pairs( cv ) do
+	if ( name != "auto" ) then cvars.AddChangeCallback( c:GetName(), function() Map.PushSettings() end, "pbs_map" ) end
+end
+
+--
+-- Reading the BSP
+--
+local LUMPS = { 0, 1, 2, 3, 5, 6, 7, 10, 12, 13, 14, 17, 18, 19, 26, 33, 35, 43, 44 }
+
+local function ReadBsp()
+	local path = "maps/" .. game.GetMap() .. ".bsp"
+	local f = file.Open( path, "rb", "GAME" )
+	if ( !f ) then return false, "can't open " .. path end
+	if ( f:Read( 4 ) != "VBSP" ) then f:Close() return false, path .. " is not a VBSP file" end
+	local version = f:ReadLong()
+	local dir = {}
+	for i = 0, 63 do
+		dir[ i ] = { ofs = f:ReadLong(), len = f:ReadLong(), version = f:ReadLong(), fourCC = f:ReadLong() }
+	end
+	PBS.module.MapBegin( version )
+
+	local total, done = 0, 0
+	for _, i in ipairs( LUMPS ) do total = total + math.max( 0, dir[ i ].len ) end
+	local budget = READ_BUDGET
+	for _, i in ipairs( LUMPS ) do
+		local d = dir[ i ]
+		local parts = {}
+		if ( d.len > 0 ) then
+			f:Seek( d.ofs )
+			local left = d.len
+			while ( left > 0 ) do
+				local n = math.min( left, budget, 1024 * 1024 )
+				parts[ #parts + 1 ] = f:Read( n ) or ""
+				left = left - n
+				done = done + n
+				budget = budget - n
+				if ( budget <= 0 ) then
+					SetPhase( "reading", "Reading the map", 0.2 * done / math.max( 1, total ) )
+					coroutine.yield()
+					budget = READ_BUDGET
+				end
+			end
+		end
+		PBS.module.MapLump( i, d.ofs, d.version, d.fourCC, table.concat( parts ) )
+	end
+	f:Close()
+	return true
+end
+
+--
+-- Static prop hulls, measured from the model's collision mesh
+--
+local hullCache = {}   -- model -> { hulls = {...}, surface = "metal" } or false
+
+local function BoxHull( mins, maxs )
+	local c = {
+		Vector( mins.x, mins.y, mins.z ), Vector( maxs.x, mins.y, mins.z ), Vector( maxs.x, maxs.y, mins.z ), Vector( mins.x, maxs.y, mins.z ),
+		Vector( mins.x, mins.y, maxs.z ), Vector( maxs.x, mins.y, maxs.z ), Vector( maxs.x, maxs.y, maxs.z ), Vector( mins.x, maxs.y, maxs.z ),
+	}
+	local faces = { { 1, 2, 3 }, { 1, 3, 4 }, { 5, 7, 6 }, { 5, 8, 7 }, { 1, 5, 6 }, { 1, 6, 2 }, { 2, 6, 7 }, { 2, 7, 3 }, { 3, 7, 8 }, { 3, 8, 4 }, { 4, 8, 5 }, { 4, 5, 1 } }
+	local flat = {}
+	for _, t in ipairs( faces ) do
+		for _, k in ipairs( t ) do
+			flat[ #flat + 1 ] = c[ k ].x flat[ #flat + 1 ] = c[ k ].y flat[ #flat + 1 ] = c[ k ].z
+		end
+	end
+	return flat
+end
+
+-- Collision hulls of a model in model space: { { x, y, z, ... }, ... }, and its surfaceprop.
+function Map.ModelHulls( model, solid )
+	local cached = hullCache[ model ]
+	if ( cached != nil ) then return cached end
+	local result = false
+	local ent = ents.CreateClientProp( model )
+	if ( IsValid( ent ) ) then
+		ent:Spawn()
+		local phys = ent:GetPhysicsObject()
+		local surface = IsValid( phys ) and phys:GetMaterial() or "default"
+		local hulls = {}
+		if ( solid != 2 and IsValid( phys ) ) then
+			for _, convex in ipairs( phys:GetMeshConvexes() or {} ) do
+				local flat = {}
+				for _, v in ipairs( convex ) do
+					local p = isvector( v ) and v or v.pos
+					if ( p ) then flat[ #flat + 1 ] = p.x flat[ #flat + 1 ] = p.y flat[ #flat + 1 ] = p.z end
+				end
+				if ( #flat >= 36 ) then hulls[ #hulls + 1 ] = flat end
+			end
+		end
+		if ( #hulls == 0 ) then
+			-- SOLID_BBOX, or no physics mesh: the model's box.
+			local mins, maxs = ent:GetModelBounds()
+			if ( mins and maxs and ( maxs - mins ):LengthSqr() > 1 ) then hulls[ 1 ] = BoxHull( mins, maxs ) end
+		end
+		ent:Remove()
+		if ( #hulls > 0 ) then result = { hulls = hulls, surface = surface } end
+	end
+	hullCache[ model ] = result
+	return result
+end
+
+local function MeasureProps( models )
+	local names = table.GetKeys( models )
+	table.sort( names )
+	local n = 0
+	for i, model in ipairs( names ) do
+		local h = Map.ModelHulls( model, models[ model ] )
+		if ( h ) then PBS.module.MapPropModel( model, h.surface, h.hulls ) end
+		n = n + 1
+		if ( n >= PROP_BUDGET ) then
+			n = 0
+			SetPhase( "props", "Measuring props", 0.2 + 0.2 * i / math.max( 1, #names ) )
+			coroutine.yield()
+		end
+	end
+end
+
+--
+-- The whole job
+--
+local function Run()
+	Map.state.startTime = SysTime()
+	Map.state.stats = nil
+	SetPhase( "reading", "Reading the map", 0 )
+	local ok, err = ReadBsp()
+	if ( !ok ) then return SetPhase( "failed", err ) end
+
+	local parsed, info = PBS.module.MapParse()
+	if ( !parsed ) then return SetPhase( "failed", "Couldn't read the map: " .. tostring( info ) ) end
+	Map.state.info = info
+	for _, w in ipairs( info.warnings or {} ) do MsgN( "[PBS] map: ", w ) end
+
+	SetPhase( "props", "Measuring props", 0.2 )
+	MeasureProps( info.propModels or {} )
+
+	if ( !PBS.module.MapBuild() ) then return SetPhase( "failed", "Couldn't start building" ) end
+	SetPhase( "building", "Building", 0.4 )
+	while ( true ) do
+		local phase, progress, buildErr = PBS.module.MapStatus()
+		if ( phase == "built" ) then break end
+		if ( phase == "failed" or phase == "cancelled" ) then return SetPhase( phase, buildErr != "" and buildErr or phase ) end
+		SetPhase( "building", "Building", 0.4 + 0.55 * progress )
+		coroutine.yield()
+	end
+
+	SetPhase( "materials", "Materials", 0.95 )
+	PBS.Materials.LoadOverrides()
+	local surfaces = PBS.module.MapSurfaces()
+	local indices, byMaterial, byMethod = PBS.Materials.ResolveAll( surfaces )
+	Map.PushSettings()
+	if ( !PBS.module.MapActivate( PBS.Materials.Table(), indices ) ) then return SetPhase( "failed", "Couldn't activate the map" ) end
+
+	Map.state.stats = PBS.module.MapStats()
+	Map.state.byMaterial, Map.state.byMethod = byMaterial, byMethod
+	Map.state.seconds = SysTime() - Map.state.startTime
+	SetPhase( "active", "Ready", 1 )
+	MsgN( string.format( "[PBS] %s: sound geometry ready in %.1f s (%d brushes, %d props, %d triangles)",
+		game.GetMap(), Map.state.seconds, Map.state.stats.brushesBlock or 0, Map.state.stats.propsPlaced or 0, Map.state.stats.triangles or 0 ) )
+	Map.RefreshObjects()
+end
+
+function Map.Start()
+	if ( !PBS.engineReady or !PBS.module or !PBS.module.MapBegin ) then return false end
+	Map.Cancel()
+	job = coroutine.create( Run )
+	return true
+end
+
+function Map.Cancel()
+	job = nil
+	if ( PBS.module and PBS.module.MapCancel ) then PBS.module.MapCancel() end
+	if ( Map.state.phase != "active" and Map.state.phase != "idle" ) then SetPhase( "cancelled", "Cancelled" ) end
+end
+
+function Map.Clear()
+	job = nil
+	if ( PBS.module and PBS.module.MapClear ) then PBS.module.MapClear() end
+	Map.objects = {}
+	SetPhase( "idle", "", 0 )
+end
+
+-- Removes this map's exported files (the scene OBJ; the cache from M5 goes here too).
+function Map.DeleteFiles()
+	local deleted = 0
+	for _, dir in ipairs( { "pbs/obj/", "pbs/cache/" } ) do
+		local files = file.Find( dir .. game.GetMap() .. "*", "DATA" )
+		for _, f in ipairs( files or {} ) do
+			file.Delete( dir .. f )
+			deleted = deleted + 1
+		end
+	end
+	return deleted
+end
+
+hook.Add( "Think", "pbs_map_job", function()
+	if ( !job ) then return end
+	local ok, err = coroutine.resume( job )
+	if ( !ok ) then
+		job = nil
+		SetPhase( "failed", tostring( err ) )
+		ErrorNoHaltWithStack( "[PBS] map processing: " .. tostring( err ) .. "\n" )
+	elseif ( coroutine.status( job ) == "dead" ) then
+		job = nil
+	end
+end )
+
+-- Start whenever the engine starts (map load, or PBS switched back on); the module forgets
+-- the map when the engine stops.
+hook.Add( "PBS_EngineStarted", "pbs_map", function()
+	if ( cv.auto:GetBool() ) then timer.Simple( 0, Map.Start ) end
+end )
+hook.Add( "PBS_EngineStopped", "pbs_map", function()
+	job = nil
+	Map.objects = {}
+	SetPhase( "idle", "", 0 )
+end )
+
+--
+-- Moving geometry: brush entities whose model the module kept (doors, trains, breakables)
+-- and prop doors.
+--
+Map.objects = {}   -- entIndex -> { pos, ang }
+
+local function Pose( ent )
+	return ent:GetPos(), ent:GetAngles()
+end
+
+local function Track( ent )
+	if ( !IsValid( ent ) or Map.state.phase != "active" ) then return end
+	local index = ent:EntIndex()
+	if ( Map.objects[ index ] ) then return end
+	local model = ent:GetModel() or ""
+	local brush = tonumber( string.match( model, "^%*(%d+)$" ) or "" )
+	local pos, ang = Pose( ent )
+	if ( brush ) then
+		if ( !Map.dynamicModels or !Map.dynamicModels[ brush ] ) then return end
+		PBS.module.ObjectModel( index, brush, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+	elseif ( ent:GetClass() == "prop_door_rotating" ) then
+		local h = Map.ModelHulls( model, 6 )
+		if ( !h ) then return end
+		PBS.module.ObjectHulls( index, PBS.Materials.IndexOfSurfaceProp( h.surface ), h.hulls, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+	else
+		return
+	end
+	Map.objects[ index ] = { ent = ent, pos = pos, ang = ang }
+end
+
+function Map.RefreshObjects()
+	Map.objects = {}
+	Map.dynamicModels = {}
+	for _, m in ipairs( ( Map.state.stats and Map.state.stats.dynamic ) or {} ) do Map.dynamicModels[ m ] = true end
+	for _, ent in ipairs( ents.GetAll() ) do Track( ent ) end
+end
+
+hook.Add( "NetworkEntityCreated", "pbs_map_objects", function( ent ) timer.Simple( 0, function() Track( ent ) end ) end )
+
+hook.Add( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
+	if ( fullUpdate ) then return end
+	local index = ent:EntIndex()
+	if ( Map.objects[ index ] ) then
+		Map.objects[ index ] = nil
+		if ( PBS.module and PBS.module.ObjectRemove ) then PBS.module.ObjectRemove( index ) end
+	end
+end )
+
+hook.Add( "Think", "pbs_map_objects", function()
+	for index, o in pairs( Map.objects ) do
+		local ent = o.ent
+		if ( IsValid( ent ) ) then
+			local pos, ang = Pose( ent )
+			if ( pos != o.pos or ang != o.ang ) then
+				o.pos, o.ang = pos, ang
+				PBS.module.ObjectMove( index, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+			end
+		end
+	end
+end )
+
+--
+-- Commands and the progress line
+--
+concommand.Add( "pbs_map_rescan", function() Map.Start() end )
+concommand.Add( "pbs_map_cancel", function() Map.Cancel() end )
+concommand.Add( "pbs_map_delete", function()
+	local n = Map.DeleteFiles()
+	MsgN( "[PBS] deleted ", n, " file(s) for ", game.GetMap() )
+end )
+
+hook.Add( "HUDPaint", "pbs_map_progress", function()
+	local s = Map.state
+	if ( s.phase == "idle" or s.phase == "active" or s.phase == "cancelled" ) then return end
+	local text = s.phase == "failed" and ( "PBS: " .. s.message ) or string.format( "PBS: %s %d%%", s.message, math.floor( s.progress * 100 ) )
+	draw.SimpleTextOutlined( text, "DermaDefault", ScrW() - 16, 16, color_white, TEXT_ALIGN_RIGHT, TEXT_ALIGN_TOP, 1, color_black )
+end )
+
+-- The window: status, progress, cancel, rescan, delete.
+concommand.Add( "pbs_map", function()
+	if ( IsValid( Map.window ) ) then Map.window:Remove() end
+	local f = vgui.Create( "DFrame" )
+	Map.window = f
+	f:SetTitle( "Physically Based Sound: map" )
+	f:SetSize( 380, 210 )
+	f:Center()
+	f:MakePopup()
+
+	local status = vgui.Create( "DLabel", f )
+	status:SetPos( 12, 32 )
+	status:SetSize( 356, 40 )
+	status:SetWrap( true )
+
+	local bar = vgui.Create( "DProgress", f )
+	bar:SetPos( 12, 76 )
+	bar:SetSize( 356, 18 )
+
+	local details = vgui.Create( "DLabel", f )
+	details:SetPos( 12, 98 )
+	details:SetSize( 356, 54 )
+	details:SetWrap( true )
+
+	local function Button( label, x, fn )
+		local b = vgui.Create( "DButton", f )
+		b:SetText( label )
+		b:SetPos( x, 166 )
+		b:SetSize( 112, 30 )
+		b.DoClick = fn
+		return b
+	end
+	Button( "Cancel", 12, function() Map.Cancel() end )
+	Button( "Rescan", 134, function() Map.Start() end )
+	Button( "Delete files", 256, function() Map.DeleteFiles() end )
+
+	f.Think = function()
+		local s = Map.state
+		status:SetText( game.GetMap() .. ": " .. ( s.phase == "active" and string.format( "ready (took %.1f s)", s.seconds ) or ( s.message != "" and s.message or s.phase ) ) )
+		bar:SetFraction( s.progress or 0 )
+		local st = s.stats
+		details:SetText( st and string.format( "%d brushes, %d props, %d displacements, %d moving objects, %d triangles", st.brushesBlock or 0,
+			st.propsPlaced or 0, st.displacements or 0, table.Count( Map.objects ), st.triangles or 0 ) or "" )
+	end
+end )

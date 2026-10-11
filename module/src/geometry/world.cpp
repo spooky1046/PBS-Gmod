@@ -439,14 +439,18 @@ namespace pbs::geo
         } );
     }
 
-    float World::FirstHit( Vec3 a, Vec3 b ) const
+    float World::FirstHit( Vec3 a, Vec3 b, int* solid ) const
     {
         float best = 1.0f;
-        TraceSolids( a, b, [ & ]( const ConvexSolid& s, float t0, float )
+        int which = -1;
+        solidBvh.Query( a, b, [ & ]( int i )
         {
-            if ( s.kind == SolidKind::Block ) best = std::min( best, t0 );
+            const ConvexSolid& s = solids[ size_t( i ) ];
+            float t0, t1;
+            if ( s.kind == SolidKind::Block && ClipSegment( s, a, b, t0, t1 ) && t0 < best ) { best = t0; which = i; }
         } );
-        TraceTerrain( a, b, [ & ]( int, float t ) { best = std::min( best, t ); } );
+        TraceTerrain( a, b, [ & ]( int, float t ) { if ( t < best ) { best = t; which = -1; } } );
+        if ( solid ) *solid = which;
         return best;
     }
 
@@ -516,7 +520,10 @@ namespace pbs::geo
                     continue;
                 }
                 ConvexSolid solid;
-                if ( !BrushToSolid( bsp, out, b, kind, t, solid, kind == SolidKind::Block ? &polygons : nullptr ) )
+                const bool made = BrushToSolid( bsp, out, b, kind, t, solid, kind == SolidKind::Block ? &polygons : nullptr );
+                solid.brush = brushes[ i ];
+                solid.contents = b.contents;
+                if ( !made )
                 {
                     if ( count ) out.stats.brushesSkipped++;
                     continue;
@@ -627,7 +634,12 @@ namespace pbs::geo
                 {
                     const Vec3 a = grid[ size_t( y * n + x ) ], b = grid[ size_t( y * n + x + 1 ) ];
                     const Vec3 c = grid[ size_t( ( y + 1 ) * n + x + 1 ) ], e = grid[ size_t( ( y + 1 ) * n + x ) ];
-                    for ( const auto& tri : { std::array<Vec3, 3>{ a, b, c }, std::array<Vec3, 3>{ a, c, e } } )
+                    // Source alternates the diagonal by vertex index, as its collision does.
+                    const bool odd = ( ( y * n + x ) % 2 ) == 1;
+                    const std::array<std::array<Vec3, 3>, 2> tris = odd
+                        ? std::array<std::array<Vec3, 3>, 2>{ std::array<Vec3, 3>{ a, e, b }, std::array<Vec3, 3>{ b, e, c } }
+                        : std::array<std::array<Vec3, 3>, 2>{ std::array<Vec3, 3>{ a, e, c }, std::array<Vec3, 3>{ a, c, b } };
+                    for ( const auto& tri : tris )
                     {
                         std::vector<Vec3> poly( tri.begin(), tri.end() );
                         if ( Dot( CrossF( poly[ 1 ] - poly[ 0 ], poly[ 2 ] - poly[ 0 ] ), faceNormal ) < 0.0f ) std::swap( poly[ 1 ], poly[ 2 ] );

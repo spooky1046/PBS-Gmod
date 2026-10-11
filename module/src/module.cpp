@@ -9,6 +9,7 @@
 #include "engine/engine.h"
 #include "engine/loopback.h"
 #include "loader.h"
+#include "map_bindings.h"
 #include "version.h"
 
 #include <windows.h>
@@ -53,6 +54,8 @@ namespace
 
     void ShutdownEngine()
     {
+        pbs::ShutdownMaps();
+        pbs::SetMapEngine( nullptr );
         if ( g_loopback ) g_loopback->Stop();
         g_loopback.reset();
         if ( g_engine ) g_engine->Shutdown();
@@ -126,6 +129,7 @@ LUA_FUNCTION( Init )
         LUA->PushString( error.c_str() );
         return 2;
     }
+    pbs::SetMapEngine( g_engine.get() );
     g_engine->SetSettings( g_settings );
     LUA->PushBool( true );
     return 1;
@@ -485,6 +489,7 @@ GMOD_MODULE_OPEN()
         LUA->PushCFunction( e.fn );
         LUA->SetField( -2, e.name );
     }
+    pbs::RegisterMapFunctions( LUA );
     LUA->SetField( -2, "pbs" );
     LUA->Pop();
     return 0;

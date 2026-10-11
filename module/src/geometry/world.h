@@ -47,6 +47,8 @@ namespace pbs::geo
         Vec3 mins, maxs;
         int surface = -1;            // index into World::surfaces
         SolidKind kind = SolidKind::Block;
+        int brush = -1;              // BSP brush it came from (-1 for props), for diagnosis
+        uint32_t contents = 0;
     };
 
     struct TriangleMesh
@@ -130,7 +132,8 @@ namespace pbs::geo
         // Every terrain triangle the segment crosses: visit(triangle, fraction).
         void TraceTerrain( Vec3 a, Vec3 b, const std::function<void( int, float )>& visit ) const;
         // First blocking hit along a->b (solids and terrain), as a fraction; 1 when clear.
-        float FirstHit( Vec3 a, Vec3 b ) const;
+        // solid: index of the solid hit, or -1 (terrain or nothing).
+        float FirstHit( Vec3 a, Vec3 b, int* solid = nullptr ) const;
         bool InsideBlockingSolid( Vec3 p ) const;
     };
 

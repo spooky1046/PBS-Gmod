@@ -162,13 +162,13 @@ namespace pbs
         m_objects = objects;
     }
 
-    void Occlusion::SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int surface, const geo::Transform& transform )
+    void Occlusion::SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform )
     {
         auto g = std::make_shared<geo::ModelGeometry>();
         for ( const auto& h : hulls )
         {
             geo::ConvexSolid s;
-            if ( geo::SolidFromHull( h, surface, s ) ) g->solids.push_back( std::move( s ) );
+            if ( geo::SolidFromHull( h, -1, s ) ) g->solids.push_back( std::move( s ) );
         }
         if ( g->solids.empty() ) return;
         std::vector<Vec3> mins, maxs;
@@ -180,6 +180,7 @@ namespace pbs
         auto objects = std::make_shared<std::unordered_map<int, Object>>( m_objects ? *m_objects : std::unordered_map<int, Object>{} );
         Object o;
         o.hulls = g;
+        o.material = material;
         o.transform = transform;
         ( *objects )[ key ] = o;
         m_objects = objects;
@@ -265,7 +266,10 @@ namespace pbs
                     const geo::ConvexSolid& solid = g->solids[ size_t( i ) ];
                     float t0, t1;
                     if ( solid.kind != geo::SolidKind::Water && geo::ClipSegment( solid, la, lb, t0, t1 ) )
-                        intervals.push_back( { t0, t1, materialOf( solid.surface ) } );
+                    {
+                        const int m = ( o.material >= 0 && o.material < int( materials.size() ) ) ? o.material : materialOf( solid.surface );
+                        intervals.push_back( { t0, t1, m } );
+                    }
                 } );
             }
         }

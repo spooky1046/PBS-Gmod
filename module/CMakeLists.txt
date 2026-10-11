@@ -50,6 +50,8 @@ set_source_files_properties(src/engine/miniaudio_impl.cpp PROPERTIES COMPILE_OPT
 # The GMod client module.
 add_library(pbs SHARED
     src/module.cpp
+    src/map_bindings.cpp
+    src/map_bindings.h
     src/loader.cpp
     src/version.h
     src/loader.h

@@ -99,6 +99,7 @@ namespace pbs
 
         SoundBank& Sounds() { return m_sounds; }
         Occlusion* GetOcclusion() { return m_occlusion.get(); }
+        IPLContext Context() const { return m_context; }
 
         VoiceHandle Play( const PlayParams& params, PlayResult* result = nullptr );
         void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
