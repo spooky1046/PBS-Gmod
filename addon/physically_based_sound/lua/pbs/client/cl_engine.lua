@@ -1,0 +1,171 @@
+-- Client engine glue: starts the audio engine, feeds it the listener every frame, follows
+-- GMod's volume, focus and pause state, and exposes a small playback API for the rest of
+-- the addon (the test emitter in M2, intercepted sounds from M3).
+
+local cv = {
+	enable = CreateClientConVar( "pbs_enable", "1", true, false, "Use Physically Based Sound (needs the 64-bit client and the DLL).", 0, 1 ),
+	volume = CreateClientConVar( "pbs_volume", "1", true, false, "PBS volume on top of the game volume.", 0, 2 ),
+	doppler = CreateClientConVar( "pbs_doppler", "1", true, false, "Doppler amount (0 = off).", 0, 2 ),
+	hrtf = CreateClientConVar( "pbs_hrtf", "1", true, false, "Headphone 3D audio (HRTF).", 0, 1 ),
+	air = CreateClientConVar( "pbs_air_absorption", "1", true, false, "Far sounds lose their high frequencies.", 0, 1 ),
+	speedOfSound = CreateClientConVar( "pbs_speed_of_sound", "0", true, false, "Delay sounds by distance / 343 m/s.", 0, 1 ),
+	referenceMetres = CreateClientConVar( "pbs_reference_m", "1.5", true, false, "Distance (m) up to which a level-75 sound plays at full volume.", 0.1, 50 ),
+	levelCompression = CreateClientConVar( "pbs_level_compression", "0.5", true, false, "How much a sound's level decides how far it carries (1 = physical).", 0, 1 ),
+	distanceScale = CreateClientConVar( "pbs_distance_scale", "1", true, false, "Make everything carry further (>1) or less far (<1).", 0.1, 10 ),
+	ab = CreateClientConVar( "pbs_ab", "0", false, false, "A/B: 0 = PBS, 1 = vanilla (for comparing).", 0, 1 ),
+}
+PBS.cvars = cv
+
+local Engine = {}
+PBS.Engine = Engine
+
+function Engine.Ready()
+	return PBS.engineReady == true and cv.enable:GetBool()
+end
+
+-- True when sounds should go through vanilla instead (A/B key, disabled, not loaded).
+function Engine.UseVanilla()
+	return !Engine.Ready() or cv.ab:GetBool()
+end
+
+local function PushSettings()
+	if ( !PBS.module ) then return end
+	PBS.module.SetSettings( {
+		dopplerAmount = cv.doppler:GetFloat(),
+		hrtf = cv.hrtf:GetBool(),
+		airAbsorption = cv.air:GetBool(),
+		referenceMetres = cv.referenceMetres:GetFloat(),
+		levelCompression = cv.levelCompression:GetFloat(),
+		distanceScale = cv.distanceScale:GetFloat(),
+	} )
+end
+
+for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_distance_scale" } ) do
+	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
+end
+
+function Engine.Start()
+	if ( PBS.engineReady or !PBS.module or !cv.enable:GetBool() ) then return PBS.engineReady end
+	local ok, err = PBS.module.Init()
+	if ( !ok ) then
+		PBS.engineError = err
+		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "audio engine failed to start: ", tostring( err ), ". Normal game sound stays on.\n" )
+		return false
+	end
+	PBS.engineReady = true
+	PushSettings()
+	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "audio engine running\n" )
+	return true
+end
+
+function Engine.Stop()
+	if ( PBS.module and PBS.engineReady ) then PBS.module.Shutdown() end
+	PBS.engineReady = false
+	PBS.Sounds.Reset()
+end
+
+cvars.AddChangeCallback( "pbs_enable", function( _, _, new )
+	if ( tonumber( new ) == 1 ) then Engine.Start() else Engine.Stop() end
+end, "pbs_engine" )
+
+hook.Add( "InitPostEntity", "pbs_engine", function()
+	timer.Simple( 0, function() if ( PBS.module ) then Engine.Start() end end )
+end )
+
+hook.Add( "ShutDown", "pbs_engine", Engine.Stop )
+
+--
+-- Listener: the actual view (so third person, vehicles and camera tools work), with a
+-- velocity estimate from the view's movement for doppler.
+--
+local lastOrigin, lastTime
+local smoothedVelocity = Vector()
+
+hook.Add( "RenderScene", "pbs_listener", function( origin, angles )
+	if ( !PBS.engineReady ) then return end
+	local now = SysTime()
+	if ( lastOrigin and lastTime and now > lastTime ) then
+		local v = ( origin - lastOrigin ) / ( now - lastTime )
+		-- Teleports and respawns would read as huge velocities; ignore those.
+		if ( v:LengthSqr() > 4000 * 4000 ) then v = Vector() end
+		smoothedVelocity = LerpVector( 0.25, smoothedVelocity, v )
+	end
+	lastOrigin, lastTime = origin, now
+
+	local f, u = angles:Forward(), angles:Up()
+	local vel = smoothedVelocity
+	PBS.module.SetListener( origin.x, origin.y, origin.z, f.x, f.y, f.z, u.x, u.y, u.z, vel.x, vel.y, vel.z )
+end )
+
+--
+-- Volume, focus and pause.
+--
+local volumeCvar = GetConVar( "volume" )
+local muteUnfocused = GetConVar( "snd_mute_losefocus" )
+local lastGain, lastPaused, nextDeviceCheck = -1, nil, 0
+
+hook.Add( "Think", "pbs_engine_state", function()
+	if ( !PBS.engineReady ) then return end
+
+	local gain = ( volumeCvar and volumeCvar:GetFloat() or 1 ) * cv.volume:GetFloat()
+	if ( muteUnfocused and muteUnfocused:GetBool() and !system.HasFocus() ) then gain = 0 end
+	if ( cv.ab:GetBool() ) then gain = 0 end   -- A/B on vanilla: PBS silent
+	if ( gain != lastGain ) then
+		PBS.module.SetSettings( { masterGain = gain } )
+		lastGain = gain
+	end
+
+	-- Singleplayer pauses while the menu is open; multiplayer never pauses.
+	local paused = game.SinglePlayer() and gui.IsGameUIVisible()
+	if ( paused != lastPaused ) then
+		PBS.module.SetPaused( paused )
+		lastPaused = paused
+	end
+
+	-- Recover a lost output device (unplugged headset, driver reset).
+	if ( SysTime() > nextDeviceCheck ) then
+		nextDeviceCheck = SysTime() + 2
+		local stats = PBS.module.Stats()
+		if ( !stats.deviceRunning ) then
+			local ok = PBS.module.RestartDevice()
+			MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "audio device restarted: ", tostring( ok ), "\n" )
+		end
+	end
+end )
+
+--
+-- Playback API.
+--
+
+-- Play a Source sound name (soundscript or path, with sound characters) at a position.
+-- Returns a voice handle, or nil if the sound isn't loaded yet (caller falls back).
+function Engine.Play( name, pos, vel, opts )
+	if ( !Engine.Ready() ) then return nil end
+	opts = opts or {}
+	local wave, level, pitch, volume = PBS.Sounds.Resolve( name, opts.level or 75, opts.pitch or 100, opts.volume or 1 )
+	if ( !isstring( wave ) ) then return nil end
+	local path, flags = PBS.Sounds.Parse( wave )
+	local id = PBS.Sounds.Get( path )
+	if ( !id ) then return nil end
+
+	vel = vel or vector_origin
+	local handle = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
+		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool() )
+	return handle != 0 and handle or nil
+end
+
+function Engine.Update( handle, pos, vel, volume, pitch )
+	if ( !handle or !PBS.engineReady ) then return end
+	vel = vel or vector_origin
+	PBS.module.Update( handle, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, volume or 1, ( pitch or 100 ) / 100 )
+end
+
+function Engine.Stop( handle, fade )
+	if ( handle and PBS.engineReady ) then PBS.module.Stop( handle, fade or 0.05 ) end
+end
+
+-- Preload so the first play isn't a miss.
+function Engine.Preload( name )
+	local wave = PBS.Sounds.Resolve( name, 75, 100, 1 )
+	if ( isstring( wave ) ) then PBS.Sounds.Get( ( PBS.Sounds.Parse( wave ) ) ) end
+end

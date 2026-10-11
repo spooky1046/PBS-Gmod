@@ -291,6 +291,8 @@ LUA_FUNCTION( Stats )
     LUA->PushNumber( s.deviceStops );           LUA->SetField( -2, "deviceStops" );
     LUA->PushBool( s.deviceRunning );           LUA->SetField( -2, "deviceRunning" );
     LUA->PushNumber( double( s.soundMemoryBytes ) ); LUA->SetField( -2, "soundMemoryBytes" );
+    LUA->PushNumber( s.deviceLatencyMs );       LUA->SetField( -2, "deviceLatencyMs" );
+    LUA->PushNumber( s.deviceSampleRate );      LUA->SetField( -2, "deviceSampleRate" );
     LUA->PushNumber( g_engine->FrameSize() );   LUA->SetField( -2, "frameSize" );
     LUA->PushNumber( g_engine->SampleRate() );  LUA->SetField( -2, "sampleRate" );
     return 1;

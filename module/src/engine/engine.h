@@ -69,6 +69,8 @@ namespace pbs
         uint32_t deviceReroutes = 0;
         uint32_t deviceStops = 0;
         bool deviceRunning = false;
+        double deviceLatencyMs = 0.0;   // device buffering (periods x period size) + one engine block
+        int deviceSampleRate = 0;
         size_t soundMemoryBytes = 0;
     };
 

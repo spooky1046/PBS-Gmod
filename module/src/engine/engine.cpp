@@ -360,6 +360,14 @@ namespace pbs
         s.deviceStops = m_deviceStops.load();
         s.deviceRunning = m_device && m_device->initialised && ma_device_is_started( &m_device->device );
         s.soundMemoryBytes = m_sounds.MemoryBytes();
+        if ( m_device && m_device->initialised )
+        {
+            const auto& pb = m_device->device.playback;
+            const double rate = pb.internalSampleRate ? double( pb.internalSampleRate ) : double( m_config.sampleRate );
+            s.deviceSampleRate = int( pb.internalSampleRate );
+            s.deviceLatencyMs = 1000.0 * double( pb.internalPeriodSizeInFrames ) * double( pb.internalPeriods ) / rate
+                              + 1000.0 * double( m_config.frameSize ) / double( m_config.sampleRate );
+        }
         return s;
     }
 
