@@ -1,0 +1,11 @@
+# build outputs
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+# audit logs and local reports data
+reports/raw/
+# editor
+.vs/
+.vscode/
