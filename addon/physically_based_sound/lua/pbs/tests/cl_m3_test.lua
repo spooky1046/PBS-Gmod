@@ -27,6 +27,11 @@ local function TraceSound( what, name, entIndex )
 end
 
 local watch
+local MOUTH_PARTS = { "jaw", "mouth", "lip", "pucker", "funnel", "stretch", "corner", "part", "bite", "presser", "tightener", "chin" }
+local function MOUTH( name )
+	for _, p in ipairs( MOUTH_PARTS ) do if ( string.find( name, p, 1, true ) ) then return true end end
+	return false
+end
 hook.Add( "Think", "pbs_m3_flex", function()
 	if ( !watch ) then return end
 	local ent = Entity( watch.index )
@@ -39,13 +44,20 @@ hook.Add( "Think", "pbs_m3_flex", function()
 		watch.samples = watch.samples + 1
 	end
 	if ( SysTime() > watch.stop or !IsValid( ent ) ) then
-		local moving, range = 0, 0
+		-- All flexes, and the mouth ones on their own (blinks and brows move without speech).
+		local moving, range, mouthMoving, mouthRange = 0, 0, 0, 0
 		for f, mx in pairs( watch.max ) do
 			local r = mx - watch.min[ f ]
 			if ( r > 0.05 ) then moving = moving + 1 end
 			range = math.max( range, r )
+			local name = IsValid( ent ) and string.lower( ent:GetFlexName( f ) or "" ) or ""
+			if ( MOUTH( name ) ) then
+				if ( r > 0.05 ) then mouthMoving = mouthMoving + 1 end
+				mouthRange = math.max( mouthRange, r )
+			end
 		end
-		Write( { phase = "flex", label = watch.label, samples = watch.samples, moving = moving, range = range } )
+		Write( { phase = "flex", label = watch.label, samples = watch.samples, moving = moving, range = range,
+			mouthMoving = mouthMoving, mouthRange = mouthRange, model = IsValid( ent ) and ent:GetModel() or "" } )
 		watch = nil
 	end
 end )

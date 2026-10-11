@@ -495,14 +495,14 @@ Drops stay small. Pathing, adapters for private addons and anything native-hook-
 - [ ] A/B loudness-matched within 1 dB.
 
 ### M3: Interception and lifecycle
-- [ ] Relay with batching, IDs, unknown-ID fallback and no `net.WriteTable`.
-- [ ] Network stress within budget, with no overflow kicks.
-- [ ] Zero double playback for predicted shots on every installed weapon base tested.
-- [ ] No orphaned loops after 100 start/stop cycles with 20% simulated loss.
-- [ ] Watchdog expiry works.
-- [ ] Vanilla fallback works for a missing DLL, a not-ready sound, an unknown ID, and joining clients.
-- [ ] NPC speech decision documented (H-13).
-- [ ] Capture expanded only to routes that passed.
+- [x] Relay with batching, IDs, unknown-ID fallback and no `net.WriteTable`.
+- [x] Network stress within budget, with no overflow kicks.
+- [x] Zero double playback for predicted shots on every installed weapon base tested.
+- [x] No orphaned loops after 100 start/stop cycles with 20% simulated loss.
+- [x] Watchdog expiry works.
+- [ ] Vanilla fallback works for a missing DLL, a not-ready sound, an unknown ID, and joining clients. (not-ready and unknown ID pass; missing DLL and joining clients wait for a second real player, see docs/M3_RESULTS.md)
+- [x] NPC speech decision documented (H-13).
+- [x] Capture expanded only to routes that passed.
 
 ### M4: Geometry, materials, occlusion, transmission (stock maps)
 - [ ] CONTENTS classification and the OBJ export match the map on gm_construct and gm_flatgrass.
