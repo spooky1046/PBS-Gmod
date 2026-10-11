@@ -24,8 +24,20 @@ hook.Add( "HUDPaint", "pbs_debug", function()
 			string.format( "voices %d  (refused %d, dropped commands %d)", stats.activeVoices, stats.rejectedVoices, stats.droppedCommands ),
 			string.format( "audio block %.3f ms, worst %.3f ms of %.2f ms budget, late blocks %d", stats.lastBlockMs, stats.maxBlockMs, blockMs, stats.lateBlocks ),
 			string.format( "limiter %.1f dB   device %s, reroutes %d, stops %d", stats.limiterReductionDb, stats.deviceRunning and "running" or "STOPPED", stats.deviceReroutes, stats.deviceStops ),
-			string.format( "decoded sounds %.1f MB", ( stats.soundMemoryBytes or 0 ) / 1048576 ),
+			string.format( "decoded sounds %.1f MB   voices given way %d", ( stats.soundMemoryBytes or 0 ) / 1048576, stats.stolenVoices or 0 ),
 		}
+		if ( PBS.Map ) then
+			local s, m = PBS.Map.state, PBS.Map.state.stats
+			lines[ #lines + 1 ] = s.phase == "active" and m
+				and string.format( "map: %d brushes, %d props, %d displacements, %d moving objects (built in %.1f s)", m.brushesBlock or 0, m.propsPlaced or 0,
+					m.displacements or 0, table.Count( PBS.Map.objects or {} ), s.seconds or 0 )
+				or string.format( "map: %s %s", s.phase, s.message or "" )
+		end
+		if ( PBS.module.OcclusionStats ) then
+			local o = PBS.module.OcclusionStats()
+			lines[ #lines + 1 ] = string.format( "occlusion: %s, %d sounds, pass %.2f ms (worst %.2f), %d rays each", GetConVar( "pbs_occlusion" ):GetBool() and "on" or "OFF",
+				o.sources or 0, o.lastPassMs or 0, o.maxPassMs or 0, GetConVar( "pbs_occlusion_samples" ):GetInt() )
+		end
 	end
 
 	local y = 120

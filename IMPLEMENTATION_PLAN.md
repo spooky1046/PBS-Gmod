@@ -505,12 +505,12 @@ Drops stay small. Pathing, adapters for private addons and anything native-hook-
 - [x] Capture expanded only to routes that passed.
 
 ### M4: Geometry, materials, occlusion, transmission (stock maps)
-- [ ] CONTENTS classification and the OBJ export match the map on gm_construct and gm_flatgrass.
-- [ ] Scale and coordinate tests pass.
-- [ ] Repeated identical setups give occlusion within ±0.02.
-- [ ] Opening and closing a door changes occlusion.
-- [ ] Wall-thickness values are monotonic with thickness.
-- [ ] Map processing UI: progress, cancel, rescan, delete.
+- [x] CONTENTS classification and the OBJ export match the map on gm_construct and gm_flatgrass.
+- [x] Scale and coordinate tests pass.
+- [x] Repeated identical setups give occlusion within ±0.02.
+- [x] Opening and closing a door changes occlusion.
+- [x] Wall-thickness values are monotonic with thickness.
+- [x] Map processing UI: progress, cancel, rescan, delete.
 
 ### M5: Reverb, pathing, moving geometry, cache
 - [ ] Shared listener reverb: offline decay time for reference rooms is within ±25% of a Sabine estimate [H].
