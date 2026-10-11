@@ -31,10 +31,11 @@ function gain(metres, level, s) {
   const d0 = s.referenceMetres * Math.pow(10, ((level - 75) * s.levelCompression) / 20);
   let g = d <= d0 ? 1 : Math.pow(d0 / d, s.rolloff);
   const range = audibleRange(level, s);
-  if (metres >= range) return 0;
-  const fadeStart = range * 0.75;
+  const fadeEnd = range * Math.max(0.05, s.fadeEnd ?? 1);
+  if (metres >= fadeEnd) return 0;
+  const fadeStart = Math.min(range * (s.fadeStart ?? 0.75), fadeEnd * 0.999);
   if (metres > fadeStart) {
-    let t = (metres - fadeStart) / (range - fadeStart);
+    let t = (metres - fadeStart) / (fadeEnd - fadeStart);
     t = t * t * (3 - 2 * t);
     g *= 1 - t;
   }

@@ -51,7 +51,7 @@ namespace pbs
     {
         DistanceSettings distance;
         float masterGain = 1.0f;          // follows the game volume and focus
-        float calibrationGain = 0.3197f;  // -9.9 dB: matches PBS loudness to vanilla (A/B calibration)
+        float calibrationGain = 0.3258f;  // -9.74 dB: matches PBS loudness to vanilla (A/B calibration)
         float dopplerAmount = 1.0f;     // 0 = off
         bool hrtf = true;
         bool airAbsorption = true;
@@ -143,6 +143,7 @@ namespace pbs
         EngineSettings m_settings;
         bool m_paused = false;
         float m_pauseGain = 1.0f;
+        float m_masterApplied = -1.0f;
         std::vector<float> m_mixL, m_mixR, m_pending;   // m_pending: leftover interleaved output
         int m_pendingFrames = 0;
 

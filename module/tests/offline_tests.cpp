@@ -198,7 +198,8 @@ static void TestDistanceCurve()
     const double expect = -6.02 * s.rolloff;
     Check( std::fabs( Db( g2 ) - Db( g1 ) - expect ) < 0.1, Fmt( "beyond the full-volume zone, doubling 8 -> 16 m changes gain by %.2f dB (expect %.2f)", Db( g2 ) - Db( g1 ), expect ) );
     Check( DistanceGain( 30.0f, 140, s ) > DistanceGain( 30.0f, 75, s ), "a 140 dB gunshot carries further than a 75 dB footstep" );
-    Check( DistanceGain( AudibleRangeMetres( 75, s ) * 1.01f, 75, s ) == 0.0f, "silent beyond the audible range" );
+    Check( DistanceGain( AudibleRangeMetres( 75, s ) * s.fadeEnd * 1.01f, 75, s ) == 0.0f, "silent beyond the end of the fade-out" );
+    Check( DistanceGain( AudibleRangeMetres( 75, s ) * 1.2f, 75, s ) > 0.0f, "still faintly audible just past Source's nominal range, as vanilla is" );
     Check( DistanceGain( 1000.0f, 0, s ) == 1.0f, "level 0 plays everywhere" );
 }
 
@@ -381,6 +382,31 @@ static void TestPause( Rig& rig, SoundId noise )
     Check( rig.engine.Stats().activeVoices == 0, "the voice can still be stopped" );
 }
 
+// Volume changes and the A/B switch must ramp, not jump (a jump is an audible click).
+static void TestGainRamp( Rig& rig, SoundId sine )
+{
+    std::printf( "gain changes ramp\n" );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    PlayParams p; p.sound = sine; p.position = { 50.0f, 0.0f, 0.0f }; p.level = 0; p.loop = true;
+    VoiceHandle h = rig.engine.Play( p );
+    auto before = rig.Render( 0.2f );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; s.masterGain = 0.0f; } );
+    auto after = rig.Render( 0.05f );
+    rig.engine.Stop( h, 0.0f );
+    rig.Settings( []( EngineSettings& ) {} );
+    rig.Render( 0.05f );
+
+    // Largest sample-to-sample step across the switch, relative to the sine's own largest step.
+    double steadyStep = 0, switchStep = 0;
+    for ( size_t f = 1; f < before.size() / 2; f++ ) steadyStep = std::max( steadyStep, double( std::fabs( before[ f * 2 ] - before[ ( f - 1 ) * 2 ] ) ) );
+    std::vector<float> joined( before.end() - 2 * 64, before.end() );
+    joined.insert( joined.end(), after.begin(), after.end() );
+    for ( size_t f = 1; f < joined.size() / 2; f++ ) switchStep = std::max( switchStep, double( std::fabs( joined[ f * 2 ] - joined[ ( f - 1 ) * 2 ] ) ) );
+    Check( switchStep <= steadyStep * 1.1, Fmt( "muting causes no step larger than the signal's own (%.4f vs %.4f)", switchStep, steadyStep ) );
+    Check( PeakAbs( std::vector<float>( after.end() - 2 * 256, after.end() ) ) < 1e-6, "and it is silent afterwards" );
+}
+
 static void TestDecoding( Rig& rig )
 {
     std::printf( "decoding\n" );
@@ -496,6 +522,7 @@ int main( int argc, char** argv )
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );
+    TestGainRamp( rig, sine );
     TestDecoding( rig );
     TestDistanceVariant( rig );
 

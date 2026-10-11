@@ -62,6 +62,7 @@ namespace pbs
         int tailBlocks = 0;           // blocks to keep running after the source ended
         float fadeGain = 1.0f;
         float fadeStep = 0.0f;        // per block, > 0 while stopping
+        float appliedGain = -1.0f;    // gain at the end of the last block (< 0: not started)
     };
 
     struct Engine::Device
@@ -161,6 +162,7 @@ namespace pbs
         m_settings = EngineSettings{};
         m_paused = false;
         m_pauseGain = 1.0f;
+        m_masterApplied = -1.0f;
 
         m_sounds.Start( config.sampleRate );
         m_initialised = true;
@@ -404,6 +406,7 @@ namespace pbs
                 v.tailBlocks = kTailBlocks;
                 v.fadeGain = 1.0f;
                 v.fadeStep = 0.0f;
+                v.appliedGain = -1.0f;
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -509,14 +512,18 @@ namespace pbs
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
 
-        const float master = m_settings.masterGain * m_settings.calibrationGain;
-        const float rampStep = ( pauseTarget - m_pauseGain ) / float( block );
+        // Every gain change is ramped across the block: a jump (volume change, A/B switch,
+        // focus mute) would otherwise be an audible click.
+        const float masterTarget = m_settings.masterGain * m_settings.calibrationGain * pauseTarget;
+        const float masterStart = m_masterApplied < 0.0f ? masterTarget : m_masterApplied;
+        const float rampStep = ( masterTarget - masterStart ) / float( block );
         for ( int i = 0; i < block; i++ )
         {
-            const float g = master * ( m_pauseGain + rampStep * float( i + 1 ) );
+            const float g = masterStart + rampStep * float( i + 1 );
             left[ i ] *= g;
             right[ i ] *= g;
         }
+        m_masterApplied = masterTarget;
         m_pauseGain = pauseTarget;
         m_limiter.Process( left, right, block );
         const float reduction = m_limiter.TakeMaxReductionDb();
@@ -608,7 +615,14 @@ namespace pbs
         // Distance attenuation (our model) and air absorption (Steam Audio's default model).
         IPLDirectEffectParams direct{};
         direct.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
-        direct.distanceAttenuation = DistanceGain( metres, v.params.level, m_settings.distance ) * v.volume * v.fadeGain;
+        // Distance, volume and fade are applied here with a ramp across the block, so moving
+        // sources and volume changes don't step; Steam Audio only applies air absorption.
+        const float gain = DistanceGain( metres, v.params.level, m_settings.distance ) * v.volume * v.fadeGain;
+        const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
+        const float gainStep = ( gain - gainStart ) / float( block );
+        for ( int i = 0; i < block; i++ ) in[ i ] *= gainStart + gainStep * float( i + 1 );
+        v.appliedGain = gain;
+        direct.distanceAttenuation = 1.0f;
         direct.airAbsorption[ 0 ] = direct.airAbsorption[ 1 ] = direct.airAbsorption[ 2 ] = 1.0f;
         if ( m_settings.airAbsorption && v.params.level > 0 )
         {

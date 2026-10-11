@@ -13,18 +13,21 @@
 // to 140 dB gunshot range the way games usually do. Sounds fade to silence before Source's
 // own audible range (2000 / SNDLVL_TO_ATTN units, as in CPASAttenuationFilter), scaled by
 // maxRangeScale. All parameters are settings. The defaults were fitted to vanilla GMod
-// loudness recorded at 18 distance/level points (tools/fit-distance.mjs, RMS error 0.5 dB,
-// worst point 1.1 dB; reports/raw/m2ab_merged).
+// loudness recorded at 29 distance/level points from 1.3 m to 163 m, including beyond
+// Source's nominal range, where vanilla keeps fading rather than cutting off
+// (tools/fit-vanilla.mjs, RMS error 0.66 dB, worst 1.8 dB).
 
 namespace pbs
 {
     struct DistanceSettings
     {
-        float referenceMetres = 5.8f;
-        float levelCompression = 0.70f;
-        float rolloff = 1.40f;
+        float referenceMetres = 6.0f;
+        float levelCompression = 0.62f;
+        float rolloff = 1.35f;
         float distanceScale = 1.0f;   // > 1 makes everything carry further
         float maxRangeScale = 1.0f;
+        float fadeStart = 0.35f;      // fraction of the audible range where the fade-out begins
+        float fadeEnd = 1.85f;        // fraction of the audible range where it reaches silence
     };
 
     // Source's audible range for a sound level, in metres (infinity for level 0).

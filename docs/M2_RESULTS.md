@@ -38,6 +38,18 @@ Notes:
 - Settings saved by early development builds held stale numbers. A one-time migration puts
   them back on "auto".
 
+### Update after your listening check
+
+- **Range.** Measured vanilla beyond Source's nominal range (to 2.65x it): vanilla keeps fading
+  instead of cutting off. Refitted the whole model to 29 pooled vanilla readings
+  (`tools/fit-vanilla.mjs`): full volume to 6.0 m for level 75, compression 0.62, rolloff 1.35,
+  fade from 0.35x to 1.85x the nominal range, trim −9.74 dB. RMS error 0.66 dB, worst 1.8 dB.
+  In-game re-check (`m2ab_validate3`): 10 of 11 points within 1.3 dB, RMS 0.75 dB; the first
+  point was spoiled by a stray sound (both sides about 10 dB high).
+- **Breakup when switching.** Master volume, per-voice volume, fades and distance changes now
+  ramp across each 5.3 ms block instead of jumping. New offline test: muting causes no step
+  larger than the signal's own.
+
 ## Stability
 
 10-minute run in GMod (`m2_idle10min`): 112,505 blocks processed, none late, worst block

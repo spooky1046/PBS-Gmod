@@ -253,6 +253,8 @@ LUA_FUNCTION( SetSettings )
     s.distance.rolloff = std::clamp( FieldNumber( LUA, 1, "rolloff", s.distance.rolloff ), 0.25f, 2.0f );
     s.distance.distanceScale = std::clamp( FieldNumber( LUA, 1, "distanceScale", s.distance.distanceScale ), 0.1f, 10.0f );
     s.distance.maxRangeScale = std::clamp( FieldNumber( LUA, 1, "maxRangeScale", s.distance.maxRangeScale ), 0.1f, 10.0f );
+    s.distance.fadeStart = std::clamp( FieldNumber( LUA, 1, "fadeStart", s.distance.fadeStart ), 0.05f, 1.0f );
+    s.distance.fadeEnd = std::clamp( FieldNumber( LUA, 1, "fadeEnd", s.distance.fadeEnd ), 0.1f, 2.0f );
     if ( g_engine ) g_engine->SetSettings( s );
     return 0;
 }
@@ -270,6 +272,8 @@ LUA_FUNCTION( DefaultSettings )
     LUA->PushNumber( d.distance.rolloff );          LUA->SetField( -2, "rolloff" );
     LUA->PushNumber( d.distance.distanceScale );    LUA->SetField( -2, "distanceScale" );
     LUA->PushNumber( d.distance.maxRangeScale );    LUA->SetField( -2, "maxRangeScale" );
+    LUA->PushNumber( d.distance.fadeStart );        LUA->SetField( -2, "fadeStart" );
+    LUA->PushNumber( d.distance.fadeEnd );          LUA->SetField( -2, "fadeEnd" );
     return 1;
 }
 

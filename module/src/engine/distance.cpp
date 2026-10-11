@@ -24,13 +24,14 @@ namespace pbs
         const float d0 = settings.referenceMetres * std::pow( 10.0f, float( soundLevel - 75 ) * settings.levelCompression / 20.0f );
         float gain = d <= d0 ? 1.0f : std::pow( d0 / d, settings.rolloff );
 
-        // Fade out over the last 25% of the audible range.
+        // Fade out between fadeStart and fadeEnd (fractions of the audible range).
         const float range = AudibleRangeMetres( soundLevel, settings );
-        if ( metres >= range ) return 0.0f;
-        const float fadeStart = range * 0.75f;
+        const float fadeEnd = range * std::max( 0.05f, settings.fadeEnd );
+        if ( metres >= fadeEnd ) return 0.0f;
+        const float fadeStart = std::min( range * settings.fadeStart, fadeEnd * 0.999f );
         if ( metres > fadeStart )
         {
-            float t = ( metres - fadeStart ) / ( range - fadeStart );
+            float t = ( metres - fadeStart ) / ( fadeEnd - fadeStart );
             t = t * t * ( 3.0f - 2.0f * t );   // smoothstep
             gain *= 1.0f - t;
         }
