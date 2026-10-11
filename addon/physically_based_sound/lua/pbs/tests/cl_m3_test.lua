@@ -43,7 +43,7 @@ hook.Add( "Think", "pbs_m3_flex", function()
 end )
 
 net.Receive( "pbs_m3", function()
-	local cmd, a, b = net.ReadString(), net.ReadString(), net.ReadFloat()
+	local cmd, a, b, label = net.ReadString(), net.ReadString(), net.ReadFloat(), net.ReadString()
 	if ( cmd == "phase" ) then
 		local engine = PBS.module and PBS.module.Stats() or {}
 		Write( { phase = a, relay = table.Copy( PBS.Relay.stats ), voices = engine.activeVoices, refused = engine.rejectedVoices,
@@ -53,7 +53,7 @@ net.Receive( "pbs_m3", function()
 		attackUntil = SysTime() + b
 	elseif ( cmd == "ab" ) then
 		RunConsoleCommand( "pbs_ab", a )
-	elseif ( cmd == "flex" or cmd == "flex_quiet" ) then
-		watch = { index = tonumber( a ), stop = SysTime() + b, label = cmd, samples = 0, min = {}, max = {} }
+	elseif ( cmd == "flex" ) then
+		watch = { index = tonumber( a ), stop = SysTime() + b, label = label, samples = 0, min = {}, max = {} }
 	end
 end )

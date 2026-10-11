@@ -20,11 +20,12 @@ end
 
 local function Host() return player.GetHumans()[ 1 ] end
 
-local function ToClient( cmd, a, b )
+local function ToClient( cmd, a, b, label )
 	net.Start( "pbs_m3" )
 		net.WriteString( cmd )
 		net.WriteString( tostring( a or "" ) )
 		net.WriteFloat( b or 0 )
+		net.WriteString( label or cmd )
 	net.Send( Host() )
 end
 
@@ -90,15 +91,6 @@ hook.Add( "StartCommand", "pbs_m3_bots", function( ply, cmd )
 	if ( d.aim ) then cmd:SetViewAngles( ( d.aim - ply:EyePos() ):Angle() ) end
 end )
 
--- Lip-sync experiment: turn one NPC's speech down to 1% through the hook (vanilla still plays
--- it, just quietly) and see whether its mouth still moves.
-local quietSpeaker
-hook.Add( "EntityEmitSound", "pbs_m3_quiet_speech", function( data )
-	if ( IsValid( quietSpeaker ) and data.Entity == quietSpeaker ) then
-		data.Volume = 0.01
-		return true
-	end
-end )
 
 local co, wake = nil, 0
 local function Wait( s ) wake = SysTime() + s coroutine.yield() end
@@ -195,16 +187,19 @@ local function Run()
 	ToClient( "ab", "0" ) Wait( 1.5 )
 	Phase( "ab_back" )
 
-	-- 7. Lip sync: normal speech, then the same NPC with its speech at 1% volume.
+	-- 7. Lip sync: speech taken over by PBS (vanilla copy at -60 dB), then fully vanilla.
 	local npc = Spawn( "npc_citizen", Spot( 120, 0 ) )
 	npc:SetAngles( Angle( 0, ( ply:GetPos() - npc:GetPos() ):Angle().y, 0 ) )
 	Wait( 1 )
+	local speechBefore = PBS.RelayStats.speech or 0
 	npc:PlayScene( "scenes/npc/male01/hi01.vcd" )
-	ToClient( "flex", npc:EntIndex(), 2.5 ) Wait( 3.5 )
-	quietSpeaker = npc
+	ToClient( "flex", npc:EntIndex(), 2.5, "flex_pbs" ) Wait( 3.5 )
+	local speechTaken = ( PBS.RelayStats.speech or 0 ) - speechBefore
+	RunConsoleCommand( "pbs_take_speech", "0" ) Wait( 0.2 )
 	npc:PlayScene( "scenes/npc/male01/hi02.vcd" )
-	ToClient( "flex_quiet", npc:EntIndex(), 2.5 ) Wait( 3.5 )
-	quietSpeaker = nil
+	ToClient( "flex", npc:EntIndex(), 2.5, "flex_vanilla" ) Wait( 3.5 )
+	RunConsoleCommand( "pbs_take_speech", "1" )
+	Write( { phase = "speech", speechTaken = speechTaken } )
 	Cleanup()
 	Phase( "lipsync" )
 

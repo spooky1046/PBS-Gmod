@@ -4,7 +4,14 @@
 PBS.Rules = PBS.Rules or {}
 local Rules = PBS.Rules
 
-local takeSpeech = CreateConVar( "pbs_take_speech", "0", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Take over NPC speech too (off until the lip-sync decision, plan A13)." )
+-- M3 decision (plan A13): NPC speech is taken over. The original vanilla line keeps playing
+-- at -60 dB so lip sync and captions still work (the mouth follows the wave data, not the
+-- volume: tested in M3 at 1% volume).
+local takeSpeech = CreateConVar( "pbs_take_speech", "1", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Take over NPC speech (a quiet vanilla copy keeps lip sync and captions working)." )
+Rules.SPEECH_VANILLA_VOLUME = 0.001
+
+function Rules.TakeSpeech() return takeSpeech:GetBool() end
+
 
 local SND_CHANGE_VOL, SND_CHANGE_PITCH, SND_STOP, SND_STOP_LOOPING = 1, 2, 4, 32
 Rules.SND_CHANGE = bit.bor( SND_CHANGE_VOL, SND_CHANGE_PITCH )
@@ -23,10 +30,7 @@ function Rules.Classify( data )
 	local chars = SoundChars( name )
 	if ( string.find( chars, "!", 1, true ) ) then return "sentence" end
 	if ( string.find( chars, "?", 1, true ) ) then return "uservoice" end
-	if ( string.find( chars, "*", 1, true ) and ( data.Channel == CHAN_VOICE or data.Channel == CHAN_VOICE2 ) ) then
-		if ( !takeSpeech:GetBool() ) then return "speech" end
-	end
-	if ( ( data.Channel == CHAN_VOICE or data.Channel == CHAN_VOICE2 ) and !takeSpeech:GetBool() ) then return "speech" end
+	if ( data.Channel == CHAN_VOICE or data.Channel == CHAN_VOICE2 ) then return "speech" end
 
 	-- Level 0 plays everywhere without position (announcers, music): leave it alone.
 	if ( data.SoundLevel == 0 ) then return "everywhere" end

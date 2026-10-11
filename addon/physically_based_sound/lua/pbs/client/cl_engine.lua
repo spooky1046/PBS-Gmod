@@ -205,8 +205,14 @@ end
 -- Where a sound attached to `ent` should come from. Sounds of the local player and their
 -- own weapons are placed at the eyes in first person, so they are centred instead of
 -- swinging around with the weapon model.
-function Engine.SourcePosition( ent, fallback )
+function Engine.SourcePosition( ent, fallback, channel )
 	if ( !IsValid( ent ) ) then return fallback end
+	-- Voice comes from the mouth, as in the Source SDK (C_BaseFlex::GetSoundSpatialization).
+	if ( channel == CHAN_VOICE or channel == CHAN_VOICE2 ) then
+		local id = ent:LookupAttachment( "mouth" )
+		local att = id and id > 0 and ent:GetAttachment( id )
+		if ( att ) then return att.Pos end
+	end
 	local ply = LocalPlayer()
 	if ( IsValid( ply ) and ( ent == ply or ent:GetOwner() == ply ) and !ply:ShouldDrawLocalPlayer() ) then
 		return ply:EyePos()

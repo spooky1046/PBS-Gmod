@@ -87,12 +87,12 @@ local function PlayRelayed( e, name )
 
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
-	local handle = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos ), vel, { level = e.level, pitch = e.pitch, volume = e.vol } )
+	local handle = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol } )
 
 	if ( handle ) then
 		local ends, loops = SoundEnds( name, e.pitch )
 		if ( loops ) then ReportLoop( name ) end
-		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime() }
+		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime() }
 		stats.relayed = stats.relayed + 1
 	else
 		-- Not decoded yet: play this one vanilla, locally (plan A9).
@@ -233,7 +233,7 @@ hook.Add( "Think", "pbs_relay_update", function()
 			if ( now > s.ends ) then
 				tbl[ k ] = nil
 			elseif ( s.handle and IsValid( s.ent ) ) then
-				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos() ), s.ent:GetVelocity(), s.vol, s.pitch )
+				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ), s.ent:GetVelocity(), s.vol, s.pitch )
 			end
 		end
 	end

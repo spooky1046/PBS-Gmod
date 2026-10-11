@@ -103,11 +103,13 @@ local function Audience( data, pos )
 		end
 	end
 
+	-- Bots don't hear anything, and the predicting player already heard their own copy.
 	local predicting = GetPredictionPlayer()
-	if ( IsValid( predicting ) ) then
-		for i = #list, 1, -1 do if ( list[ i ] == predicting ) then table.remove( list, i ) end end
+	local out = {}
+	for _, ply in ipairs( list ) do
+		if ( IsValid( ply ) and !ply:IsBot() and ply != predicting ) then out[ #out + 1 ] = ply end
 	end
-	return list
+	return out
 end
 
 local function Priority( data, pos, ply )
@@ -159,7 +161,9 @@ local function OnEmit( data )
 		return false
 	end
 
-	if ( Rules.Classify( data ) != "take" ) then return end
+	local class = Rules.Classify( data )
+	local speech = class == "speech" and Rules.TakeSpeech()
+	if ( class != "take" and !speech ) then return end
 
 	local pos = Rules.Position( data )
 	local pbsPlayers, vanillaPlayers = {}, {}
@@ -167,6 +171,9 @@ local function OnEmit( data )
 		if ( ready[ ply ] ) then pbsPlayers[ #pbsPlayers + 1 ] = ply else vanillaPlayers[ #vanillaPlayers + 1 ] = ply end
 	end
 	if ( #pbsPlayers == 0 ) then return end
+	-- Speech keeps a quiet vanilla copy for everyone (lip sync, captions), so with anyone
+	-- who doesn't run PBS in earshot it stays fully vanilla.
+	if ( speech and #vanillaPlayers > 0 ) then return end
 
 	-- Same entity and channel replaces the previous sound, except CHAN_STATIC (plan A7).
 	local old = byKey[ key ]
@@ -195,7 +202,7 @@ local function OnEmit( data )
 		type = N.START, inst = inst.id, sound = soundId, ent = entIndex, pos = pos, chan = data.Channel,
 		level = data.SoundLevel, vol = data.Volume, pitch = data.Pitch, flags = flags, delayMs = delayMs, patch = patch != nil,
 	}
-	local lifecycle = Lifecycle( inst )
+	local lifecycle = Lifecycle( inst ) or speech   -- speech goes on the reliable channel
 	for _, ply in ipairs( pbsPlayers ) do
 		Register( ply, soundId )
 		inst.players[ ply ] = true
@@ -213,6 +220,11 @@ local function OnEmit( data )
 	end
 
 	stats.taken = stats.taken + 1
+	if ( speech ) then
+		stats.speech = ( stats.speech or 0 ) + 1
+		data.Volume = ( data.Volume or 1 ) * Rules.SPEECH_VANILLA_VOLUME
+		return true
+	end
 	return false
 end
 
