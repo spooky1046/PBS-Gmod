@@ -1,0 +1,661 @@
+#include "engine.h"
+#include "coords.h"
+
+#include <miniaudio.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+namespace pbs
+{
+    enum class CommandType : uint8_t
+    {
+        Play,
+        Update,
+        Stop,
+        StopAll,
+        Listener,
+        Settings,
+        Pause,
+    };
+
+    struct Engine::Command
+    {
+        CommandType type = CommandType::Play;
+        uint32_t slot = 0;
+        uint16_t generation = 0;
+
+        PlayParams play;
+        const SoundData* data = nullptr;
+
+        Vec3 position, velocity;
+        float volume = 1.0f, pitch = 1.0f;
+        float fadeSeconds = 0.0f;
+
+        ListenerState listener;
+        EngineSettings settings;
+        bool paused = false;
+    };
+
+    struct Engine::Voice
+    {
+        // Created once at Init and reused, so the audio thread never allocates.
+        IPLDirectEffect direct = nullptr;
+        IPLBinauralEffect binaural = nullptr;
+        IPLAudioBuffer in{};          // mono
+        IPLAudioBuffer directOut{};   // mono
+        IPLAudioBuffer out{};         // stereo
+
+        bool active = false;
+        uint16_t generation = 0;
+        uint32_t slot = 0;
+        const SoundData* data = nullptr;
+        PlayParams params;
+        Vec3 position, velocity;
+        float volume = 1.0f, pitch = 1.0f;
+
+        double cursor = 0.0;          // read position in source frames
+        int64_t delaySamples = 0;     // speed-of-sound delay still to wait
+        bool sourceEnded = false;
+        int tailBlocks = 0;           // blocks to keep running after the source ended
+        float fadeGain = 1.0f;
+        float fadeStep = 0.0f;        // per block, > 0 while stopping
+    };
+
+    struct Engine::Device
+    {
+        ma_device device{};
+        bool initialised = false;
+    };
+
+    namespace
+    {
+        void DataCallback( ma_device* device, void* output, const void*, ma_uint32 frames )
+        {
+            static_cast<Engine*>( device->pUserData )->Render( static_cast<float*>( output ), int( frames ) );
+        }
+
+        void NotificationCallback( const ma_device_notification* notification )
+        {
+            static_cast<Engine*>( notification->pDevice->pUserData )->OnDeviceNotification( int( notification->type ) );
+        }
+
+        constexpr int kTailBlocks = 4;   // ~20 ms for the HRTF filters to ring out
+
+        inline float Hermite( float xm1, float x0, float x1, float x2, float t )
+        {
+            const float c = ( x1 - xm1 ) * 0.5f;
+            const float v = x0 - x1;
+            const float w = c + v;
+            const float a = w + v + ( x2 - x0 ) * 0.5f;
+            const float b = w + a;
+            return ( ( ( a * t ) - b ) * t + c ) * t + x0;
+        }
+    }
+
+    Engine::Engine() = default;
+
+    Engine::~Engine()
+    {
+        Shutdown();
+    }
+
+    bool Engine::Init( const EngineConfig& config, std::string& error )
+    {
+        if ( m_initialised ) return true;
+        m_config = config;
+
+        IPLContextSettings contextSettings{};
+        contextSettings.version = STEAMAUDIO_VERSION;
+        if ( iplContextCreate( &contextSettings, &m_context ) != IPL_STATUS_SUCCESS )
+        {
+            error = "iplContextCreate failed";
+            return false;
+        }
+
+        IPLAudioSettings audio{ config.sampleRate, config.frameSize };
+        IPLHRTFSettings hrtfSettings{};
+        hrtfSettings.type = IPL_HRTFTYPE_DEFAULT;
+        hrtfSettings.volume = 1.0f;
+        hrtfSettings.normType = IPL_HRTFNORMTYPE_NONE;
+        if ( iplHRTFCreate( m_context, &audio, &hrtfSettings, &m_hrtf ) != IPL_STATUS_SUCCESS )
+        {
+            error = "iplHRTFCreate failed";
+            Shutdown();
+            return false;
+        }
+
+        m_voices.clear();
+        for ( int i = 0; i < config.maxVoices; i++ )
+        {
+            auto v = std::make_unique<Voice>();
+            v->slot = uint32_t( i );
+            IPLDirectEffectSettings directSettings{ 1 };
+            IPLBinauralEffectSettings binauralSettings{ m_hrtf };
+            if ( iplDirectEffectCreate( m_context, &audio, &directSettings, &v->direct ) != IPL_STATUS_SUCCESS ||
+                 iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &v->binaural ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->in ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->directOut ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS )
+            {
+                m_voices.push_back( std::move( v ) );
+                error = "could not create voice effects";
+                Shutdown();
+                return false;
+            }
+            m_voices.push_back( std::move( v ) );
+        }
+
+        m_generation.assign( config.maxVoices, 0 );
+        m_slotBusy.assign( config.maxVoices, false );
+        m_commands = std::make_unique<SpscQueue<Command, 4096>>();
+        m_freedSlots = std::make_unique<SpscQueue<uint32_t, 1024>>();
+        m_mixL.assign( config.frameSize, 0.0f );
+        m_mixR.assign( config.frameSize, 0.0f );
+        m_pending.assign( size_t( config.frameSize ) * 2, 0.0f );
+        m_pendingFrames = 0;
+        m_limiter.Configure( config.sampleRate, config.limiterCeilingDb );
+        m_listener = ListenerState{};
+        m_settings = EngineSettings{};
+        m_paused = false;
+        m_pauseGain = 1.0f;
+
+        m_sounds.Start( config.sampleRate );
+        m_initialised = true;
+
+        if ( config.openDevice && !RestartDevice( error ) )
+        {
+            Shutdown();
+            return false;
+        }
+        return true;
+    }
+
+    bool Engine::RestartDevice( std::string& error )
+    {
+        if ( m_device && m_device->initialised )
+        {
+            ma_device_uninit( &m_device->device );
+            m_device->initialised = false;
+        }
+        m_device = std::make_unique<Device>();
+
+        ma_device_config cfg = ma_device_config_init( ma_device_type_playback );
+        cfg.playback.format = ma_format_f32;
+        cfg.playback.channels = 2;
+        cfg.sampleRate = ma_uint32( m_config.sampleRate );
+        cfg.periodSizeInFrames = ma_uint32( m_config.frameSize );
+        cfg.periods = 3;
+        cfg.performanceProfile = ma_performance_profile_low_latency;
+        cfg.dataCallback = DataCallback;
+        cfg.notificationCallback = NotificationCallback;
+        cfg.pUserData = this;
+
+        if ( ma_device_init( nullptr, &cfg, &m_device->device ) != MA_SUCCESS )
+        {
+            error = "could not open the audio output device";
+            return false;
+        }
+        m_device->initialised = true;
+        if ( ma_device_start( &m_device->device ) != MA_SUCCESS )
+        {
+            error = "could not start the audio output device";
+            return false;
+        }
+        return true;
+    }
+
+    void Engine::Shutdown()
+    {
+        // Stop the audio thread first: nothing below may run while Render() can.
+        if ( m_device && m_device->initialised ) ma_device_uninit( &m_device->device );
+        m_device.reset();
+
+        m_sounds.Stop();
+
+        for ( auto& v : m_voices )
+        {
+            if ( v->in.data ) iplAudioBufferFree( m_context, &v->in );
+            if ( v->directOut.data ) iplAudioBufferFree( m_context, &v->directOut );
+            if ( v->out.data ) iplAudioBufferFree( m_context, &v->out );
+            if ( v->direct ) iplDirectEffectRelease( &v->direct );
+            if ( v->binaural ) iplBinauralEffectRelease( &v->binaural );
+        }
+        m_voices.clear();
+
+        if ( m_hrtf ) iplHRTFRelease( &m_hrtf );
+        if ( m_context ) iplContextRelease( &m_context );
+        m_hrtf = nullptr;
+        m_context = nullptr;
+
+        m_commands.reset();
+        m_freedSlots.reset();
+        m_activeVoices = 0;
+        m_initialised = false;
+    }
+
+    bool Engine::PushCommand( const Command& c )
+    {
+        if ( m_commands && m_commands->Push( c ) ) return true;
+        m_dropped++;
+        return false;
+    }
+
+    void Engine::DrainFreedSlots()
+    {
+        uint32_t slot;
+        while ( m_freedSlots && m_freedSlots->Pop( slot ) )
+        {
+            if ( slot < m_slotBusy.size() ) m_slotBusy[ slot ] = false;
+        }
+    }
+
+    VoiceHandle Engine::Play( const PlayParams& params )
+    {
+        if ( !m_initialised ) return kNoVoice;
+        DrainFreedSlots();
+
+        const SoundData* data = m_sounds.Get( params.sound );
+        if ( !data ) return kNoVoice;
+
+        auto it = std::find( m_slotBusy.begin(), m_slotBusy.end(), false );
+        if ( it == m_slotBusy.end() )
+        {
+            m_rejected++;
+            return kNoVoice;
+        }
+        const uint32_t slot = uint32_t( it - m_slotBusy.begin() );
+        uint16_t gen = uint16_t( m_generation[ slot ] + 1 );
+        if ( gen == 0 ) gen = 1;
+
+        Command c;
+        c.type = CommandType::Play;
+        c.slot = slot;
+        c.generation = gen;
+        c.play = params;
+        c.data = data;
+        if ( !PushCommand( c ) ) return kNoVoice;
+
+        m_generation[ slot ] = gen;
+        m_slotBusy[ slot ] = true;
+        m_activeVoices++;
+        return ( VoiceHandle( gen ) << 16 ) | ( slot + 1 );
+    }
+
+    void Engine::Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch )
+    {
+        if ( !m_initialised || voice == kNoVoice ) return;
+        Command c;
+        c.type = CommandType::Update;
+        c.slot = ( voice & 0xFFFF ) - 1;
+        c.generation = uint16_t( voice >> 16 );
+        c.position = position;
+        c.velocity = velocity;
+        c.volume = volume;
+        c.pitch = pitch;
+        PushCommand( c );
+    }
+
+    void Engine::Stop( VoiceHandle voice, float fadeSeconds )
+    {
+        if ( !m_initialised || voice == kNoVoice ) return;
+        Command c;
+        c.type = CommandType::Stop;
+        c.slot = ( voice & 0xFFFF ) - 1;
+        c.generation = uint16_t( voice >> 16 );
+        c.fadeSeconds = fadeSeconds;
+        PushCommand( c );
+    }
+
+    void Engine::StopAll()
+    {
+        if ( !m_initialised ) return;
+        Command c;
+        c.type = CommandType::StopAll;
+        PushCommand( c );
+    }
+
+    void Engine::SetListener( const ListenerState& listener )
+    {
+        if ( !m_initialised ) return;
+        Command c;
+        c.type = CommandType::Listener;
+        c.listener = listener;
+        PushCommand( c );
+    }
+
+    void Engine::SetSettings( const EngineSettings& settings )
+    {
+        if ( !m_initialised ) return;
+        Command c;
+        c.type = CommandType::Settings;
+        c.settings = settings;
+        PushCommand( c );
+    }
+
+    void Engine::SetPaused( bool paused )
+    {
+        if ( !m_initialised ) return;
+        Command c;
+        c.type = CommandType::Pause;
+        c.paused = paused;
+        PushCommand( c );
+    }
+
+    EngineStats Engine::Stats()
+    {
+        DrainFreedSlots();
+        EngineStats s;
+        s.activeVoices = m_activeVoices.load();
+        s.rejectedVoices = m_rejected.load();
+        s.droppedCommands = m_dropped.load();
+        s.blocks = m_blocks.load();
+        s.lateBlocks = m_lateBlocks.load();
+        s.lastBlockMs = m_lastBlockMs.load();
+        s.maxBlockMs = m_maxBlockMs.exchange( 0.0 );
+        s.limiterReductionDb = m_limiterDb.exchange( 0.0f );
+        s.deviceReroutes = m_reroutes.load();
+        s.deviceStops = m_deviceStops.load();
+        s.deviceRunning = m_device && m_device->initialised && ma_device_is_started( &m_device->device );
+        s.soundMemoryBytes = m_sounds.MemoryBytes();
+        return s;
+    }
+
+    void Engine::OnDeviceNotification( int type )
+    {
+        if ( type == ma_device_notification_type_rerouted ) m_reroutes++;
+        if ( type == ma_device_notification_type_stopped ) m_deviceStops++;
+    }
+
+    //
+    // Audio thread.
+    //
+
+    void Engine::ProcessCommands()
+    {
+        Command c;
+        while ( m_commands->Pop( c ) )
+        {
+            switch ( c.type )
+            {
+            case CommandType::Play:
+            {
+                Voice& v = *m_voices[ c.slot ];
+                v.active = true;
+                v.generation = c.generation;
+                v.data = c.data;
+                v.params = c.play;
+                v.position = c.play.position;
+                v.velocity = c.play.velocity;
+                v.volume = c.play.volume;
+                v.pitch = c.play.pitch;
+                v.cursor = 0.0;
+                v.sourceEnded = false;
+                v.tailBlocks = kTailBlocks;
+                v.fadeGain = 1.0f;
+                v.fadeStep = 0.0f;
+                v.delaySamples = 0;
+                if ( c.play.speedOfSoundDelay )
+                {
+                    const float metres = UnitsToMetres( std::sqrt( Dot( v.position - m_listener.position, v.position - m_listener.position ) ) );
+                    v.delaySamples = int64_t( metres / kSpeedOfSound * float( m_config.sampleRate ) );
+                }
+                iplDirectEffectReset( v.direct );
+                iplBinauralEffectReset( v.binaural );
+                break;
+            }
+            case CommandType::Update:
+            {
+                if ( c.slot >= m_voices.size() ) break;
+                Voice& v = *m_voices[ c.slot ];
+                if ( !v.active || v.generation != c.generation ) break;
+                v.position = c.position;
+                v.velocity = c.velocity;
+                v.volume = c.volume;
+                v.pitch = c.pitch;
+                break;
+            }
+            case CommandType::Stop:
+            {
+                if ( c.slot >= m_voices.size() ) break;
+                Voice& v = *m_voices[ c.slot ];
+                if ( !v.active || v.generation != c.generation ) break;
+                if ( c.fadeSeconds <= 0.0f )
+                    ReleaseVoice( v );
+                else
+                    v.fadeStep = float( m_config.frameSize ) / ( c.fadeSeconds * float( m_config.sampleRate ) );
+                break;
+            }
+            case CommandType::StopAll:
+                for ( auto& v : m_voices )
+                    if ( v->active ) ReleaseVoice( *v );
+                break;
+            case CommandType::Listener:
+                m_listener = c.listener;
+                break;
+            case CommandType::Settings:
+                m_settings = c.settings;
+                break;
+            case CommandType::Pause:
+                m_paused = c.paused;
+                break;
+            }
+        }
+    }
+
+    void Engine::ReleaseVoice( Voice& v )
+    {
+        v.active = false;
+        v.data = nullptr;
+        m_freedSlots->Push( v.slot );   // capacity >= maxVoices, cannot fail
+        m_activeVoices--;
+    }
+
+    void Engine::Render( float* interleavedStereo, int frames )
+    {
+        const int block = m_config.frameSize;
+        while ( frames > 0 )
+        {
+            if ( m_pendingFrames == 0 )
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+                ProcessCommands();
+                RenderBlock( m_mixL.data(), m_mixR.data() );
+                for ( int i = 0; i < block; i++ )
+                {
+                    m_pending[ size_t( i ) * 2 ] = m_mixL[ i ];
+                    m_pending[ size_t( i ) * 2 + 1 ] = m_mixR[ i ];
+                }
+                m_pendingFrames = block;
+
+                const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+                const double budget = 1000.0 * block / m_config.sampleRate;
+                m_lastBlockMs = ms;
+                if ( ms > m_maxBlockMs.load() ) m_maxBlockMs = ms;
+                if ( ms > budget ) m_lateBlocks++;
+                m_blocks++;
+            }
+
+            const int n = std::min( frames, m_pendingFrames );
+            const size_t offset = size_t( block - m_pendingFrames ) * 2;
+            std::memcpy( interleavedStereo, &m_pending[ offset ], size_t( n ) * 2 * sizeof( float ) );
+            interleavedStereo += size_t( n ) * 2;
+            frames -= n;
+            m_pendingFrames -= n;
+        }
+    }
+
+    void Engine::RenderBlock( float* left, float* right )
+    {
+        const int block = m_config.frameSize;
+        std::fill( left, left + block, 0.0f );
+        std::fill( right, right + block, 0.0f );
+
+        // Pausing fades the output over one block instead of cutting it (no click), then
+        // freezes the voices until resumed.
+        const float pauseTarget = m_paused ? 0.0f : 1.0f;
+        if ( m_pauseGain == 0.0f && pauseTarget == 0.0f ) return;
+
+        for ( auto& v : m_voices )
+            if ( v->active ) RenderVoice( *v, left, right );
+
+        const float master = m_settings.masterGain;
+        const float rampStep = ( pauseTarget - m_pauseGain ) / float( block );
+        for ( int i = 0; i < block; i++ )
+        {
+            const float g = master * ( m_pauseGain + rampStep * float( i + 1 ) );
+            left[ i ] *= g;
+            right[ i ] *= g;
+        }
+        m_pauseGain = pauseTarget;
+        m_limiter.Process( left, right, block );
+        const float reduction = m_limiter.TakeMaxReductionDb();
+        if ( reduction < m_limiterDb.load() ) m_limiterDb = reduction;
+    }
+
+    void Engine::RenderVoice( Voice& v, float* left, float* right )
+    {
+        const int block = m_config.frameSize;
+
+        // Speed-of-sound delay: wait whole blocks, then start part-way into one.
+        int startOffset = 0;
+        if ( v.delaySamples > 0 )
+        {
+            if ( v.delaySamples >= block )
+            {
+                v.delaySamples -= block;
+                return;
+            }
+            startOffset = int( v.delaySamples );
+            v.delaySamples = 0;
+        }
+
+        const IPLVector3 srcSA = ToSteamAudioPoint( v.position );
+        const IPLVector3 lisSA = ToSteamAudioPoint( m_listener.position );
+        const Vec3 toListener = m_listener.position - v.position;
+        const float distUnits = std::sqrt( Dot( toListener, toListener ) );
+        const float metres = UnitsToMetres( distUnits );
+        const uint32_t flags = v.params.flags;
+
+        // Doppler from the radial velocities (not for '>' files, which carry their own).
+        float doppler = 1.0f;
+        if ( m_settings.dopplerAmount > 0.0f && distUnits > 1.0f && !( flags & SOUND_DOPPLERSTEREO ) )
+        {
+            const Vec3 u = toListener * ( 1.0f / distUnits );   // source -> listener
+            const float sourceToward = UnitsToMetres( Dot( v.velocity, u ) );
+            const float listenerAway = UnitsToMetres( Dot( m_listener.velocity, u ) );
+            float ratio = ( kSpeedOfSound - listenerAway ) / std::max( 1.0f, kSpeedOfSound - sourceToward );
+            ratio = std::clamp( ratio, 0.5f, 2.0f );
+            doppler = 1.0f + ( ratio - 1.0f ) * m_settings.dopplerAmount;
+        }
+        const double step = double( std::max( 0.01f, v.pitch * doppler ) );
+
+        // '^' files: left channel near, right channel far, crossfaded by distance.
+        float farWeight = 0.0f;
+        if ( ( flags & SOUND_DISTVARIANT ) && v.data->channels == 2 )
+        {
+            const float range = AudibleRangeMetres( v.params.level, m_settings.distance );
+            const float a = range * 0.1f, b = range * 0.5f;
+            float t = std::isfinite( range ) ? std::clamp( ( metres - a ) / std::max( 0.01f, b - a ), 0.0f, 1.0f ) : 0.0f;
+            farWeight = t * t * ( 3.0f - 2.0f * t );
+        }
+
+        // Fill the mono input.
+        float* in = v.in.data[ 0 ];
+        const SoundData& d = *v.data;
+        const int64_t frames = d.frames;
+        const int ch = d.channels;
+        const float* s = d.samples.data();
+
+        auto sampleAt = [ & ]( int64_t f ) -> float
+        {
+            if ( v.params.loop ) f = ( ( f % frames ) + frames ) % frames;
+            else if ( f < 0 || f >= frames ) return 0.0f;
+            if ( ch == 1 ) return s[ f ];
+            const float l = s[ f * 2 ], r = s[ f * 2 + 1 ];
+            if ( flags & SOUND_DISTVARIANT ) return l * ( 1.0f - farWeight ) + r * farWeight;
+            return 0.5f * ( l + r );
+        };
+
+        for ( int i = 0; i < block; i++ )
+        {
+            if ( i < startOffset || v.sourceEnded )
+            {
+                in[ i ] = 0.0f;
+                continue;
+            }
+            const int64_t i0 = int64_t( std::floor( v.cursor ) );
+            const float t = float( v.cursor - double( i0 ) );
+            in[ i ] = Hermite( sampleAt( i0 - 1 ), sampleAt( i0 ), sampleAt( i0 + 1 ), sampleAt( i0 + 2 ), t );
+            v.cursor += step;
+            if ( v.cursor >= double( frames ) )
+            {
+                if ( v.params.loop ) v.cursor = std::fmod( v.cursor, double( frames ) );
+                else v.sourceEnded = true;
+            }
+        }
+
+        // Distance attenuation (our model) and air absorption (Steam Audio's default model).
+        IPLDirectEffectParams direct{};
+        direct.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
+        direct.distanceAttenuation = DistanceGain( metres, v.params.level, m_settings.distance ) * v.volume * v.fadeGain;
+        direct.airAbsorption[ 0 ] = direct.airAbsorption[ 1 ] = direct.airAbsorption[ 2 ] = 1.0f;
+        if ( m_settings.airAbsorption && v.params.level > 0 )
+        {
+            IPLAirAbsorptionModel air{};
+            air.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+            iplAirAbsorptionCalculate( m_context, srcSA, lisSA, &air, direct.airAbsorption );
+            direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION );
+        }
+        iplDirectEffectApply( v.direct, &direct, &v.in, &v.directOut );
+
+        // Direction.
+        const float* mono = v.directOut.data[ 0 ];
+        if ( !m_settings.hrtf || ( flags & SOUND_OMNI ) || v.params.level == 0 )
+        {
+            constexpr float kCentre = 0.70710678f;
+            for ( int i = 0; i < block; i++ )
+            {
+                left[ i ] += mono[ i ] * kCentre;
+                right[ i ] += mono[ i ] * kCentre;
+            }
+        }
+        else
+        {
+            IPLVector3 direction{ 0.0f, 0.0f, -1.0f };
+            if ( distUnits > 0.5f )
+            {
+                direction = iplCalculateRelativeDirection( m_context, srcSA, lisSA,
+                    ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
+            }
+            IPLBinauralEffectParams binaural{};
+            binaural.direction = direction;
+            binaural.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+            binaural.spatialBlend = 1.0f;
+            binaural.hrtf = m_hrtf;
+            binaural.peakDelays = nullptr;
+            iplBinauralEffectApply( v.binaural, &binaural, &v.directOut, &v.out );
+            const float* l = v.out.data[ 0 ];
+            const float* r = v.out.data[ 1 ];
+            for ( int i = 0; i < block; i++ )
+            {
+                left[ i ] += l[ i ];
+                right[ i ] += r[ i ];
+            }
+        }
+
+        // Fades and end of life.
+        if ( v.fadeStep > 0.0f )
+        {
+            v.fadeGain -= v.fadeStep;
+            if ( v.fadeGain <= 0.0f )
+            {
+                ReleaseVoice( v );
+                return;
+            }
+        }
+        if ( v.sourceEnded && --v.tailBlocks <= 0 ) ReleaseVoice( v );
+    }
+}

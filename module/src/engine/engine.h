@@ -1,0 +1,160 @@
+#pragma once
+
+// The PBS audio engine for M2: voices with distance, air absorption, doppler, a
+// speed-of-sound delay and HRTF, mixed into a master bus with a limiter, played on the
+// default output device through miniaudio (WASAPI).
+//
+// Threads (plan A16):
+//  - game thread: all public methods except Render(). Sends commands through a lock-free
+//    queue and never waits for the audio thread.
+//  - audio thread: Render(), called by the device. No locks, no allocation, no file IO.
+//  - decoder thread: inside SoundBank.
+
+#include "distance.h"
+#include "limiter.h"
+#include "sound_bank.h"
+#include "spsc_queue.h"
+#include "types.h"
+
+#include <phonon.h>
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pbs
+{
+    struct EngineConfig
+    {
+        int sampleRate = 48000;
+        int frameSize = 256;        // samples per processing block (5.3 ms at 48 kHz)
+        int maxVoices = 64;
+        float limiterCeilingDb = -1.0f;
+        bool openDevice = true;     // false for offline tests: call Render() yourself
+    };
+
+    struct PlayParams
+    {
+        SoundId sound = 0;
+        Vec3 position;
+        Vec3 velocity;
+        float volume = 1.0f;
+        float pitch = 1.0f;         // 1 = original
+        int level = 75;             // Source SNDLVL
+        uint32_t flags = 0;         // SoundFlags
+        bool loop = false;
+        bool speedOfSoundDelay = false;
+    };
+
+    struct EngineSettings
+    {
+        DistanceSettings distance;
+        float masterGain = 1.0f;
+        float dopplerAmount = 1.0f;     // 0 = off
+        bool hrtf = true;
+        bool airAbsorption = true;
+    };
+
+    struct EngineStats
+    {
+        uint32_t activeVoices = 0;
+        uint32_t rejectedVoices = 0;    // no free slot
+        uint32_t droppedCommands = 0;   // command queue full
+        uint64_t blocks = 0;
+        uint64_t lateBlocks = 0;        // processing took longer than the block lasts
+        double lastBlockMs = 0.0;
+        double maxBlockMs = 0.0;
+        float limiterReductionDb = 0.0f;
+        uint32_t deviceReroutes = 0;
+        uint32_t deviceStops = 0;
+        bool deviceRunning = false;
+        size_t soundMemoryBytes = 0;
+    };
+
+    class Engine
+    {
+    public:
+        Engine();
+        ~Engine();
+
+        bool Init( const EngineConfig& config, std::string& error );
+        void Shutdown();
+        bool IsInitialised() const { return m_initialised; }
+
+        SoundBank& Sounds() { return m_sounds; }
+
+        VoiceHandle Play( const PlayParams& params );
+        void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
+        void Stop( VoiceHandle voice, float fadeSeconds );
+        void StopAll();
+        void SetListener( const ListenerState& listener );
+        void SetSettings( const EngineSettings& settings );
+        void SetPaused( bool paused );
+
+        // Restart the output device (after it was lost or the default device changed).
+        bool RestartDevice( std::string& error );
+
+        EngineStats Stats();
+
+        // Audio thread (or the test harness when openDevice is false).
+        void Render( float* interleavedStereo, int frames );
+
+        int SampleRate() const { return m_config.sampleRate; }
+        int FrameSize() const { return m_config.frameSize; }
+
+        // Device callbacks (internal).
+        void OnDeviceNotification( int type );
+
+    private:
+        struct Command;
+        struct Voice;
+        struct Device;
+
+        void ProcessCommands();
+        void RenderBlock( float* left, float* right );
+        void RenderVoice( Voice& v, float* left, float* right );
+        void ReleaseVoice( Voice& v );
+        void DrainFreedSlots();
+        bool PushCommand( const Command& c );
+
+        EngineConfig m_config;
+        bool m_initialised = false;
+
+        IPLContext m_context = nullptr;
+        IPLHRTF m_hrtf = nullptr;
+        SoundBank m_sounds;
+        Limiter m_limiter;
+
+        std::vector<std::unique_ptr<Voice>> m_voices;
+
+        // Game-thread view of which slots are free, and the generation counter per slot.
+        std::vector<uint16_t> m_generation;
+        std::vector<bool> m_slotBusy;
+
+        std::unique_ptr<SpscQueue<Command, 4096>> m_commands;
+        std::unique_ptr<SpscQueue<uint32_t, 1024>> m_freedSlots;
+
+        // Audio-thread state.
+        ListenerState m_listener;
+        EngineSettings m_settings;
+        bool m_paused = false;
+        float m_pauseGain = 1.0f;
+        std::vector<float> m_mixL, m_mixR, m_pending;   // m_pending: leftover interleaved output
+        int m_pendingFrames = 0;
+
+        // Shared counters.
+        std::atomic<uint32_t> m_activeVoices{ 0 };
+        std::atomic<uint32_t> m_rejected{ 0 };
+        std::atomic<uint32_t> m_dropped{ 0 };
+        std::atomic<uint64_t> m_blocks{ 0 };
+        std::atomic<uint64_t> m_lateBlocks{ 0 };
+        std::atomic<double> m_lastBlockMs{ 0.0 };
+        std::atomic<double> m_maxBlockMs{ 0.0 };
+        std::atomic<float> m_limiterDb{ 0.0f };
+        std::atomic<uint32_t> m_reroutes{ 0 };
+        std::atomic<uint32_t> m_deviceStops{ 0 };
+
+        std::unique_ptr<Device> m_device;
+    };
+}

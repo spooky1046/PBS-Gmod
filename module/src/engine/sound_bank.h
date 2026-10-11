@@ -1,0 +1,82 @@
+#pragma once
+
+// Decoded sounds. Lua hands over the raw file bytes (read through GMod's file system); a
+// worker thread decodes them to 32-bit float at the engine's sample rate. Nothing here runs
+// on the audio thread except reading finished, immutable sound data.
+
+#include "types.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace pbs
+{
+    struct SoundData
+    {
+        int channels = 0;              // 1 or 2
+        int64_t frames = 0;
+        std::vector<float> samples;    // interleaved
+    };
+
+    enum class SoundState : int
+    {
+        Missing = -2,
+        Failed = -1,
+        Pending = 0,
+        Ready = 1,
+    };
+
+    class SoundBank
+    {
+    public:
+        void Start( int sampleRate );
+        void Stop();   // joins the worker; pending requests are dropped
+
+        // Queue a decode. The same name returns the existing id. Called on the game thread.
+        SoundId Request( const std::string& name, std::vector<uint8_t> bytes );
+
+        SoundState State( SoundId id ) const;
+        std::string Error( SoundId id ) const;
+
+        // Finished data, or nullptr. The pointer stays valid until Stop().
+        const SoundData* Get( SoundId id ) const;
+
+        size_t MemoryBytes() const { return m_memoryBytes.load(); }
+
+    private:
+        struct Entry
+        {
+            std::string name;
+            std::atomic<int> state{ int( SoundState::Pending ) };
+            std::string error;
+            std::unique_ptr<SoundData> data;
+        };
+
+        struct Job
+        {
+            SoundId id;
+            std::vector<uint8_t> bytes;
+        };
+
+        void Worker();
+        bool Decode( const std::vector<uint8_t>& bytes, SoundData& out, std::string& error ) const;
+
+        int m_sampleRate = 48000;
+        mutable std::mutex m_mutex;
+        std::condition_variable m_cv;
+        std::deque<Job> m_jobs;
+        std::unordered_map<std::string, SoundId> m_byName;
+        std::vector<std::unique_ptr<Entry>> m_entries;   // index = id - 1
+        std::thread m_thread;
+        bool m_stop = false;
+        std::atomic<size_t> m_memoryBytes{ 0 };
+    };
+}

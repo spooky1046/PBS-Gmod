@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pbs LANGUAGES CXX)
+project(pbs LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,29 +14,52 @@ set(STEAMAUDIO_DIR ${THIRD_PARTY}/steamaudio)
 if(NOT EXISTS ${STEAMAUDIO_DIR}/include/phonon.h)
     message(FATAL_ERROR "Steam Audio not found. Run tools/fetch-deps.ps1 first.")
 endif()
+set(PHONON_LIB ${STEAMAUDIO_DIR}/lib/windows-x64/phonon.lib)
+set(PHONON_DLL ${STEAMAUDIO_DIR}/lib/windows-x64/phonon.dll)
 
 add_subdirectory(${THIRD_PARTY}/gmod-module-base/include gmod-module-base)
 
+# The engine: everything except the Lua bindings, so the offline tests use the same code.
+add_library(pbs_engine STATIC
+    src/engine/types.h
+    src/engine/coords.h
+    src/engine/spsc_queue.h
+    src/engine/distance.h
+    src/engine/distance.cpp
+    src/engine/limiter.h
+    src/engine/limiter.cpp
+    src/engine/sound_bank.h
+    src/engine/sound_bank.cpp
+    src/engine/engine.h
+    src/engine/engine.cpp
+    src/engine/miniaudio_impl.cpp
+)
+target_include_directories(pbs_engine PUBLIC src ${STEAMAUDIO_DIR}/include ${THIRD_PARTY}/miniaudio)
+target_compile_definitions(pbs_engine PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_compile_options(pbs_engine PRIVATE /W4 /permissive- /utf-8)
+set_source_files_properties(src/engine/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0")
+
+# The GMod client module.
 add_library(pbs SHARED
     src/module.cpp
     src/loader.cpp
     src/version.h
     src/loader.h
 )
-
-target_include_directories(pbs PRIVATE
-    src
-    ${STEAMAUDIO_DIR}/include
-    ${THIRD_PARTY}/miniaudio
-)
-
-target_compile_definitions(pbs PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_include_directories(pbs PRIVATE src)
 target_compile_options(pbs PRIVATE /W4 /permissive- /utf-8)
 
 # Steam Audio is delay-loaded so the module can load phonon.dll by full path from
 # garrysmod/lua/bin (see loader.cpp) instead of relying on the DLL search order.
-target_link_libraries(pbs PRIVATE gmod-module-base ${STEAMAUDIO_DIR}/lib/windows-x64/phonon.lib delayimp)
+target_link_libraries(pbs PRIVATE pbs_engine gmod-module-base ${PHONON_LIB} delayimp)
 target_link_options(pbs PRIVATE /DELAYLOAD:phonon.dll)
 
 set_gmod_suffix_prefix(pbs)
 set_target_properties(pbs PROPERTIES PREFIX "gmcl_")   # client module, not gmsv_
+
+# Offline tests (plan A19).
+add_executable(pbs_tests tests/offline_tests.cpp)
+target_link_libraries(pbs_tests PRIVATE pbs_engine ${PHONON_LIB})
+target_compile_options(pbs_tests PRIVATE /W4 /permissive- /utf-8)
+add_custom_command(TARGET pbs_tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_tests>)

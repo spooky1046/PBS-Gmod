@@ -1,8 +1,12 @@
-// PBS client module, milestone M1: load and unload cleanly in the 64-bit client, across
-// map changes, with a Steam Audio context that can be created and released repeatedly.
-// Everything here runs on GMod's main thread; there are no worker threads yet.
+// PBS client module: Lua bindings for the audio engine.
+//
+// Every function here runs on GMod's main thread. GMod unloads and reloads the module on
+// every map change (verified in M1), so all state is created in Init and destroyed in
+// Shutdown / GMOD_MODULE_CLOSE, in the order the plan requires (A16): engine first (which
+// stops the audio thread and releases Steam Audio objects), then phonon.dll.
 
 #include "GarrysMod/Lua/Interface.h"
+#include "engine/engine.h"
 #include "loader.h"
 #include "version.h"
 
@@ -10,8 +14,11 @@
 #include <psapi.h>
 #include <phonon.h>
 
+#include <algorithm>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #pragma comment( lib, "psapi.lib" )
 
@@ -19,9 +26,8 @@ using namespace GarrysMod::Lua;
 
 namespace
 {
-    // Module state. GMod may unload and reload the module on every map (hypothesis H-23),
-    // so all of it is reset in GMOD_MODULE_OPEN rather than relying on static initialisation.
-    IPLContext g_context = nullptr;
+    std::unique_ptr<pbs::Engine> g_engine;
+    pbs::EngineSettings g_settings;
     int g_moduleOpens = 0;      // opens seen by this copy of the DLL in memory
     int g_processOpens = 0;     // opens seen by the process, across DLL reloads
 
@@ -34,27 +40,6 @@ namespace
         g_lastLog = std::to_string( (int)level ) + ": " + ( message ? message : "" );
     }
 
-    bool CreateContext( IPLContext* out, std::string& error )
-    {
-        IPLContextSettings settings{};
-        settings.version = STEAMAUDIO_VERSION;
-        settings.logCallback = OnSteamAudioLog;
-        IPLerror result = iplContextCreate( &settings, out );
-        if ( result != IPL_STATUS_SUCCESS )
-        {
-            error = "iplContextCreate failed with status " + std::to_string( (int)result );
-            *out = nullptr;
-            return false;
-        }
-        return true;
-    }
-
-    void ReleaseContext()
-    {
-        if ( g_context ) iplContextRelease( &g_context );
-        g_context = nullptr;
-    }
-
     double PrivateMegabytes()
     {
         PROCESS_MEMORY_COUNTERS_EX counters{};
@@ -62,6 +47,38 @@ namespace
         if ( !GetProcessMemoryInfo( GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>( &counters ), sizeof( counters ) ) )
             return -1.0;
         return counters.PrivateUsage / ( 1024.0 * 1024.0 );
+    }
+
+    void ShutdownEngine()
+    {
+        if ( g_engine ) g_engine->Shutdown();
+        g_engine.reset();
+    }
+
+    pbs::Vec3 CheckVec( ILuaBase* LUA, int first )
+    {
+        return { float( LUA->CheckNumber( first ) ), float( LUA->CheckNumber( first + 1 ) ), float( LUA->CheckNumber( first + 2 ) ) };
+    }
+
+    float OptNumber( ILuaBase* LUA, int index, float fallback )
+    {
+        return LUA->IsType( index, Type::Number ) ? float( LUA->GetNumber( index ) ) : fallback;
+    }
+
+    float FieldNumber( ILuaBase* LUA, int table, const char* key, float fallback )
+    {
+        LUA->GetField( table, key );
+        const float v = LUA->IsType( -1, Type::Number ) ? float( LUA->GetNumber( -1 ) ) : fallback;
+        LUA->Pop();
+        return v;
+    }
+
+    bool FieldBool( ILuaBase* LUA, int table, const char* key, bool fallback )
+    {
+        LUA->GetField( table, key );
+        const bool v = LUA->IsType( -1, Type::Bool ) ? LUA->GetBool( -1 ) : fallback;
+        LUA->Pop();
+        return v;
     }
 }
 
@@ -72,41 +89,217 @@ LUA_FUNCTION( Version )
     return 1;
 }
 
-// pbs.Init() -> ok, error
-// Loads phonon.dll from garrysmod/lua/bin and creates the Steam Audio context.
+// pbs.Init( [ { frameSize, maxVoices, limiterCeilingDb } ] ) -> ok, error
+// Loads phonon.dll from garrysmod/lua/bin, creates the engine and opens the output device.
 LUA_FUNCTION( Init )
 {
     std::string error;
+    if ( g_engine && g_engine->IsInitialised() )
+    {
+        LUA->PushBool( true );
+        return 1;
+    }
     if ( !pbs::LoadSteamAudio( error ) )
     {
         LUA->PushBool( false );
         LUA->PushString( error.c_str() );
         return 2;
     }
-    if ( !g_context && !CreateContext( &g_context, error ) )
+
+    pbs::EngineConfig config;
+    if ( LUA->IsType( 1, Type::Table ) )
     {
+        config.frameSize = int( FieldNumber( LUA, 1, "frameSize", float( config.frameSize ) ) );
+        config.maxVoices = int( FieldNumber( LUA, 1, "maxVoices", float( config.maxVoices ) ) );
+        config.limiterCeilingDb = FieldNumber( LUA, 1, "limiterCeilingDb", config.limiterCeilingDb );
+    }
+
+    g_engine = std::make_unique<pbs::Engine>();
+    if ( !g_engine->Init( config, error ) )
+    {
+        g_engine.reset();
         LUA->PushBool( false );
         LUA->PushString( error.c_str() );
         return 2;
     }
+    g_engine->SetSettings( g_settings );
     LUA->PushBool( true );
     return 1;
 }
 
-// pbs.Shutdown(): releases everything in reverse order of creation.
+// pbs.Shutdown()
 LUA_FUNCTION( Shutdown )
 {
     (void)LUA;
-    ReleaseContext();
+    ShutdownEngine();
     pbs::UnloadSteamAudio();
     return 0;
 }
 
-// pbs.ContextCycle( n ) -> failures, error
-// Creates and releases n extra contexts; used by the M1 leak test.
+// pbs.LoadSound( name, bytes ) -> id
+// Queues the file for decoding on the engine's worker thread.
+LUA_FUNCTION( LoadSound )
+{
+    const char* name = LUA->CheckString( 1 );
+    unsigned int len = 0;
+    const char* bytes = LUA->GetString( 2, &len );
+    if ( !g_engine || !bytes || len == 0 )
+    {
+        LUA->PushNumber( 0 );
+        return 1;
+    }
+    std::vector<uint8_t> data( reinterpret_cast<const uint8_t*>( bytes ), reinterpret_cast<const uint8_t*>( bytes ) + len );
+    LUA->PushNumber( g_engine->Sounds().Request( name, std::move( data ) ) );
+    return 1;
+}
+
+// pbs.SoundState( id ) -> state (1 ready, 0 pending, -1 failed, -2 unknown), error
+LUA_FUNCTION( SoundState )
+{
+    if ( !g_engine )
+    {
+        LUA->PushNumber( -2 );
+        return 1;
+    }
+    const auto id = pbs::SoundId( LUA->CheckNumber( 1 ) );
+    const auto state = g_engine->Sounds().State( id );
+    LUA->PushNumber( int( state ) );
+    if ( state == pbs::SoundState::Failed )
+    {
+        LUA->PushString( g_engine->Sounds().Error( id ).c_str() );
+        return 2;
+    }
+    return 1;
+}
+
+// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay ) -> handle (0 = not played)
+LUA_FUNCTION( Play )
+{
+    if ( !g_engine )
+    {
+        LUA->PushNumber( 0 );
+        return 1;
+    }
+    pbs::PlayParams p;
+    p.sound = pbs::SoundId( LUA->CheckNumber( 1 ) );
+    p.position = CheckVec( LUA, 2 );
+    p.velocity = CheckVec( LUA, 5 );
+    p.volume = OptNumber( LUA, 8, 1.0f );
+    p.pitch = OptNumber( LUA, 9, 1.0f );
+    p.level = int( OptNumber( LUA, 10, 75.0f ) );
+    p.flags = uint32_t( OptNumber( LUA, 11, 0.0f ) );
+    p.loop = LUA->IsType( 12, Type::Bool ) && LUA->GetBool( 12 );
+    p.speedOfSoundDelay = LUA->IsType( 13, Type::Bool ) && LUA->GetBool( 13 );
+    LUA->PushNumber( g_engine->Play( p ) );
+    return 1;
+}
+
+// pbs.Update( handle, x, y, z, vx, vy, vz, volume, pitch )
+LUA_FUNCTION( Update )
+{
+    if ( !g_engine ) return 0;
+    const auto handle = pbs::VoiceHandle( LUA->CheckNumber( 1 ) );
+    g_engine->Update( handle, CheckVec( LUA, 2 ), CheckVec( LUA, 5 ), OptNumber( LUA, 8, 1.0f ), OptNumber( LUA, 9, 1.0f ) );
+    return 0;
+}
+
+// pbs.Stop( handle, [fadeSeconds] )
+LUA_FUNCTION( Stop )
+{
+    if ( !g_engine ) return 0;
+    g_engine->Stop( pbs::VoiceHandle( LUA->CheckNumber( 1 ) ), OptNumber( LUA, 2, 0.0f ) );
+    return 0;
+}
+
+// pbs.StopAll()
+LUA_FUNCTION( StopAll )
+{
+    (void)LUA;
+    if ( g_engine ) g_engine->StopAll();
+    return 0;
+}
+
+// pbs.SetListener( px, py, pz, fx, fy, fz, ux, uy, uz, vx, vy, vz )
+LUA_FUNCTION( SetListener )
+{
+    if ( !g_engine ) return 0;
+    pbs::ListenerState l;
+    l.position = CheckVec( LUA, 1 );
+    l.forward = CheckVec( LUA, 4 );
+    l.up = CheckVec( LUA, 7 );
+    l.velocity = CheckVec( LUA, 10 );
+    g_engine->SetListener( l );
+    return 0;
+}
+
+// pbs.SetSettings( { masterGain, dopplerAmount, hrtf, airAbsorption, referenceMetres,
+//                    levelCompression, rolloff, distanceScale, maxRangeScale } )
+// Missing keys keep their current value. Values are clamped to safe ranges.
+LUA_FUNCTION( SetSettings )
+{
+    LUA->CheckType( 1, Type::Table );
+    pbs::EngineSettings& s = g_settings;
+    s.masterGain = std::clamp( FieldNumber( LUA, 1, "masterGain", s.masterGain ), 0.0f, 2.0f );
+    s.dopplerAmount = std::clamp( FieldNumber( LUA, 1, "dopplerAmount", s.dopplerAmount ), 0.0f, 2.0f );
+    s.hrtf = FieldBool( LUA, 1, "hrtf", s.hrtf );
+    s.airAbsorption = FieldBool( LUA, 1, "airAbsorption", s.airAbsorption );
+    s.distance.referenceMetres = std::clamp( FieldNumber( LUA, 1, "referenceMetres", s.distance.referenceMetres ), 0.1f, 50.0f );
+    s.distance.levelCompression = std::clamp( FieldNumber( LUA, 1, "levelCompression", s.distance.levelCompression ), 0.0f, 1.0f );
+    s.distance.rolloff = std::clamp( FieldNumber( LUA, 1, "rolloff", s.distance.rolloff ), 0.25f, 2.0f );
+    s.distance.distanceScale = std::clamp( FieldNumber( LUA, 1, "distanceScale", s.distance.distanceScale ), 0.1f, 10.0f );
+    s.distance.maxRangeScale = std::clamp( FieldNumber( LUA, 1, "maxRangeScale", s.distance.maxRangeScale ), 0.1f, 10.0f );
+    if ( g_engine ) g_engine->SetSettings( s );
+    return 0;
+}
+
+// pbs.SetPaused( paused )
+LUA_FUNCTION( SetPaused )
+{
+    if ( g_engine ) g_engine->SetPaused( LUA->GetBool( 1 ) );
+    return 0;
+}
+
+// pbs.RestartDevice() -> ok, error
+LUA_FUNCTION( RestartDevice )
+{
+    std::string error;
+    const bool ok = g_engine && g_engine->RestartDevice( error );
+    LUA->PushBool( ok );
+    if ( !ok )
+    {
+        LUA->PushString( g_engine ? error.c_str() : "engine not initialised" );
+        return 2;
+    }
+    return 1;
+}
+
+// pbs.Stats() -> table
+LUA_FUNCTION( Stats )
+{
+    LUA->CreateTable();
+    if ( !g_engine ) return 1;
+    const pbs::EngineStats s = g_engine->Stats();
+    LUA->PushNumber( s.activeVoices );          LUA->SetField( -2, "activeVoices" );
+    LUA->PushNumber( s.rejectedVoices );        LUA->SetField( -2, "rejectedVoices" );
+    LUA->PushNumber( s.droppedCommands );       LUA->SetField( -2, "droppedCommands" );
+    LUA->PushNumber( double( s.blocks ) );      LUA->SetField( -2, "blocks" );
+    LUA->PushNumber( double( s.lateBlocks ) );  LUA->SetField( -2, "lateBlocks" );
+    LUA->PushNumber( s.lastBlockMs );           LUA->SetField( -2, "lastBlockMs" );
+    LUA->PushNumber( s.maxBlockMs );            LUA->SetField( -2, "maxBlockMs" );
+    LUA->PushNumber( s.limiterReductionDb );    LUA->SetField( -2, "limiterReductionDb" );
+    LUA->PushNumber( s.deviceReroutes );        LUA->SetField( -2, "deviceReroutes" );
+    LUA->PushNumber( s.deviceStops );           LUA->SetField( -2, "deviceStops" );
+    LUA->PushBool( s.deviceRunning );           LUA->SetField( -2, "deviceRunning" );
+    LUA->PushNumber( double( s.soundMemoryBytes ) ); LUA->SetField( -2, "soundMemoryBytes" );
+    LUA->PushNumber( g_engine->FrameSize() );   LUA->SetField( -2, "frameSize" );
+    LUA->PushNumber( g_engine->SampleRate() );  LUA->SetField( -2, "sampleRate" );
+    return 1;
+}
+
+// pbs.ContextCycle( n ) -> failures, error   (M1 leak test)
 LUA_FUNCTION( ContextCycle )
 {
-    int n = (int)LUA->CheckNumber( 1 );
+    const int n = int( LUA->CheckNumber( 1 ) );
     int failures = 0;
     std::string error;
     if ( !pbs::IsSteamAudioLoaded() && !pbs::LoadSteamAudio( error ) )
@@ -117,8 +310,16 @@ LUA_FUNCTION( ContextCycle )
     }
     for ( int i = 0; i < n; i++ )
     {
+        IPLContextSettings settings{};
+        settings.version = STEAMAUDIO_VERSION;
+        settings.logCallback = OnSteamAudioLog;
         IPLContext context = nullptr;
-        if ( !CreateContext( &context, error ) ) { failures++; continue; }
+        if ( iplContextCreate( &settings, &context ) != IPL_STATUS_SUCCESS )
+        {
+            failures++;
+            error = "iplContextCreate failed";
+            continue;
+        }
         iplContextRelease( &context );
     }
     LUA->PushNumber( failures );
@@ -134,7 +335,7 @@ LUA_FUNCTION( Info )
     LUA->PushNumber( STEAMAUDIO_VERSION_MAJOR * 10000 + STEAMAUDIO_VERSION_MINOR * 100 + STEAMAUDIO_VERSION_PATCH );
     LUA->SetField( -2, "steamaudio" );
     LUA->PushBool( pbs::IsSteamAudioLoaded() );         LUA->SetField( -2, "phonon_loaded" );
-    LUA->PushBool( g_context != nullptr );              LUA->SetField( -2, "context" );
+    LUA->PushBool( g_engine && g_engine->IsInitialised() ); LUA->SetField( -2, "context" );
     LUA->PushNumber( g_moduleOpens );                   LUA->SetField( -2, "module_opens" );
     LUA->PushNumber( g_processOpens );                  LUA->SetField( -2, "process_opens" );
     LUA->PushNumber( PrivateMegabytes() );              LUA->SetField( -2, "private_mb" );
@@ -147,7 +348,8 @@ LUA_FUNCTION( Info )
 
 GMOD_MODULE_OPEN()
 {
-    g_context = nullptr;
+    g_engine.reset();
+    g_settings = pbs::EngineSettings{};
     g_moduleOpens++;
     g_processOpens = pbs::BumpProcessOpenCount();
     {
@@ -155,13 +357,23 @@ GMOD_MODULE_OPEN()
         g_lastLog.clear();
     }
 
+    struct Entry { const char* name; CFunc fn; };
+    const Entry functions[] = {
+        { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
+        { "LoadSound", LoadSound }, { "SoundState", SoundState },
+        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll },
+        { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "SetPaused", SetPaused },
+        { "RestartDevice", RestartDevice }, { "Stats", Stats },
+        { "ContextCycle", ContextCycle }, { "Info", Info },
+    };
+
     LUA->PushSpecial( SPECIAL_GLOB );
     LUA->CreateTable();
-    LUA->PushCFunction( Version );      LUA->SetField( -2, "Version" );
-    LUA->PushCFunction( Init );         LUA->SetField( -2, "Init" );
-    LUA->PushCFunction( Shutdown );     LUA->SetField( -2, "Shutdown" );
-    LUA->PushCFunction( ContextCycle ); LUA->SetField( -2, "ContextCycle" );
-    LUA->PushCFunction( Info );         LUA->SetField( -2, "Info" );
+    for ( const Entry& e : functions )
+    {
+        LUA->PushCFunction( e.fn );
+        LUA->SetField( -2, e.name );
+    }
     LUA->SetField( -2, "pbs" );
     LUA->Pop();
     return 0;
@@ -170,7 +382,7 @@ GMOD_MODULE_OPEN()
 GMOD_MODULE_CLOSE()
 {
     (void)LUA;
-    ReleaseContext();
+    ShutdownEngine();
     pbs::UnloadSteamAudio();
     return 0;
 }
