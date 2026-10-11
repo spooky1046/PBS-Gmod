@@ -172,12 +172,14 @@ out.push(table(["scenario", "SV hook events", "CL hook events", "wrapped calls",
 const weaponMarks = subMarks.filter((m) => m.what === "local_weapon" || m.what === "bot_weapon");
 if (weaponMarks.length) {
   out.push("\n## Weapons");
-  out.push("Window = from the weapon's marker to the next marker. `CL ftp` = client events marked first-time-predicted. `SV pp` = server events with a prediction player set (that player would be left out of a relay).");
+  out.push("Window = from the weapon's marker to the next marker or the end of the scenario. `CL ftp` = client events marked first-time-predicted. `SV pp` = server events with a prediction player set (that player would be left out of a relay).");
   const rows = [];
   for (let i = 0; i < weaponMarks.length; i++) {
     const m = weaponMarks[i];
-    const next = subMarks.find((x) => x.t > m.t) ?? { t: m.t + 4 };
-    const inW = (r) => r.t >= m.t && r.t < next.t;
+    const scen = windows.find((w) => m.t >= w.start && m.t <= w.end);
+    const nextMark = subMarks.find((x) => x.t > m.t);
+    const end = Math.min(nextMark ? nextMark.t : Infinity, scen ? scen.end : m.t + 4);
+    const inW = (r) => r.t >= m.t && r.t < end;
     const sv = EV.filter((e) => e.r === "SV" && e.rt === "EntityEmitSound" && inW(e));
     const cl = EV.filter((e) => e.r === "CL" && e.rt === "EntityEmitSound" && inW(e));
     const names = [...new Set(sv.concat(cl).map((e) => e.on ?? e.sn))].slice(0, 4).join(", ");
@@ -207,22 +209,58 @@ out.push(table(["realm", "returned by", "value", "count"], count(returned, (r) =
 const modified = returned.filter((r) => r.res === "true" && r.mod?.length);
 if (modified.length) out.push("\nFields changed by hooks returning true: " + count(modified, (r) => r.mod.join("+")).map(([k, n]) => `${k} (${n})`).join(", "));
 
+// Starts, changes and stops. SND_CHANGE_VOL/PITCH events update a sound that is already
+// playing (CSoundPatch envelopes produce one per tick), so they are not new sounds.
+const SND_CHANGE = 1 | 2;
+const isChange = (e) => ((e.f ?? 0) & SND_CHANGE) !== 0;
+const isStop = (e) => ((e.f ?? 0) & (4 | 32)) !== 0;
+out.push("\n## Starts, changes and stops");
+out.push(
+  table(
+    ["realm", "starts", "changes (SND_CHANGE_VOL/PITCH)", "stops (SND_STOP/STOP_LOOPING)"],
+    ["SV", "CL"].map((realm) => {
+      const a = EV.filter((e) => e.r === realm && e.rt === "EntityEmitSound");
+      return [realm, a.filter((e) => !isChange(e) && !isStop(e)).length, a.filter(isChange).length, a.filter(isStop).length];
+    })
+  )
+);
+{
+  // Change events per playing instance (entity + sound), as a rate.
+  const groups = new Map();
+  for (const e of EV.filter((x) => x.rt === "EntityEmitSound" && isChange(x))) {
+    const key = `${e.r}|${e.ei}|${e.on ?? e.sn}`;
+    const g = groups.get(key) ?? { n: 0, first: e.t, last: e.t };
+    g.n++;
+    g.last = e.t;
+    groups.set(key, g);
+  }
+  const rows = [...groups.entries()]
+    .sort((a, b) => b[1].n - a[1].n)
+    .slice(0, 15)
+    .map(([k, g]) => [...k.split("|").map(esc), g.n, (g.n / Math.max(0.05, g.last - g.first)).toFixed(1)]);
+  if (rows.length) out.push("\nBusiest change streams (a relay must coalesce these):\n" + table(["realm", "entity", "sound", "change events", "per second"], rows));
+}
+
 // Duplicates.
-out.push("\n## Duplicates");
+out.push("\n## Duplicates (start events only)");
 const dupWithin = (arr, ms) => {
   let n = 0;
   const last = new Map();
   for (const e of arr) {
-    const key = `${e.ei}|${e.on ?? e.sn}`;
+    // World sounds (entity 0) at different places are not duplicates, so include position.
+    const where = e.ei === 0 && e.p ? `|${e.p.map((v) => Math.round(v / 16)).join(",")}` : "";
+    const key = `${e.ei}|${e.on ?? e.sn}${where}`;
     const prev = last.get(key);
     if (prev !== undefined && (e.t - prev) * 1000 <= ms) n++;
     last.set(key, e.t);
   }
   return n;
 };
-const svEE = EV.filter((e) => e.r === "SV" && e.rt === "EntityEmitSound");
-const clEE = EV.filter((e) => e.r === "CL" && e.rt === "EntityEmitSound");
+const svAll = EV.filter((e) => e.r === "SV" && e.rt === "EntityEmitSound");
+const svEE = svAll.filter((e) => !isChange(e) && !isStop(e));
+const clEE = EV.filter((e) => e.r === "CL" && e.rt === "EntityEmitSound" && !isChange(e) && !isStop(e));
 out.push(`Same entity and sound within 50 ms, server: ${dupWithin(svEE, 50)}; client: ${dupWithin(clEE, 50)} (client re-prediction shows up here).`);
+out.push(`Client hook events where IsFirstTimePredicted() was false: ${EV.filter((e) => e.r === "CL" && e.rt === "EntityEmitSound" && e.ftp === false).length}.`);
 {
   // Cross-realm: a client event and a server event for the same entity and sound within 200 ms.
   // After a relay, the client would hear both unless the server leaves it out.
@@ -262,6 +300,18 @@ const flex = lc.filter((r) => r.what === "flex");
 if (flex.length) {
   out.push("\nLip sync samples (flex controllers that moved more than 0.05 while speaking):");
   out.push(table(["label", "samples", "moving flexes", "max range"], flex.map((f) => [f.label, f.samples, f.moving, f.range])));
+}
+{
+  // Speech: what NPC voice events look like to the hook.
+  const voice = EV.filter((e) => e.rt === "EntityEmitSound" && (e.ch === 2 || e.ch === 7));
+  const kind = (e) =>
+    e.sn === "invalid.wav" ? "sentence (SoundName invalid.wav, sentence name in OriginalSoundName)" :
+    (e.sn ?? "").startsWith("*") ? "streamed voice line (*)" :
+    e.res?.k === "script" ? "soundscript" : e.res?.k ?? "?";
+  out.push("\nNPC voice events (CHAN_VOICE / CHAN_VOICE2):");
+  out.push(table(["realm", "kind", "count"], count(voice, (e) => `${e.r}\u0000${kind(e)}`).map(([k, n]) => [...k.split("\u0000"), n])));
+  const captions = lc.filter((r) => r.what === "caption");
+  out.push(`\nCaptions emitted on the client: ${captions.length} (only counted when the player's own closecaption setting is on).`);
 }
 const reuse = lc.find((r) => r.what === "index_reuse");
 if (reuse) out.push(`\nEntity index reuse test: removed ${reuse.old}, next spawn got ${reuse.new} (${reuse.old === reuse.new ? "reused" : "not reused"}).`);

@@ -85,21 +85,11 @@ hook.Add( "Think", "pbs_audit_flex", function()
 end )
 
 --
--- Closed captions on for the speech scenario, then restored.
+-- Closed captions. Lua can't turn captions on (closecaption is a blocked command), so the
+-- audit only records captions that the player's own settings let through.
 --
-local savedCaptions
-
-net.Receive( "pbs_audit_cc", function()
-	local on = net.ReadBool()
-	local cvar = GetConVar( "closecaption" )
-	if ( !cvar ) then return end
-	if ( on ) then
-		savedCaptions = cvar:GetString()
-		RunConsoleCommand( "closecaption", "1" )
-	elseif ( savedCaptions ) then
-		RunConsoleCommand( "closecaption", savedCaptions )
-		savedCaptions = nil
-	end
+hook.Add( "OnCloseCaptionEmit", "pbs_audit_captions", function( soundScript, duration, fromPlayer )
+	Write( { k = "LC", what = "caption", sn = soundScript, dur = duration, fromPlayer = fromPlayer } )
 end )
 
 --

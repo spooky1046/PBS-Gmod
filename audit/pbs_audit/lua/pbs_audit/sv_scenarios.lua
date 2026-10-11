@@ -202,7 +202,6 @@ end
 -- NPC speech: choreographed scenes (lip sync), sentences, EmitSentence.
 S.speech = function()
 	local ply = Host()
-	PBSA.Captions( ply, true )
 	local npc = Spawn( "npc_citizen", Spot( 120, 0 ) )
 	FaceHost( npc ) Wait( 1 )
 
@@ -214,15 +213,14 @@ S.speech = function()
 	Mark( "sentence" )
 	local cop = Spawn( "npc_metropolice", Spot( 160, 25 ) )
 	FaceHost( cop ) Wait( 0.5 )
-	local idx = cop:PlaySentence( "COMBINE_DIE1", 0, 1 )
+	local idx = cop:PlaySentence( "METROPOLICE_PAIN", 0, 1 )
 	Write( { k = "LC", what = "playsentence_result", idx = idx } )
 	PBSA.WatchFlex( ply, cop, 2, "sentence" )
 	Wait( 2 )
 
 	Mark( "emitsentence" )
-	EmitSentence( "COMBINE_DIE0", cop:GetPos(), cop:EntIndex(), CHAN_VOICE, 1, 75, 0, 100 )
+	EmitSentence( "METROPOLICE_PAIN0", cop:GetPos(), cop:EntIndex(), CHAN_VOICE, 1, 75, 0, 100 )
 	Wait( 2 )
-	PBSA.Captions( ply, false )
 end
 
 -- Combine and metrocops engaging the host: weapon fire and radio chatter from NPCs.
@@ -333,6 +331,7 @@ S.stress = function()
 	ply:GodEnable()
 	local duration = PBSA.config.stressSeconds or 30
 	local count = PBSA.config.stressNpcs or 8
+	local interval = PBSA.config.stressExplosionInterval or 0.5
 
 	local rebels, combine = {}, {}
 	for i = 1, count do
@@ -352,7 +351,7 @@ S.stress = function()
 	while ( SysTime() < stop ) do
 		local boom = Spawn( "env_explosion", Spot( math.random( 300, 900 ), math.random( -40, 40 ) ), nil, { iMagnitude = "40" } )
 		boom:Fire( "Explode" )
-		Wait( 0.5 )
+		Wait( interval )
 	end
 
 	if ( !god ) then ply:GodDisable() end

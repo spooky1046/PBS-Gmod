@@ -21,6 +21,9 @@ param(
     [int]$TimeoutMinutes = 25,
     [string]$Session = ("m0_" + (Get-Date -Format "yyyyMMdd_HHmmss")),
     [string[]]$ExtraArgs = @(),
+    [int]$StressNpcs = 12,
+    [double]$StressExplosionInterval = 0.3,
+    [switch]$Direct,
     [switch]$NoLaunch,
     [switch]$Disable
 )
@@ -59,6 +62,8 @@ $config = [ordered]@{
     scenarios     = $Scenarios
     perBase       = $PerBase
     stressSeconds = $StressSeconds
+    stressNpcs    = $StressNpcs
+    stressExplosionInterval = $StressExplosionInterval
     delay         = 15
     quit          = $true
 }
@@ -67,27 +72,47 @@ Write-Host "Session $Session, scenarios: $($Scenarios -join ', ')"
 
 if ($NoLaunch) { return }
 
-# 3. Launch the 64-bit client as a listen server.
+# 3. Launch the 64-bit client as a listen server. Through Steam by default: launching
+#    gmod.exe directly skips the Steam workshop subscription query, so no workshop addons
+#    mount ("Failed to CreateQueryUserUGCRequest").
 $exe = Join-Path $GModRoot "bin\win64\gmod.exe"
 if (-not (Test-Path -LiteralPath $exe)) { throw "64-bit client not found at $exe" }
 $consoleLog = Join-Path $gmod "console.log"
 Remove-Item -LiteralPath $consoleLog -ErrorAction SilentlyContinue
 
-$launchArgs = @("-game", "garrysmod", "-windowed", "-w", "1280", "-h", "720", "-novid", "-condebug", "-allowquit",
-          "+maxplayers", "2", "+sv_lan", "1", "+sv_cheats", "1", "+map", $Map) + $ExtraArgs
-Write-Host "Launching: $exe $($launchArgs -join ' ')"
-$proc = Start-Process -FilePath $exe -ArgumentList $launchArgs -WorkingDirectory $GModRoot -PassThru
+$launchArgs = @("-windowed", "-w", "1280", "-h", "720", "-novid", "-condebug", "-allowquit",
+          "+maxplayers", "2", "+sv_lan", "1", "+sv_cheats", "1", "+snd_showstart", "1", "+map", $Map) + $ExtraArgs
+if ($Direct) {
+    Write-Host "Launching directly: $exe $($launchArgs -join ' ')"
+    Start-Process -FilePath $exe -ArgumentList (@("-game", "garrysmod") + $launchArgs) -WorkingDirectory $GModRoot | Out-Null
+} else {
+    $steam = (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name SteamExe -ErrorAction SilentlyContinue).SteamExe
+    if (-not $steam) { $steam = "C:\Program Files (x86)\Steam\steam.exe" }
+    Write-Host "Launching via Steam: -applaunch 4000 $($launchArgs -join ' ')"
+    Start-Process -FilePath $steam -ArgumentList (@("-applaunch", "4000") + $launchArgs) | Out-Null
+}
+
+# Wait for the game process (Steam may show its launch-option dialog first).
+$gameNames = @("gmod", "hl2")
+$started = $false
+$startDeadline = (Get-Date).AddMinutes(3)
+while ((Get-Date) -lt $startDeadline) {
+    $p = Get-Process -Name $gameNames -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($p) { $started = $true; Write-Host ("Game process: {0} ({1})" -f $p.Path, $p.Id); break }
+    Start-Sleep -Seconds 2
+}
+if (-not $started) { throw "The game did not start within 3 minutes (a Steam launch dialog may be waiting)." }
 
 # 4. Wait for the done marker.
 $done = Join-Path $dataDir ($Session + "_done.txt")
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $done)) {
     Start-Sleep -Seconds 5
-    if ($proc.HasExited -and -not (Get-Process -Name gmod -ErrorAction SilentlyContinue)) { break }
+    if (-not (Get-Process -Name $gameNames -ErrorAction SilentlyContinue)) { break }
 }
 $finished = Test-Path -LiteralPath $done
 Start-Sleep -Seconds 5
-Get-Process -Name gmod -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name $gameNames -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 # Collect logs.
 $out = Join-Path $repo ("reports\raw\" + $Session)

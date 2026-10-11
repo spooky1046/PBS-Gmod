@@ -4,7 +4,6 @@
 util.AddNetworkString( "pbs_audit_drive" )
 util.AddNetworkString( "pbs_audit_flex" )
 util.AddNetworkString( "pbs_audit_capture" )
-util.AddNetworkString( "pbs_audit_cc" )
 
 local Write = PBSA.Write
 
@@ -14,10 +13,13 @@ local Write = PBSA.Write
 -- registration per sound name per client. Nothing is actually sent.
 --
 local EVENT_BYTES = 20
+local CHANGE_BYTES = 8
+local CHANGE_RATE = 10
 local BATCH_OVERHEAD = 4
 local REGISTRATION_OVERHEAD = 3
 
 local registered = {}
+local lastChange = {}
 local tickEvents = 0
 local tickClients = {}
 
@@ -52,10 +54,23 @@ function PBSA.OnEvent( rec )
 	end
 	if ( !pos ) then rec.relay = "nopos" return end
 
+	local name = rec.sn or ""
+	local bytes = EVENT_BYTES
+
+	-- Volume/pitch changes to a playing sound (CSoundPatch envelopes send one per tick)
+	-- would be coalesced by the relay to at most CHANGE_RATE per second per instance.
+	if ( bit.band( rec.f or 0, 3 ) != 0 ) then
+		local key = ( rec.ei or 0 ) .. "|" .. name
+		local now = SysTime()
+		if ( lastChange[ key ] and now - lastChange[ key ] < 1 / CHANGE_RATE ) then rec.relay = "coalesced" return end
+		lastChange[ key ] = now
+		rec.change = true
+		bytes = CHANGE_BYTES
+	end
+
 	local filter = RecipientFilter()
 	filter:AddPAS( pos )
 	local maxDist = MaxAudibleDistance( rec.l )
-	local name = rec.sn or ""
 	local audience = 0
 
 	for _, ply in ipairs( filter:GetPlayers() ) do
@@ -65,7 +80,7 @@ function PBSA.OnEvent( rec )
 			local c = tickClients[ idx ]
 			if ( !c ) then c = { e = 0, b = 0, reg = 0 } tickClients[ idx ] = c end
 			c.e = c.e + 1
-			c.b = c.b + EVENT_BYTES
+			c.b = c.b + bytes
 
 			registered[ idx ] = registered[ idx ] or {}
 			if ( !registered[ idx ][ name ] ) then
@@ -135,9 +150,3 @@ function PBSA.Capture( ply, name )
 	net.Send( ply )
 end
 
--- Ask a client to turn closed captions on (true) or restore its previous setting (false).
-function PBSA.Captions( ply, on )
-	net.Start( "pbs_audit_cc" )
-		net.WriteBool( on )
-	net.Send( ply )
-end
