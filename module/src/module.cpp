@@ -176,6 +176,21 @@ LUA_FUNCTION( SoundState )
     return 1;
 }
 
+// pbs.SoundInfo( id ) -> { frames, channels, seconds, loops, loopStart, loopEnd } or nil
+LUA_FUNCTION( SoundInfo )
+{
+    const pbs::SoundData* d = g_engine ? g_engine->Sounds().Get( pbs::SoundId( LUA->CheckNumber( 1 ) ) ) : nullptr;
+    if ( !d ) { LUA->PushNil(); return 1; }
+    LUA->CreateTable();
+    LUA->PushNumber( double( d->frames ) );                         LUA->SetField( -2, "frames" );
+    LUA->PushNumber( d->channels );                                 LUA->SetField( -2, "channels" );
+    LUA->PushNumber( double( d->frames ) / g_engine->SampleRate() ); LUA->SetField( -2, "seconds" );
+    LUA->PushBool( d->Loops() );                                    LUA->SetField( -2, "loops" );
+    LUA->PushNumber( double( d->loopStart ) );                      LUA->SetField( -2, "loopStart" );
+    LUA->PushNumber( double( d->loopEnd ) );                        LUA->SetField( -2, "loopEnd" );
+    return 1;
+}
+
 // pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay ) -> handle (0 = not played)
 LUA_FUNCTION( Play )
 {
@@ -428,7 +443,7 @@ GMOD_MODULE_OPEN()
     struct Entry { const char* name; CFunc fn; };
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
-        { "LoadSound", LoadSound }, { "SoundState", SoundState },
+        { "LoadSound", LoadSound }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
         { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },

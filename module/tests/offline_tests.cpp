@@ -430,6 +430,40 @@ static void TestDecoding( Rig& rig )
     Check( rig.engine.Sounds().State( bad ) == SoundState::Failed, "garbage data fails cleanly" );
 }
 
+// Source loops WAVs that carry a 'cue ' point (from the cue to the end) or a 'smpl' loop.
+static void TestLoopPoints( Rig& rig )
+{
+    std::printf( "loop points\n" );
+    // 1 s at 22050 Hz with a cue point at sample 11025 (0.5 s).
+    auto wav = MakeWav( Sine( 22050, 22050, 440.0f, 0.5f ), 1, 22050, 16, 1 );
+    std::vector<uint8_t> cue;
+    PutTag( cue, "cue " ); PutU32( cue, 4 + 24 ); PutU32( cue, 1 );
+    PutU32( cue, 1 ); PutU32( cue, 11025 ); PutTag( cue, "data" ); PutU32( cue, 0 ); PutU32( cue, 0 ); PutU32( cue, 11025 );
+    wav.insert( wav.end(), cue.begin(), cue.end() );
+    const uint32_t riffSize = uint32_t( wav.size() - 8 );
+    std::memcpy( &wav[ 4 ], &riffSize, 4 );
+    SoundId id = rig.Load( "cue_loop", wav );
+    const SoundData* d = rig.engine.Sounds().Get( id );
+    Check( d && d->Loops() && std::abs( int( d->loopStart ) - 24000 ) <= 1, Fmt( "cue at 0.5 s becomes a loop start at frame %.0f (expect 24000 at 48 kHz)", d ? double( d->loopStart ) : -1.0 ) );
+
+    // It keeps playing well past its 1 s length.
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    PlayParams p; p.sound = id; p.position = { 50.0f, 0.0f, 0.0f }; p.level = 0;
+    VoiceHandle h = rig.engine.Play( p );
+    rig.Render( 2.0f );
+    auto late = rig.Render( 0.5f );
+    Check( Rms( late, 0 ) > 1e-3, "a looping file is still playing after 2.5 s" );
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.05f );
+
+    // A plain file without loop points does not loop.
+    SoundId plain = rig.Load( "no_loop", MakeWav( Sine( 22050, 22050, 440.0f, 0.5f ), 1, 22050, 16, 1 ) );
+    rig.engine.Play( PlayParams{ plain, { 50.0f, 0.0f, 0.0f } } );
+    rig.Render( 1.5f );
+    Check( rig.engine.Stats().activeVoices == 0, "a file without loop points ends by itself" );
+}
+
 static void TestDistanceVariant( Rig& rig )
 {
     std::printf( "distance variant (^)\n" );
@@ -525,6 +559,7 @@ int main( int argc, char** argv )
     TestGainRamp( rig, sine );
     TestDecoding( rig );
     TestDistanceVariant( rig );
+    TestLoopPoints( rig );
 
     const auto stats = rig.engine.Stats();
     std::printf( "\nblocks %llu, late %llu, worst block %.3f ms\n", (unsigned long long)stats.blocks, (unsigned long long)stats.lateBlocks, stats.maxBlockMs );

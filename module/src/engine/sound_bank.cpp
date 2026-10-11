@@ -2,6 +2,9 @@
 
 #include <miniaudio.h>
 
+#include <algorithm>
+#include <cstring>
+
 namespace pbs
 {
     void SoundBank::Start( int sampleRate )
@@ -149,6 +152,48 @@ namespace pbs
         out.channels = int( channels );
         out.frames = int64_t( samples.size() / channels );
         out.samples = std::move( samples );
+        ReadLoopPoints( bytes, m_sampleRate, out );
         return true;
+    }
+
+    namespace
+    {
+        uint32_t U32( const uint8_t* p ) { return uint32_t( p[ 0 ] ) | ( uint32_t( p[ 1 ] ) << 8 ) | ( uint32_t( p[ 2 ] ) << 16 ) | ( uint32_t( p[ 3 ] ) << 24 ); }
+    }
+
+    // Source loops a WAV when it has a loop: a 'smpl' chunk loop (start and end), or a 'cue '
+    // point, which loops from the cue to the end of the file. MP3s never loop.
+    void ReadLoopPoints( const std::vector<uint8_t>& bytes, int outputRate, SoundData& out )
+    {
+        const size_t n = bytes.size();
+        if ( n < 12 || std::memcmp( bytes.data(), "RIFF", 4 ) != 0 || std::memcmp( bytes.data() + 8, "WAVE", 4 ) != 0 ) return;
+
+        uint32_t fileRate = 0;
+        int64_t cueStart = -1, smplStart = -1, smplEnd = -1;
+        size_t pos = 12;
+        while ( pos + 8 <= n )
+        {
+            const uint8_t* id = bytes.data() + pos;
+            const uint32_t size = U32( id + 4 );
+            const uint8_t* body = id + 8;
+            const size_t avail = n - ( pos + 8 );
+            if ( std::memcmp( id, "fmt ", 4 ) == 0 && size >= 8 && avail >= 8 )
+                fileRate = U32( body + 4 );
+            else if ( std::memcmp( id, "cue ", 4 ) == 0 && size >= 4 + 24 && avail >= 4 + 24 && U32( body ) > 0 )
+                cueStart = int64_t( U32( body + 4 + 20 ) );   // first cue point's sample offset
+            else if ( std::memcmp( id, "smpl", 4 ) == 0 && size >= 36 + 24 && avail >= 36 + 24 && U32( body + 28 ) > 0 )
+            {
+                smplStart = int64_t( U32( body + 36 + 8 ) );
+                smplEnd = int64_t( U32( body + 36 + 12 ) );
+            }
+            pos += 8 + size + ( size & 1 );
+        }
+
+        if ( fileRate == 0 || ( cueStart < 0 && smplStart < 0 ) ) return;
+        const double scale = double( outputRate ) / double( fileRate );
+        const int64_t start = smplStart >= 0 ? smplStart : cueStart;
+        const int64_t end = smplStart >= 0 && smplEnd > smplStart ? smplEnd + 1 : -1;
+        out.loopStart = std::clamp<int64_t>( int64_t( double( start ) * scale + 0.5 ), 0, out.frames - 1 );
+        out.loopEnd = end > 0 ? std::clamp<int64_t>( int64_t( double( end ) * scale + 0.5 ), out.loopStart + 1, out.frames ) : out.frames;
     }
 }

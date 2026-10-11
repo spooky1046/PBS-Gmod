@@ -24,7 +24,14 @@ namespace pbs
         int channels = 0;              // 1 or 2
         int64_t frames = 0;
         std::vector<float> samples;    // interleaved
+        int64_t loopStart = -1;        // loops back to here (frames) when the file has a loop
+        int64_t loopEnd = -1;          // loop end, exclusive (frames)
+
+        bool Loops() const { return loopStart >= 0; }
     };
+
+    // Reads a WAV's loop points ('smpl' loop or 'cue ' point) into out, scaled to outputRate.
+    void ReadLoopPoints( const std::vector<uint8_t>& bytes, int outputRate, SoundData& out );
 
     enum class SoundState : int
     {

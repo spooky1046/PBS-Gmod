@@ -584,10 +584,18 @@ namespace pbs
         const int ch = d.channels;
         const float* s = d.samples.data();
 
+        // Files with a loop (cue or smpl) loop like Source does; params.loop forces looping the
+        // whole file (used by the test emitter for files without loop points).
+        const bool loops = v.params.loop || d.Loops();
+        const int64_t loopStart = d.Loops() ? d.loopStart : 0;
+        const int64_t loopEnd = d.Loops() ? d.loopEnd : frames;
+        const int64_t loopLen = std::max<int64_t>( 1, loopEnd - loopStart );
+
         auto sampleAt = [ & ]( int64_t f ) -> float
         {
-            if ( v.params.loop ) f = ( ( f % frames ) + frames ) % frames;
-            else if ( f < 0 || f >= frames ) return 0.0f;
+            if ( f < 0 ) return 0.0f;
+            if ( loops && f >= loopEnd ) f = loopStart + ( f - loopStart ) % loopLen;
+            else if ( f >= frames ) return 0.0f;
             if ( ch == 1 ) return s[ f ];
             const float l = s[ f * 2 ], r = s[ f * 2 + 1 ];
             if ( flags & SOUND_DISTVARIANT ) return l * ( 1.0f - farWeight ) + r * farWeight;
@@ -605,11 +613,10 @@ namespace pbs
             const float t = float( v.cursor - double( i0 ) );
             in[ i ] = Hermite( sampleAt( i0 - 1 ), sampleAt( i0 ), sampleAt( i0 + 1 ), sampleAt( i0 + 2 ), t );
             v.cursor += step;
-            if ( v.cursor >= double( frames ) )
-            {
-                if ( v.params.loop ) v.cursor = std::fmod( v.cursor, double( frames ) );
-                else v.sourceEnded = true;
-            }
+            if ( loops && v.cursor >= double( loopEnd ) )
+                v.cursor = double( loopStart ) + std::fmod( v.cursor - double( loopStart ), double( loopLen ) );
+            else if ( !loops && v.cursor >= double( frames ) )
+                v.sourceEnded = true;
         }
 
         // Distance attenuation (our model) and air absorption (Steam Audio's default model).
