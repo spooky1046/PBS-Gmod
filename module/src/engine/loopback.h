@@ -1,0 +1,41 @@
+#pragma once
+
+// Loopback meter: records what the default output device is playing (all applications,
+// including GMod's own sound and PBS) and reports its level. Used to match PBS's loudness
+// to vanilla for the A/B switch (plan A11) and to measure real output, since nobody on the
+// development side can listen.
+
+#include <atomic>
+#include <memory>
+#include <string>
+
+namespace pbs
+{
+    class LoopbackMeter
+    {
+    public:
+        LoopbackMeter();
+        ~LoopbackMeter();
+
+        bool Start( std::string& error );
+        void Stop();
+        bool IsRunning() const;
+
+        // Start a new measurement window.
+        void Reset();
+
+        // Level of everything captured since the last Reset(): RMS over both channels and
+        // sample peak, in dBFS, and the number of frames measured.
+        void Read( double& rmsDb, double& peakDb, double& seconds ) const;
+
+        void OnFrames( const float* interleavedStereo, unsigned frames );
+
+    private:
+        struct Device;
+        std::unique_ptr<Device> m_device;
+        std::atomic<double> m_sumSquares{ 0.0 };
+        std::atomic<unsigned long long> m_frames{ 0 };
+        std::atomic<float> m_peak{ 0.0f };
+        unsigned m_sampleRate = 48000;
+    };
+}

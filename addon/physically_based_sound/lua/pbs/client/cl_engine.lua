@@ -12,6 +12,7 @@ local cv = {
 	referenceMetres = CreateClientConVar( "pbs_reference_m", "1.5", true, false, "Distance (m) up to which a level-75 sound plays at full volume.", 0.1, 50 ),
 	levelCompression = CreateClientConVar( "pbs_level_compression", "0.5", true, false, "How much a sound's level decides how far it carries (1 = physical).", 0, 1 ),
 	distanceScale = CreateClientConVar( "pbs_distance_scale", "1", true, false, "Make everything carry further (>1) or less far (<1).", 0.1, 10 ),
+	calibration = CreateClientConVar( "pbs_calibration_db", "-6", true, false, "Loudness trim that matches PBS to vanilla (set by the A/B calibration).", -30, 12 ),
 	ab = CreateClientConVar( "pbs_ab", "0", false, false, "A/B: 0 = PBS, 1 = vanilla (for comparing).", 0, 1 ),
 }
 PBS.cvars = cv
@@ -37,10 +38,11 @@ local function PushSettings()
 		referenceMetres = cv.referenceMetres:GetFloat(),
 		levelCompression = cv.levelCompression:GetFloat(),
 		distanceScale = cv.distanceScale:GetFloat(),
+		calibrationGain = 10 ^ ( cv.calibration:GetFloat() / 20 ),
 	} )
 end
 
-for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_distance_scale" } ) do
+for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_distance_scale", "pbs_calibration_db" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 

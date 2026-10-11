@@ -16,7 +16,8 @@ param(
     [string]$GModRoot = "C:\Program Files (x86)\Steam\steamapps\common\GarrysMod",
     [int]$TimeoutMinutes = 20,
     [string]$Session = "",
-    [switch]$NoWorkshop
+    [switch]$NoWorkshop,
+    [string[]]$ExtraArgs = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +38,7 @@ $steam = (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name SteamExe -Er
 if (-not $steam) { $steam = "C:\Program Files (x86)\Steam\steam.exe" }
 $launchArgs = @("-applaunch", "4000", "-windowed", "-w", "1280", "-h", "720", "-novid", "-condebug", "-allowquit", "+maxplayers", "2", "+sv_lan", "1", "+map", $Map)
 if ($NoWorkshop) { $launchArgs += "-noworkshop" }
+$launchArgs += $ExtraArgs
 Start-Process -FilePath $steam -ArgumentList $launchArgs | Out-Null
 
 $done = Join-Path $testDir "${Name}_done.txt"

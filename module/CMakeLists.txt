@@ -32,6 +32,8 @@ add_library(pbs_engine STATIC
     src/engine/sound_bank.cpp
     src/engine/engine.h
     src/engine/engine.cpp
+    src/engine/loopback.h
+    src/engine/loopback.cpp
     src/engine/miniaudio_impl.cpp
 )
 target_include_directories(pbs_engine PUBLIC src ${STEAMAUDIO_DIR}/include ${THIRD_PARTY}/miniaudio)

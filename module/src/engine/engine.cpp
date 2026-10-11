@@ -119,7 +119,7 @@ namespace pbs
         IPLHRTFSettings hrtfSettings{};
         hrtfSettings.type = IPL_HRTFTYPE_DEFAULT;
         hrtfSettings.volume = 1.0f;
-        hrtfSettings.normType = IPL_HRTFNORMTYPE_NONE;
+        hrtfSettings.normType = IPL_HRTFNORMTYPE_RMS;   // similar loudness from every direction
         if ( iplHRTFCreate( m_context, &audio, &hrtfSettings, &m_hrtf ) != IPL_STATUS_SUCCESS )
         {
             error = "iplHRTFCreate failed";
@@ -509,7 +509,7 @@ namespace pbs
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
 
-        const float master = m_settings.masterGain;
+        const float master = m_settings.masterGain * m_settings.calibrationGain;
         const float rampStep = ( pauseTarget - m_pauseGain ) / float( block );
         for ( int i = 0; i < block; i++ )
         {

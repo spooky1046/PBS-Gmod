@@ -7,6 +7,7 @@
 
 #include "GarrysMod/Lua/Interface.h"
 #include "engine/engine.h"
+#include "engine/loopback.h"
 #include "loader.h"
 #include "version.h"
 
@@ -27,6 +28,7 @@ using namespace GarrysMod::Lua;
 namespace
 {
     std::unique_ptr<pbs::Engine> g_engine;
+    std::unique_ptr<pbs::LoopbackMeter> g_loopback;
     pbs::EngineSettings g_settings;
     int g_moduleOpens = 0;      // opens seen by this copy of the DLL in memory
     int g_processOpens = 0;     // opens seen by the process, across DLL reloads
@@ -51,6 +53,8 @@ namespace
 
     void ShutdownEngine()
     {
+        if ( g_loopback ) g_loopback->Stop();
+        g_loopback.reset();
         if ( g_engine ) g_engine->Shutdown();
         g_engine.reset();
     }
@@ -240,6 +244,7 @@ LUA_FUNCTION( SetSettings )
     LUA->CheckType( 1, Type::Table );
     pbs::EngineSettings& s = g_settings;
     s.masterGain = std::clamp( FieldNumber( LUA, 1, "masterGain", s.masterGain ), 0.0f, 2.0f );
+    s.calibrationGain = std::clamp( FieldNumber( LUA, 1, "calibrationGain", s.calibrationGain ), 0.0f, 4.0f );
     s.dopplerAmount = std::clamp( FieldNumber( LUA, 1, "dopplerAmount", s.dopplerAmount ), 0.0f, 2.0f );
     s.hrtf = FieldBool( LUA, 1, "hrtf", s.hrtf );
     s.airAbsorption = FieldBool( LUA, 1, "airAbsorption", s.airAbsorption );
@@ -296,6 +301,46 @@ LUA_FUNCTION( Stats )
     LUA->PushNumber( g_engine->FrameSize() );   LUA->SetField( -2, "frameSize" );
     LUA->PushNumber( g_engine->SampleRate() );  LUA->SetField( -2, "sampleRate" );
     return 1;
+}
+
+// pbs.LoopbackStart() -> ok, error
+// Records what the output device plays (all applications) to measure real loudness.
+LUA_FUNCTION( LoopbackStart )
+{
+    std::string error;
+    if ( !g_loopback ) g_loopback = std::make_unique<pbs::LoopbackMeter>();
+    const bool ok = g_loopback->Start( error );
+    LUA->PushBool( ok );
+    if ( !ok ) { LUA->PushString( error.c_str() ); return 2; }
+    return 1;
+}
+
+// pbs.LoopbackReset()
+LUA_FUNCTION( LoopbackReset )
+{
+    (void)LUA;
+    if ( g_loopback ) g_loopback->Reset();
+    return 0;
+}
+
+// pbs.LoopbackRead() -> rmsDb, peakDb, seconds
+LUA_FUNCTION( LoopbackRead )
+{
+    double rms = -200.0, peak = -200.0, seconds = 0.0;
+    if ( g_loopback ) g_loopback->Read( rms, peak, seconds );
+    LUA->PushNumber( rms );
+    LUA->PushNumber( peak );
+    LUA->PushNumber( seconds );
+    return 3;
+}
+
+// pbs.LoopbackStop()
+LUA_FUNCTION( LoopbackStop )
+{
+    (void)LUA;
+    if ( g_loopback ) g_loopback->Stop();
+    g_loopback.reset();
+    return 0;
 }
 
 // pbs.ContextCycle( n ) -> failures, error   (M1 leak test)
@@ -366,6 +411,8 @@ GMOD_MODULE_OPEN()
         { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
+        { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },
+        { "LoopbackRead", LoopbackRead }, { "LoopbackStop", LoopbackStop },
         { "ContextCycle", ContextCycle }, { "Info", Info },
     };
 
