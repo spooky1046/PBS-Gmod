@@ -1,0 +1,252 @@
+-- Client side of the takeover (plan A5.2, A6, A7):
+--  - plays sounds the server relays, following their entities;
+--  - captures sounds this client plays itself (its own predicted gun, impacts, shells, NPC
+--    footsteps) and plays them through PBS;
+--  - drops relayed copies of sounds it already played (dedupe), stops loops the server no
+--    longer lists (watchdog), and falls back to vanilla whenever PBS can't play something yet.
+
+local N, Rules, C = PBS.Net, PBS.Rules, PBS.Capture
+
+PBS.Relay = PBS.Relay or {}
+local Relay = PBS.Relay
+
+local DEDUPE_WINDOW = 0.15
+local PENDING_TIMEOUT = 0.5
+
+local names = {}          -- sound id -> wave name (from registrations)
+local pending = {}        -- START events waiting for their registration
+local relayed = {}        -- server instance id -> sound
+local locals = {}         -- "entIndex|name" -> sound captured on this client
+local recentLocal = {}    -- "entIndex|name" -> time this client last played it
+local reportedLoops = {}  -- wave name -> true once reported to the server
+
+local stats = { relayed = 0, localTaken = 0, vanillaFallback = 0, dupes = 0, unknownIds = 0, watchdogStops = 0, stops = 0 }
+Relay.stats = stats
+
+-- Tell the server whether relayed sounds should come to us through PBS.
+local lastReady
+function Relay.UpdateReady( force )
+	local isReady = PBS.Engine and PBS.Engine.Ready() and !PBS.Engine.UseVanilla() or false
+	if ( !force and isReady == lastReady ) then return end
+	lastReady = isReady
+	net.Start( N.READY )
+	net.WriteUInt( N.VERSION, 16 )
+	net.WriteBool( isReady )
+	net.SendToServer()
+	if ( !isReady ) then Relay.StopAll() end
+end
+
+hook.Add( "InitPostEntity", "pbs_relay", function()
+	-- After the engine has had a chance to start (cl_engine starts it on the next frame).
+	timer.Simple( 0.5, function() Relay.UpdateReady( true ) end )
+end )
+cvars.AddChangeCallback( "pbs_ab", function() timer.Simple( 0, Relay.UpdateReady ) end, "pbs_relay" )
+cvars.AddChangeCallback( "pbs_enable", function() timer.Simple( 0.1, Relay.UpdateReady ) end, "pbs_relay" )
+
+local function SoundEnds( name, pitch )
+	local info = PBS.Engine.Info( name )
+	if ( !info ) then return SysTime() + 5, false end
+	if ( info.loops ) then return math.huge, true end
+	return SysTime() + info.seconds / math.max( 0.1, ( pitch or 100 ) / 100 ) + 0.5, false
+end
+
+local function ReportLoop( name )
+	if ( reportedLoops[ name ] ) then return end
+	reportedLoops[ name ] = true
+	net.Start( N.LOOPS )
+	net.WriteUInt( 1, 8 )
+	net.WriteString( name )
+	net.SendToServer()
+end
+
+local function StopSoundRecord( s, fade )
+	if ( s.handle ) then
+		PBS.Engine.Stop( s.handle, fade or 0.02 )
+	elseif ( s.vanilla and IsValid( s.ent ) ) then
+		C.reemitting = true
+		s.ent:StopSound( s.name )
+		C.reemitting = false
+	end
+	stats.stops = stats.stops + 1
+end
+
+function Relay.StopAll()
+	for id, s in pairs( relayed ) do StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end
+	for key, s in pairs( locals ) do StopSoundRecord( s, 0.05 ) locals[ key ] = nil end
+end
+
+--
+-- Relayed sounds.
+--
+local function PlayRelayed( e, name )
+	local key = e.ent .. "|" .. name
+	if ( recentLocal[ key ] and SysTime() - recentLocal[ key ] < DEDUPE_WINDOW ) then
+		stats.dupes = stats.dupes + 1
+		return
+	end
+
+	local ent = e.ent > 0 and Entity( e.ent ) or NULL
+	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
+	local handle = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos ), vel, { level = e.level, pitch = e.pitch, volume = e.vol } )
+
+	if ( handle ) then
+		local ends, loops = SoundEnds( name, e.pitch )
+		if ( loops ) then ReportLoop( name ) end
+		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime() }
+		stats.relayed = stats.relayed + 1
+	else
+		-- Not decoded yet: play this one vanilla, locally (plan A9).
+		C.reemitting = true
+		EmitSound( name, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
+		C.reemitting = false
+		relayed[ e.inst ] = { vanilla = true, ent = ent, name = name, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
+		stats.vanillaFallback = stats.vanillaFallback + 1
+	end
+end
+
+local function HandleEvent( e )
+	if ( e.type == N.START ) then
+		local name = names[ e.sound ]
+		if ( !name ) then
+			pending[ #pending + 1 ] = { e = e, t = SysTime() }
+			return
+		end
+		if ( e.delayMs > 0 ) then
+			timer.Simple( e.delayMs / 1000, function() PlayRelayed( e, name ) end )
+		else
+			PlayRelayed( e, name )
+		end
+	elseif ( e.type == N.UPDATE ) then
+		local s = relayed[ e.inst ]
+		if ( s ) then s.vol, s.pitch = e.vol, e.pitch end
+	else
+		local s = relayed[ e.inst ]
+		if ( s ) then
+			StopSoundRecord( s, e.fade )
+			relayed[ e.inst ] = nil
+		end
+	end
+end
+
+local function ReceiveEvents()
+	if ( !PBS.Engine or !PBS.Engine.Ready() ) then return end
+	local n = net.ReadUInt( 8 )
+	for i = 1, n do HandleEvent( N.ReadEvent() ) end
+end
+net.Receive( N.EV, ReceiveEvents )
+net.Receive( N.EVR, ReceiveEvents )
+
+net.Receive( N.REG, function()
+	local n = net.ReadUInt( 16 )
+	for i = 1, n do
+		local id = net.ReadUInt( 16 )
+		names[ id ] = net.ReadString()
+		if ( PBS.Engine ) then PBS.Engine.Preload( names[ id ] ) end
+	end
+	-- Events that arrived before their registration.
+	local still = {}
+	for _, p in ipairs( pending ) do
+		if ( names[ p.e.sound ] ) then HandleEvent( p.e ) else still[ #still + 1 ] = p end
+	end
+	pending = still
+end )
+
+-- Watchdog: long-lived sounds the server no longer lists are stopped (a lost stop can
+-- never leave a loop playing forever, plan A6/A7).
+net.Receive( N.LIVE, function()
+	local live = {}
+	for i = 1, net.ReadUInt( 16 ) do live[ net.ReadUInt( 16 ) ] = true end
+	local now = SysTime()
+	for id, s in pairs( relayed ) do
+		if ( s.lifecycle and !live[ id ] and now - s.started > 1 ) then
+			StopSoundRecord( s, 0.1 )
+			relayed[ id ] = nil
+			stats.watchdogStops = stats.watchdogStops + 1
+		end
+	end
+end )
+
+--
+-- Sounds this client plays itself.
+--
+C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
+	if ( C.reemitting or !PBS.Engine or !PBS.Engine.Ready() or PBS.Engine.UseVanilla() ) then return end
+
+	local flags = data.Flags or 0
+	local entIndex = Rules.EntityIndex( data.Entity )
+	local name = data.SoundName or ""
+	local key = entIndex .. "|" .. name
+
+	if ( Rules.IsStop( flags ) ) then
+		local s = locals[ key ]
+		if ( s ) then StopSoundRecord( s, 0 ) locals[ key ] = nil return false end
+		return
+	end
+
+	local ctx = C.Context()
+	local patch = ctx and ctx.patch
+	if ( Rules.IsChange( flags ) and !patch ) then
+		local s = locals[ key ]
+		if ( s ) then s.vol, s.pitch = data.Volume, data.Pitch return false end
+		return
+	end
+
+	if ( Rules.Classify( data ) != "take" ) then return end
+
+	local ent = data.Entity
+	local handle = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), IsValid( ent ) and ent:GetVelocity() or nil,
+		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume } )
+	if ( !handle ) then return end   -- not decoded yet: vanilla this time, PBS from the next one
+
+	local old = locals[ key ]
+	if ( old and data.Channel != CHAN_STATIC ) then StopSoundRecord( old, 0.02 ) end
+	local ends = SoundEnds( name, data.Pitch )
+	locals[ key ] = { handle = handle, ent = ent, name = name, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime() }
+	recentLocal[ key ] = SysTime()
+	stats.localTaken = stats.localTaken + 1
+	return false
+end )
+
+function C.OnStopSound( ent, name )
+	local entIndex = Rules.EntityIndex( ent )
+	local s = locals[ entIndex .. "|" .. name ]
+	if ( s ) then StopSoundRecord( s, 0 ) locals[ entIndex .. "|" .. name ] = nil end
+end
+
+function C.OnPatchStop( patch, fade )
+	for key, s in pairs( locals ) do
+		if ( s.patch == patch ) then StopSoundRecord( s, fade ) locals[ key ] = nil end
+	end
+end
+
+hook.Add( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
+	if ( fullUpdate ) then return end
+	for id, s in pairs( relayed ) do if ( s.ent == ent ) then StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end end
+	for key, s in pairs( locals ) do if ( s.ent == ent ) then StopSoundRecord( s, 0.05 ) locals[ key ] = nil end end
+end )
+
+-- Follow moving entities, apply volume/pitch changes, forget finished one-shots.
+hook.Add( "Think", "pbs_relay_update", function()
+	local now = SysTime()
+	local function update( tbl )
+		for k, s in pairs( tbl ) do
+			if ( now > s.ends ) then
+				tbl[ k ] = nil
+			elseif ( s.handle and IsValid( s.ent ) ) then
+				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos() ), s.ent:GetVelocity(), s.vol, s.pitch )
+			end
+		end
+	end
+	update( relayed )
+	update( locals )
+
+	if ( #pending > 0 ) then
+		for i = #pending, 1, -1 do
+			if ( now - pending[ i ].t > PENDING_TIMEOUT ) then
+				table.remove( pending, i )
+				stats.unknownIds = stats.unknownIds + 1
+			end
+		end
+	end
+	for key, t in pairs( recentLocal ) do if ( now - t > 1 ) then recentLocal[ key ] = nil end end
+end )

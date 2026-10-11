@@ -1,0 +1,59 @@
+-- M3 acceptance test, client side. Runs only when data/pbs_test/m3.json exists.
+-- Follows the server's phases: presses attack for predicted shots, flips the A/B switch,
+-- samples lip-sync flexes, and writes its relay and engine statistics at every phase.
+
+local CONFIG = "pbs_test/m3.json"
+if ( !file.Exists( CONFIG, "DATA" ) ) then return end
+
+local function Write( rec )
+	rec.realm = "CL"
+	rec.t = SysTime()
+	file.CreateDir( "pbs_test" )
+	file.Append( "pbs_test/m3_results.txt", util.TableToJSON( rec ) .. "\n" )
+	MsgN( "[PBS M3] ", util.TableToJSON( rec ) )
+end
+
+local attackUntil = 0
+hook.Add( "CreateMove", "pbs_m3_attack", function( cmd )
+	if ( SysTime() < attackUntil ) then cmd:SetButtons( bit.bor( cmd:GetButtons(), IN_ATTACK ) ) end
+end )
+
+local watch
+hook.Add( "Think", "pbs_m3_flex", function()
+	if ( !watch ) then return end
+	local ent = Entity( watch.index )
+	if ( IsValid( ent ) ) then
+		for f = 0, ent:GetFlexNum() - 1 do
+			local v = ent:GetFlexWeight( f )
+			watch.min[ f ] = math.min( watch.min[ f ] or v, v )
+			watch.max[ f ] = math.max( watch.max[ f ] or v, v )
+		end
+		watch.samples = watch.samples + 1
+	end
+	if ( SysTime() > watch.stop or !IsValid( ent ) ) then
+		local moving, range = 0, 0
+		for f, mx in pairs( watch.max ) do
+			local r = mx - watch.min[ f ]
+			if ( r > 0.05 ) then moving = moving + 1 end
+			range = math.max( range, r )
+		end
+		Write( { phase = "flex", label = watch.label, samples = watch.samples, moving = moving, range = range } )
+		watch = nil
+	end
+end )
+
+net.Receive( "pbs_m3", function()
+	local cmd, a, b = net.ReadString(), net.ReadString(), net.ReadFloat()
+	if ( cmd == "phase" ) then
+		local engine = PBS.module and PBS.module.Stats() or {}
+		Write( { phase = a, relay = table.Copy( PBS.Relay.stats ), voices = engine.activeVoices, refused = engine.rejectedVoices,
+			dropped = engine.droppedCommands, late = engine.lateBlocks, maxMs = engine.maxBlockMs, limiterDb = engine.limiterReductionDb,
+			ready = PBS.Engine.Ready(), vanilla = PBS.Engine.UseVanilla() } )
+	elseif ( cmd == "attack" ) then
+		attackUntil = SysTime() + b
+	elseif ( cmd == "ab" ) then
+		RunConsoleCommand( "pbs_ab", a )
+	elseif ( cmd == "flex" or cmd == "flex_quiet" ) then
+		watch = { index = tonumber( a ), stop = SysTime() + b, label = cmd, samples = 0, min = {}, max = {} }
+	end
+end )

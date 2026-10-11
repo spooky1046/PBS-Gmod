@@ -194,3 +194,22 @@ function Engine.Preload( name )
 	local wave = PBS.Sounds.Resolve( name, 75, 100, 1 )
 	if ( isstring( wave ) ) then PBS.Sounds.Get( ( PBS.Sounds.Parse( wave ) ) ) end
 end
+
+-- Length and loop information of a loaded sound (nil until it is decoded).
+function Engine.Info( name )
+	if ( !PBS.module ) then return nil end
+	local id = PBS.Sounds.Get( ( PBS.Sounds.Parse( name ) ) )
+	return id and PBS.module.SoundInfo( id ) or nil
+end
+
+-- Where a sound attached to `ent` should come from. Sounds of the local player and their
+-- own weapons are placed at the eyes in first person, so they are centred instead of
+-- swinging around with the weapon model.
+function Engine.SourcePosition( ent, fallback )
+	if ( !IsValid( ent ) ) then return fallback end
+	local ply = LocalPlayer()
+	if ( IsValid( ply ) and ( ent == ply or ent:GetOwner() == ply ) and !ply:ShouldDrawLocalPlayer() ) then
+		return ply:EyePos()
+	end
+	return ent:GetPos()
+end

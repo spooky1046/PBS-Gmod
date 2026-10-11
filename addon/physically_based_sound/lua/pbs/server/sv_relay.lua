@@ -1,0 +1,356 @@
+-- Server relay (plan A5.2, A6, A7). Takes over sounds the server plays, sends them as numbered,
+-- batched events to clients running PBS, and plays a vanilla copy to everyone else in the
+-- sound's audience. Nothing is suppressed unless at least one PBS client would hear it.
+
+local N, Rules, C = PBS.Net, PBS.Rules, PBS.Capture
+
+local relayCvar = CreateConVar( "pbs_relay", "1", FCVAR_ARCHIVE, "Relay game sounds to clients running Physically Based Sound." )
+local lossCvar = CreateConVar( "pbs_relay_test_loss", "0", 0, "Testing only: fraction of relay events (including stops) to drop.", 0, 1 )
+
+local BUDGET_BYTES, BUDGET_EVENTS = 1000, 48    -- per client per tick, unreliable (plan A6)
+local RELIABLE_EVENTS_PER_TICK = 200
+local CHANGE_INTERVAL = 0.1                      -- coalesce volume/pitch changes to 10 per second
+local LIVE_INTERVAL = 2
+
+local ready = {}            -- [ply] = true once the client runs PBS with our protocol
+local soundIds, soundNames, nextSound = {}, {}, 1
+local registered = {}       -- [ply] = { [soundId] = true }
+local loopingNames = {}     -- wave name -> true, reported by clients from cue points
+local instances = {}        -- [inst id] = instance
+local byKey = {}            -- "entIndex|name" -> instance
+local byEnt = {}            -- entIndex -> { [inst id] = true }
+local byPatch = setmetatable( {}, { __mode = "k" } )
+local nextInst = 1
+local queues = {}
+
+local stats = { taken = 0, reemits = 0, sentBytes = 0, sentEvents = 0, dropped = 0, ticks = 0, maxTickBytes = 0, testDropped = 0 }
+PBS.RelayStats = stats
+
+function PBS.RelayReady( ply ) return ready[ ply ] == true end
+
+local function Queue( ply )
+	local q = queues[ ply ]
+	if ( !q ) then q = { ev = {}, evr = {}, reg = {} } queues[ ply ] = q end
+	return q
+end
+
+local function SoundId( name )
+	local id = soundIds[ name ]
+	if ( !id ) then
+		id = nextSound
+		nextSound = nextSound % 65535 + 1
+		soundIds[ name ] = id
+		soundNames[ id ] = name
+	end
+	return id
+end
+
+local function Register( ply, id )
+	registered[ ply ] = registered[ ply ] or {}
+	if ( !registered[ ply ][ id ] ) then
+		registered[ ply ][ id ] = true
+		local q = Queue( ply )
+		q.reg[ #q.reg + 1 ] = id
+	end
+end
+
+local function Lifecycle( inst )
+	return inst.patch != nil or loopingNames[ inst.name ] == true
+end
+
+local function Forget( inst )
+	instances[ inst.id ] = nil
+	if ( byKey[ inst.key ] == inst ) then byKey[ inst.key ] = nil end
+	if ( inst.keyOrig and byKey[ inst.keyOrig ] == inst ) then byKey[ inst.keyOrig ] = nil end
+	if ( byEnt[ inst.entIndex ] ) then byEnt[ inst.entIndex ][ inst.id ] = nil end
+	if ( inst.patch ) then byPatch[ inst.patch ] = nil end
+end
+
+local function StopInstance( inst, fade )
+	for ply in pairs( inst.players ) do
+		if ( IsValid( ply ) and ready[ ply ] ) then
+			local q = Queue( ply )
+			q.evr[ #q.evr + 1 ] = { type = N.STOP, inst = inst.id, fade = fade or 0 }
+		end
+	end
+	-- Stop the vanilla copy too.
+	if ( inst.vanillaPlayers and #inst.vanillaPlayers > 0 ) then
+		local rf = RecipientFilter()
+		for _, p in ipairs( inst.vanillaPlayers ) do if ( IsValid( p ) ) then rf:AddPlayer( p ) end end
+		C.reemitting = true
+		EmitSound( inst.name, inst.pos, inst.entIndex, inst.chan or CHAN_AUTO, 0, 75, 4 --[[ SND_STOP ]], 100, 0, rf )
+		C.reemitting = false
+	end
+	Forget( inst )
+end
+
+-- Who would hear the sound in vanilla: the explicit filter of the Lua call if there was one,
+-- otherwise the potentially-audible set within Source's attenuation range, as
+-- CPASAttenuationFilter does. The predicting player is left out (they heard their own copy).
+local function Audience( data, pos )
+	local ctx = C.Context()
+	local list
+	if ( ctx and ctx.filter ) then
+		list = ctx.filter
+	else
+		local rf = RecipientFilter()
+		rf:AddPAS( pos )
+		list = {}
+		local level = data.SoundLevel or 75
+		local maxDist = level > 0 and 2000 / ( level > 50 and 20 / ( level - 50 ) or 4 ) or math.huge
+		for _, ply in ipairs( rf:GetPlayers() ) do
+			if ( ply:EyePos():Distance( pos ) <= maxDist ) then list[ #list + 1 ] = ply end
+		end
+	end
+
+	local predicting = GetPredictionPlayer()
+	if ( IsValid( predicting ) ) then
+		for i = #list, 1, -1 do if ( list[ i ] == predicting ) then table.remove( list, i ) end end
+	end
+	return list
+end
+
+local function Priority( data, pos, ply )
+	local metres = math.max( 1, ply:EyePos():Distance( pos ) * 0.0254 )
+	return ( data.SoundLevel or 75 ) - 20 * math.log10( metres )
+end
+
+local function Reemit( data, pos, entIndex, players )
+	local rf = RecipientFilter()
+	for _, p in ipairs( players ) do rf:AddPlayer( p ) end
+	C.reemitting = true
+	EmitSound( data.SoundName, pos, entIndex, data.Channel or CHAN_AUTO, data.Volume or 1, data.SoundLevel or 75, data.Flags or 0, data.Pitch or 100, data.DSP or 0, rf )
+	C.reemitting = false
+	stats.reemits = stats.reemits + 1
+end
+
+local function OnEmit( data )
+	if ( C.reemitting or !relayCvar:GetBool() or next( ready ) == nil ) then return end
+
+	local flags = data.Flags or 0
+	local entIndex = Rules.EntityIndex( data.Entity )
+	local name = data.SoundName or ""
+	local key = entIndex .. "|" .. name
+
+	if ( Rules.IsStop( flags ) ) then
+		local inst = byKey[ key ] or byKey[ entIndex .. "|" .. ( data.OriginalSoundName or "" ) ]
+		if ( inst ) then StopInstance( inst, 0 ) return false end
+		return
+	end
+
+	-- CSoundPatch starts arrive with change flags set; anything else with change flags
+	-- updates a sound that is already playing.
+	local ctx = C.Context()
+	local patch = ctx and ctx.patch
+	if ( Rules.IsChange( flags ) and !patch ) then
+		local inst = byKey[ key ]
+		if ( !inst ) then return end   -- a vanilla sound changing: leave it to vanilla
+		local now = SysTime()
+		if ( now - ( inst.lastChange or 0 ) >= CHANGE_INTERVAL ) then
+			inst.lastChange = now
+			local e = { type = N.UPDATE, inst = inst.id, vol = data.Volume, pitch = data.Pitch }
+			for ply in pairs( inst.players ) do
+				if ( IsValid( ply ) and ready[ ply ] ) then
+					local q = Queue( ply )
+					q.ev[ #q.ev + 1 ] = { e = e, prio = 1000 }
+				end
+			end
+		end
+		return false
+	end
+
+	if ( Rules.Classify( data ) != "take" ) then return end
+
+	local pos = Rules.Position( data )
+	local pbsPlayers, vanillaPlayers = {}, {}
+	for _, ply in ipairs( Audience( data, pos ) ) do
+		if ( ready[ ply ] ) then pbsPlayers[ #pbsPlayers + 1 ] = ply else vanillaPlayers[ #vanillaPlayers + 1 ] = ply end
+	end
+	if ( #pbsPlayers == 0 ) then return end
+
+	-- Same entity and channel replaces the previous sound, except CHAN_STATIC (plan A7).
+	local old = byKey[ key ]
+	if ( old and data.Channel != CHAN_STATIC ) then StopInstance( old, 0.02 ) end
+	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
+
+	local inst = {
+		id = nextInst, key = key, name = name, entIndex = entIndex, pos = pos, chan = data.Channel,
+		keyOrig = data.OriginalSoundName and ( entIndex .. "|" .. data.OriginalSoundName ) or nil,
+		patch = patch, players = {}, created = CurTime(),
+	}
+	nextInst = nextInst % 65535 + 1
+	instances[ inst.id ] = inst
+	byKey[ key ] = inst
+	if ( inst.keyOrig ) then byKey[ inst.keyOrig ] = byKey[ inst.keyOrig ] or inst end
+	byEnt[ entIndex ] = byEnt[ entIndex ] or {}
+	byEnt[ entIndex ][ inst.id ] = true
+	if ( patch ) then byPatch[ patch ] = inst end
+
+	local ok, duration = pcall( SoundDuration, name )
+	inst.expires = CurTime() + ( ok and isnumber( duration ) and duration > 0 and duration or 3 ) + 1
+
+	local soundId = SoundId( name )
+	local delayMs = ( data.SoundTime and data.SoundTime > CurTime() ) and ( data.SoundTime - CurTime() ) * 1000 or 0
+	local e = {
+		type = N.START, inst = inst.id, sound = soundId, ent = entIndex, pos = pos, chan = data.Channel,
+		level = data.SoundLevel, vol = data.Volume, pitch = data.Pitch, flags = flags, delayMs = delayMs, patch = patch != nil,
+	}
+	local lifecycle = Lifecycle( inst )
+	for _, ply in ipairs( pbsPlayers ) do
+		Register( ply, soundId )
+		inst.players[ ply ] = true
+		local q = Queue( ply )
+		if ( lifecycle ) then
+			q.evr[ #q.evr + 1 ] = e
+		else
+			q.ev[ #q.ev + 1 ] = { e = e, prio = Priority( data, pos, ply ) }
+		end
+	end
+
+	if ( #vanillaPlayers > 0 ) then
+		inst.vanillaPlayers = vanillaPlayers
+		Reemit( data, pos, entIndex, vanillaPlayers )
+	end
+
+	stats.taken = stats.taken + 1
+	return false
+end
+
+C.AddHook( "EntityEmitSound", "pbs_relay", OnEmit )
+
+-- Stops that never reach the hook.
+function C.OnStopSound( ent, name )
+	local entIndex = Rules.EntityIndex( ent )
+	local inst = byKey[ entIndex .. "|" .. name ]
+	if ( inst ) then StopInstance( inst, 0 ) end
+end
+
+function C.OnPatchStop( patch, fade )
+	local inst = byPatch[ patch ]
+	if ( inst ) then StopInstance( inst, fade ) end
+end
+
+hook.Add( "EntityRemoved", "pbs_relay", function( ent )
+	local set = byEnt[ ent:EntIndex() ]
+	if ( !set ) then return end
+	for id in pairs( set ) do
+		local inst = instances[ id ]
+		if ( inst ) then StopInstance( inst, 0.05 ) end
+	end
+	byEnt[ ent:EntIndex() ] = nil
+end )
+
+--
+-- Sending, once per tick.
+--
+local function SendEvents( msg, ply, list, reliable )
+	net.Start( msg, !reliable )
+	net.WriteUInt( #list, 8 )
+	for _, e in ipairs( list ) do N.WriteEvent( e ) end
+	local bytes = net.BytesWritten()
+	net.Send( ply )
+	stats.sentBytes = stats.sentBytes + bytes
+	stats.sentEvents = stats.sentEvents + #list
+	return bytes
+end
+
+hook.Add( "Tick", "pbs_relay_send", function()
+	-- One-shots that have ended are forgotten (clients end them on their own).
+	local now = CurTime()
+	for id, inst in pairs( instances ) do
+		if ( !Lifecycle( inst ) and now > inst.expires ) then Forget( inst ) end
+	end
+
+	local loss = lossCvar:GetFloat()
+	local tickBytes = 0
+	for ply, q in pairs( queues ) do
+		if ( !IsValid( ply ) or !ready[ ply ] ) then
+			queues[ ply ] = nil
+			continue
+		end
+
+		-- Registrations first, so names arrive before the events that use them.
+		if ( #q.reg > 0 ) then
+			net.Start( N.REG )
+			net.WriteUInt( #q.reg, 16 )
+			for _, id in ipairs( q.reg ) do
+				net.WriteUInt( id, 16 )
+				net.WriteString( soundNames[ id ] or "" )
+			end
+			tickBytes = tickBytes + net.BytesWritten()
+			net.Send( ply )
+			q.reg = {}
+		end
+
+		if ( #q.evr > 0 ) then
+			local batch, rest = {}, {}
+			for i, e in ipairs( q.evr ) do
+				if ( loss > 0 and math.random() < loss ) then stats.testDropped = stats.testDropped + 1
+				elseif ( #batch < RELIABLE_EVENTS_PER_TICK ) then batch[ #batch + 1 ] = e
+				else rest[ #rest + 1 ] = e end
+			end
+			for i = 1, #batch, 120 do
+				tickBytes = tickBytes + SendEvents( N.EVR, ply, { unpack( batch, i, math.min( #batch, i + 119 ) ) }, true )
+			end
+			q.evr = rest
+		end
+
+		if ( #q.ev > 0 ) then
+			table.sort( q.ev, function( a, b ) return a.prio > b.prio end )
+			local maxEvents = math.min( BUDGET_EVENTS, math.floor( ( BUDGET_BYTES - 4 ) / N.START_BYTES ) )
+			local batch = {}
+			for i, item in ipairs( q.ev ) do
+				if ( i > maxEvents ) then stats.dropped = stats.dropped + 1
+				elseif ( loss > 0 and math.random() < loss ) then stats.testDropped = stats.testDropped + 1
+				else batch[ #batch + 1 ] = item.e end
+			end
+			if ( #batch > 0 ) then tickBytes = tickBytes + SendEvents( N.EV, ply, batch, false ) end
+			q.ev = {}
+		end
+	end
+
+	stats.ticks = stats.ticks + 1
+	if ( tickBytes > stats.maxTickBytes ) then stats.maxTickBytes = tickBytes end
+end )
+
+-- Watchdog list: which long-lived instances are still alive, per client.
+timer.Create( "pbs_relay_live", LIVE_INTERVAL, 0, function()
+	for ply in pairs( ready ) do
+		if ( !IsValid( ply ) ) then ready[ ply ] = nil continue end
+		local ids = {}
+		for id, inst in pairs( instances ) do
+			if ( inst.players[ ply ] and Lifecycle( inst ) ) then ids[ #ids + 1 ] = id end
+		end
+		net.Start( N.LIVE )
+		net.WriteUInt( #ids, 16 )
+		for _, id in ipairs( ids ) do net.WriteUInt( id, 16 ) end
+		net.Send( ply )
+	end
+end )
+
+net.Receive( N.READY, function( _, ply )
+	local version = net.ReadUInt( 16 )
+	local isReady = net.ReadBool()
+	if ( version == N.VERSION and isReady ) then
+		ready[ ply ] = true
+		registered[ ply ] = {}   -- the client starts with an empty name table
+	else
+		ready[ ply ] = nil
+		queues[ ply ] = nil
+	end
+end )
+
+net.Receive( N.LOOPS, function( _, ply )
+	local n = math.min( net.ReadUInt( 8 ), 64 )
+	for i = 1, n do
+		local name = net.ReadString()
+		if ( soundIds[ name ] ) then loopingNames[ name ] = true end   -- only names we sent
+	end
+end )
+
+hook.Add( "PlayerDisconnected", "pbs_relay", function( ply )
+	ready[ ply ] = nil
+	queues[ ply ] = nil
+	registered[ ply ] = nil
+	for _, inst in pairs( instances ) do inst.players[ ply ] = nil end
+end )

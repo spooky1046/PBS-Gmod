@@ -1,0 +1,81 @@
+-- Relay protocol (plan A6). Events are batched per tick and per client and bit-packed;
+-- sound names are sent once per client as numbered registrations.
+--
+--   pbs_ready (client -> server, reliable)   protocol version, ready flag
+--   pbs_reg   (server -> client, reliable)   sound id -> name registrations
+--   pbs_ev    (server -> client, unreliable) disposable events (one-shots, updates)
+--   pbs_evr   (server -> client, reliable)   lifecycle events (loop starts, stops)
+--   pbs_live  (server -> client, reliable)   instances still alive (watchdog)
+--   pbs_loops (client -> server, reliable)   which sound files loop (from their cue points)
+
+PBS.Net = PBS.Net or {}
+local N = PBS.Net
+
+N.VERSION = 1
+N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS = "pbs_ready", "pbs_reg", "pbs_ev", "pbs_evr", "pbs_live", "pbs_loops"
+
+N.START, N.UPDATE, N.STOP = 0, 1, 2
+
+-- Positions: 0.5-unit steps in 18-bit signed integers (±65,536 units).
+local POS_SCALE, POS_BITS = 2, 18
+
+local function WritePos( v )
+	net.WriteInt( math.Clamp( math.Round( v.x * POS_SCALE ), -131071, 131071 ), POS_BITS )
+	net.WriteInt( math.Clamp( math.Round( v.y * POS_SCALE ), -131071, 131071 ), POS_BITS )
+	net.WriteInt( math.Clamp( math.Round( v.z * POS_SCALE ), -131071, 131071 ), POS_BITS )
+end
+
+local function ReadPos()
+	return Vector( net.ReadInt( POS_BITS ) / POS_SCALE, net.ReadInt( POS_BITS ) / POS_SCALE, net.ReadInt( POS_BITS ) / POS_SCALE )
+end
+
+-- Approximate size in bytes, for the budget.
+N.START_BYTES, N.UPDATE_BYTES, N.STOP_BYTES = 20, 5, 4
+
+function N.WriteEvent( e )
+	net.WriteUInt( e.type, 2 )
+	net.WriteUInt( e.inst, 16 )
+	if ( e.type == N.START ) then
+		net.WriteUInt( e.sound, 16 )
+		net.WriteUInt( e.ent, 13 )
+		WritePos( e.pos )
+		net.WriteUInt( math.Clamp( e.chan or 0, 0, 255 ), 8 )
+		net.WriteUInt( math.Clamp( e.level or 75, 0, 511 ), 9 )
+		net.WriteUInt( math.Clamp( math.Round( ( e.vol or 1 ) * 255 ), 0, 255 ), 8 )
+		net.WriteUInt( math.Clamp( math.Round( e.pitch or 100 ), 0, 255 ), 8 )
+		net.WriteUInt( math.Clamp( e.flags or 0, 0, 2047 ), 11 )
+		net.WriteUInt( math.Clamp( math.Round( e.delayMs or 0 ), 0, 1023 ), 10 )
+		net.WriteBool( e.patch == true )
+	elseif ( e.type == N.UPDATE ) then
+		net.WriteUInt( math.Clamp( math.Round( ( e.vol or 1 ) * 255 ), 0, 255 ), 8 )
+		net.WriteUInt( math.Clamp( math.Round( e.pitch or 100 ), 0, 255 ), 8 )
+	else
+		net.WriteUInt( math.Clamp( math.Round( ( e.fade or 0 ) * 100 ), 0, 255 ), 8 )
+	end
+end
+
+function N.ReadEvent()
+	local e = { type = net.ReadUInt( 2 ), inst = net.ReadUInt( 16 ) }
+	if ( e.type == N.START ) then
+		e.sound = net.ReadUInt( 16 )
+		e.ent = net.ReadUInt( 13 )
+		e.pos = ReadPos()
+		e.chan = net.ReadUInt( 8 )
+		e.level = net.ReadUInt( 9 )
+		e.vol = net.ReadUInt( 8 ) / 255
+		e.pitch = net.ReadUInt( 8 )
+		e.flags = net.ReadUInt( 11 )
+		e.delayMs = net.ReadUInt( 10 )
+		e.patch = net.ReadBool()
+	elseif ( e.type == N.UPDATE ) then
+		e.vol = net.ReadUInt( 8 ) / 255
+		e.pitch = net.ReadUInt( 8 )
+	else
+		e.fade = net.ReadUInt( 8 ) / 100
+	end
+	return e
+end
+
+if ( SERVER ) then
+	for _, name in ipairs( { N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS } ) do util.AddNetworkString( name ) end
+end
