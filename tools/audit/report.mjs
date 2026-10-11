@@ -116,6 +116,13 @@ out.push(
     `Events where the observer did not run because another hook returned first: ${viaWrapper.length - observerSeen}.`
 );
 
+{
+  const disp = meta.filter((m) => m.what === "dispatcher");
+  const obs = meta.filter((m) => m.what === "observers");
+  if (disp.length) out.push("\nHook dispatcher seen by the observer: " + disp.map((d) => `${d.r} ${d.event} from ${d.src}:${d.line} (ULib: ${d.ulib})`).join("; "));
+  if (obs.length) out.push("Observer registration: " + obs.map((o) => `${o.r} ulib=${o.ulib}`).join(", "));
+}
+
 // Routes per realm.
 out.push("\n## Events per route");
 const routeRows = [];
@@ -360,6 +367,20 @@ out.push("\nServer events by relay decision: " + relayReasons.map(([k, n]) => `$
 // Callers.
 out.push("\n## Callers of wrapped functions");
 out.push(table(["realm", "route", "caller file", "count"], count(WR, (w) => [w.r, w.rt, (w.src ?? "").replace(/:\d+$/, "")].join("\u0000")).slice(0, 50).map(([k, n]) => [...k.split("\u0000").map(esc), n])));
+
+// Aggregated control calls.
+{
+  const AG = records.filter((r) => r.k === "AG");
+  if (AG.length) {
+    const sums = new Map();
+    for (const a of AG) {
+      const key = [a.r, a.rt, a.src].join("\u0000");
+      sums.set(key, (sums.get(key) ?? 0) + a.n);
+    }
+    out.push("\n## High-frequency control calls (counted after the first 50 per caller)");
+    out.push(table(["realm", "route", "caller file", "extra calls"], [...sums.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, n]) => [...k.split("\u0000").map(esc), n])));
+  }
+}
 
 // Console cross-check.
 const consolePath = join(dir, "console.log");

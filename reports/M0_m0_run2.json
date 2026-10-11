@@ -1,0 +1,90 @@
+{
+ "session": "m0_run2",
+ "files": [
+  "m0_run2_cl_gm_construct_1791741650.txt",
+  "m0_run2_sv_gm_construct_1791741550.txt"
+ ],
+ "records": 115323,
+ "windows": [
+  {
+   "name": "idle",
+   "start": 186.3262701,
+   "end": 191.3269243,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "soundplay",
+   "start": 192.32770069999998,
+   "end": 197.6762086,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "csoundpatch",
+   "start": 198.6776842,
+   "end": 209.6856286,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "steps",
+   "start": 210.6913324,
+   "end": 216.19276829999998,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "speech",
+   "start": 217.20021599999998,
+   "end": 225.84060599999998,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "impacts",
+   "start": 226.8458475,
+   "end": 232.3931868,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "explosions",
+   "start": 233.4023115,
+   "end": 240.44973019999998,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "combine",
+   "start": 241.4531721,
+   "end": 251.5383267,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "footsteps",
+   "start": 252.54243799999998,
+   "end": 256.0484423,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "weapons_local",
+   "start": 257.0559776,
+   "end": 317.8820972,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "weapons_bot",
+   "start": 318.90013719999996,
+   "end": 374.8133507,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "stress",
+   "start": 375.8195867,
+   "end": 406.1168768,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  },
+  {
+   "name": "maptransition",
+   "start": 407.1305395,
+   "end": null,
+   "file": "m0_run2_sv_gm_construct_1791741550.txt"
+  }
+ ],
+ "errors": [],
+ "perClient": {}
+}

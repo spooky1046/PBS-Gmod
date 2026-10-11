@@ -56,12 +56,42 @@ end
 
 -- Replace tbl[key] with a logging wrapper. describe() returns the record, or nil to skip
 -- logging for this call.
+--
+-- Control calls (stop, fade, volume) can arrive every frame from some addons (pass 2: one
+-- night-vision addon made 84,000 of them). After the first CONTROL_DETAIL calls from the
+-- same caller, they are only counted, and written as "AG" records every 5 seconds.
+local CONTROL = {
+	[ "Entity:StopSound" ] = true, [ "CSoundPatch:Stop" ] = true, [ "CSoundPatch:FadeOut" ] = true,
+	[ "CSoundPatch:ChangeVolume" ] = true, [ "CSoundPatch:ChangePitch" ] = true,
+	[ "CSoundPatch:SetSoundLevel" ] = true, [ "CSoundPatch:SetDSP" ] = true,
+}
+local CONTROL_DETAIL = 50
+local controlSeen, controlCounted = {}, {}
+
+timer.Create( "pbs_audit_aggregate", 5, 0, function()
+	for key, n in pairs( controlCounted ) do
+		local route, src = string.match( key, "^(.-)|(.*)$" )
+		Write( { k = "AG", rt = route, src = src, n = n, window = 5 } )
+	end
+	controlCounted = {}
+end )
+
 local function Wrap( tbl, key, route, describe )
 	if ( !tbl ) then return false end
 	local orig = rawget( tbl, key )
 	if ( !isfunction( orig ) or wrapped[ orig ] ) then return false end
+	local control = CONTROL[ route ]
 
 	local function wrapper( ... )
+		if ( control ) then
+			local ckey = route .. "|" .. ( PBSA.Caller( 3 ) or "?" ):gsub( ":%d+$", "" )
+			local seen = ( controlSeen[ ckey ] or 0 ) + 1
+			controlSeen[ ckey ] = seen
+			if ( seen > CONTROL_DETAIL ) then
+				controlCounted[ ckey ] = ( controlCounted[ ckey ] or 0 ) + 1
+				return orig( ... )
+			end
+		end
 		local rec = describe( ... )
 		if ( !rec ) then return orig( ... ) end
 		local prev = Enter( route, rec )
@@ -269,22 +299,11 @@ local function Describe( name, args )
 	end
 end
 
-local function OnWatched( orig, name, gm, ... )
-	-- Entity removals are logged only for entities that made sound.
-	if ( name == "EntityRemoved" ) then
-		local ent, fullUpdate = ...
-		if ( soundEnts[ ent ] ) then
-			local ei, ec = EntInfo( ent )
-			Write( { k = "LC", what = "removed", ei = ei, ec = ec, full = fullUpdate } )
-		end
-		return orig( name, gm, ... )
-	end
-
-	local args = { ... }
+-- The full event record, shared by the hook.Call wrapper and the observer hooks.
+local function BuildEvent( name, args )
 	local rec, before = Describe( name, args )
-	local id = PBSA.NextId()
 	rec.k = "EV"
-	rec.id = id
+	rec.id = PBSA.NextId()
 
 	local ctx = PBSA.ActiveContext()
 	if ( ctx ) then rec.ctx = ctx.id rec.ctxr = ctx.route end
@@ -297,6 +316,29 @@ local function OnWatched( orig, name, gm, ... )
 	end
 
 	if ( PBSA.OnEvent ) then PBSA.OnEvent( rec ) end
+	return rec, before
+end
+
+local function PopFrame( ... )
+	frames[ #frames ] = nil
+	return ...
+end
+
+local function OnWatched( orig, name, gm, ... )
+	-- Entity removals are logged only for entities that made sound.
+	if ( name == "EntityRemoved" ) then
+		local ent, fullUpdate = ...
+		if ( soundEnts[ ent ] ) then
+			local ei, ec = EntInfo( ent )
+			Write( { k = "LC", what = "removed", ei = ei, ec = ec, full = fullUpdate } )
+		end
+		frames[ #frames + 1 ] = { ran = {} }
+		return PopFrame( orig( name, gm, ... ) )
+	end
+
+	local args = { ... }
+	local rec, before = BuildEvent( name, args )
+	local id = rec.id
 	Write( rec )
 
 	WrapHookEntries( name )
@@ -349,10 +391,117 @@ timer.Create( "pbs_audit_rewrap", 1, 0, function()
 	for event in pairs( WATCH ) do WrapHookEntries( event ) end
 end )
 
--- Sanity check that the hook.Call wrapper sees engine events (hypothesis H-26). This plain
--- observer returns nothing. If it runs without a frame, the wrapper was bypassed.
-hook.Add( "EntityEmitSound", "pbs_audit_observer", function( data )
-	local frame = frames[ #frames ]
-	if ( frame ) then frame.obs = true return end
-	Write( { k = "EV", id = PBSA.NextId(), rt = "EntityEmitSound", via = "observer", sn = data.SoundName, on = data.OriginalSoundName } )
+--
+-- Observer hooks. They return nothing. When the hook.Call wrapper is on the engine's path
+-- they only mark its frame. When it isn't (audit pass 2: ULib replaced the hook library and
+-- the engine kept calling ULib's Call), they capture the full event themselves.
+--
+-- With ULib, the observer runs at HOOK_MONITOR_HIGH so it sees every event before any
+-- other hook, and a HOOK_MONITOR_LOW observer runs only if no hook returned early. A frame
+-- the low observer never closed was hidden by the hook named in frame.by.
+--
+local open = setmetatable( {}, { __mode = "k" } )
+local openList = {}
+local dispatcherLogged = false
+
+local function LogDispatcher( event )
+	if ( dispatcherLogged ) then return end
+	dispatcherLogged = true
+	-- 1 LogDispatcher, 2 ObserveHigh, 3 the registered closure, 4 whoever dispatched it.
+	local info = debug.getinfo( 4, "S" )
+	Write( { k = "MT", what = "dispatcher", event = event, src = info and info.short_src, line = info and info.linedefined, ulib = PBSA.ulib or false } )
+end
+
+local function ObserveHigh( event, ... )
+	local outer = frames[ #frames ]
+	if ( outer ) then outer.obs = true return end
+	LogDispatcher( event )
+
+	local rec, before = BuildEvent( event, { ... } )
+	rec.via = "observer"
+	Write( rec )
+
+	local data = ...
+	if ( PBSA.ulib and event == "EntityEmitSound" and istable( data ) ) then
+		open[ data ] = { id = rec.id, ran = {}, before = before }
+		openList[ #openList + 1 ] = data
+	end
+end
+
+local function ObserveLow( data )
+	local frame = istable( data ) and open[ data ]
+	if ( !frame ) then return end
+	open[ data ] = nil
+	Write( { k = "RS", id = frame.id, res = "nil", ran = #frame.ran, via = "observer" } )
+end
+
+-- Close frames that the low observer never saw: some hook returned a value first.
+hook.Add( "Think", "pbs_audit_frames", function()
+	if ( #openList == 0 ) then return end
+	for _, data in ipairs( openList ) do
+		local frame = open[ data ]
+		if ( frame ) then
+			local res = { k = "RS", id = frame.id, res = "returned", by = frame.by or "?", ran = #frame.ran, via = "observer" }
+			if ( frame.before ) then
+				local after = Fields( data )
+				local changed = {}
+				for i = 1, #FIELD_NAMES do
+					if ( after[ i ] != frame.before[ i ] ) then changed[ #changed + 1 ] = FIELD_NAMES[ i ] end
+				end
+				res.mod = changed
+			end
+			Write( res )
+			open[ data ] = nil
+		end
+	end
+	openList = {}
+end )
+
+-- Under ULib, wrap each registered hook's function in ULib's own table for attribution.
+local function WrapULibEntries( event )
+	local ulib = hook.GetULibTable and hook.GetULibTable()[ event ]
+	if ( !istable( ulib ) ) then return end
+	for priority = -1, 1 do
+		for key, entry in pairs( ulib[ priority ] or {} ) do
+			local fn = istable( entry ) and entry.fn
+			if ( isfunction( fn ) and !wrapped[ fn ] and entry.isstring ) then
+				local name = tostring( key )
+				local function wrapper( data, ... )
+					local frame = istable( data ) and open[ data ]
+					local a, b, c, d, e, f = fn( data, ... )
+					if ( frame ) then
+						frame.ran[ #frame.ran + 1 ] = name
+						if ( a != nil and !frame.by ) then frame.by = name end
+					end
+					return a, b, c, d, e, f
+				end
+				wrapped[ wrapper ] = true
+				entry.fn = wrapper
+			end
+		end
+	end
+end
+
+local function RegisterObservers()
+	PBSA.ulib = hook.GetULibTable != nil
+	local high = PBSA.ulib and HOOK_MONITOR_HIGH or nil
+	hook.Add( "EntityEmitSound", "pbs_audit_observer", function( ... ) ObserveHigh( "EntityEmitSound", ... ) end, high )
+	hook.Add( "PlayerFootstep", "pbs_audit_observer", function( ... ) ObserveHigh( "PlayerFootstep", ... ) end, high )
+	hook.Add( "EntityRemoved", "pbs_audit_observer", function( ent, fullUpdate )
+		if ( frames[ #frames ] or !soundEnts[ ent ] ) then return end
+		local ei, ec = EntInfo( ent )
+		Write( { k = "LC", what = "removed", ei = ei, ec = ec, full = fullUpdate, via = "observer" } )
+	end, high )
+	if ( PBSA.ulib ) then
+		hook.Add( "EntityEmitSound", "pbs_audit_observer_low", ObserveLow, HOOK_MONITOR_LOW )
+		WrapULibEntries( "EntityEmitSound" )
+	end
+	Write( { k = "MT", what = "observers", ulib = PBSA.ulib } )
+end
+
+RegisterObservers()
+-- ULib loads after this file; register again once every autorun file has run.
+hook.Add( "Initialize", "pbs_audit_observers", RegisterObservers )
+timer.Create( "pbs_audit_ulibwrap", 1, 0, function()
+	if ( PBSA.ulib ) then WrapULibEntries( "EntityEmitSound" ) end
 end )

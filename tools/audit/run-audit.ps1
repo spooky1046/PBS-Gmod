@@ -124,3 +124,8 @@ if (Test-Path -LiteralPath (Join-Path $dataDir "shots")) {
 if (Test-Path -LiteralPath $consoleLog) { Copy-Item -LiteralPath $consoleLog -Destination $out }
 
 Write-Host ("Finished: {0}. Logs in {1}" -f $finished, $out)
+
+# Switch the audit off again so normal play sessions are untouched.
+Remove-Item -LiteralPath $enableFlag -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $dataDir "autorun.json") -ErrorAction SilentlyContinue
+Write-Host "Audit switched off."
