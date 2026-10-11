@@ -9,6 +9,7 @@
 #include "engine/distance.h"
 #include "engine/engine.h"
 #include "engine/limiter.h"
+#include "engine/loopback.h"
 
 #include <phonon.h>
 
@@ -194,7 +195,8 @@ static void TestDistanceCurve()
     Check( monotonic, "gain never rises with distance (level 90)" );
 
     const float g1 = DistanceGain( 8.0f, 75, s ), g2 = DistanceGain( 16.0f, 75, s );
-    Check( std::fabs( Db( g2 ) - Db( g1 ) + 6.02 ) < 0.1, Fmt( "inverse distance: doubling 8 -> 16 m changes gain by %.2f dB (expect -6.02)", Db( g2 ) - Db( g1 ) ) );
+    const double expect = -6.02 * s.rolloff;
+    Check( std::fabs( Db( g2 ) - Db( g1 ) - expect ) < 0.1, Fmt( "beyond the full-volume zone, doubling 8 -> 16 m changes gain by %.2f dB (expect %.2f)", Db( g2 ) - Db( g1 ), expect ) );
     Check( DistanceGain( 30.0f, 140, s ) > DistanceGain( 30.0f, 75, s ), "a 140 dB gunshot carries further than a 75 dB footstep" );
     Check( DistanceGain( AudibleRangeMetres( 75, s ) * 1.01f, 75, s ) == 0.0f, "silent beyond the audible range" );
     Check( DistanceGain( 1000.0f, 0, s ) == 1.0f, "level 0 plays everywhere" );
@@ -430,8 +432,47 @@ static void TestDistanceVariant( Rig& rig )
     Check( near > 10.0 * far, Fmt( "near channel dominates up close and fades out far away (%.3f vs %.4f)", near, far ) );
 }
 
+// Plays half a second of quiet noise on the real output device and checks that the loopback
+// meter hears it (pbs_tests.exe --loopback).
+static int LoopbackCheck()
+{
+    LoopbackMeter meter;
+    std::string error;
+    if ( !meter.Start( error ) ) { std::printf( "loopback: %s\n", error.c_str() ); return 1; }
+    std::printf( "loopback mode: %s\n", meter.IsProcessOnly() ? "process" : "system" );
+
+    Engine engine;
+    EngineConfig c;
+    if ( !engine.Init( c, error ) ) { std::printf( "engine: %s\n", error.c_str() ); return 1; }
+    SoundId id = engine.Sounds().Request( "noise", MakeWav( Noise( 48000, 0.2f ), 1, 48000, 16, 1 ) );
+    while ( engine.Sounds().State( id ) == SoundState::Pending ) std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+
+    std::this_thread::sleep_for( std::chrono::milliseconds( 300 ) );
+    meter.Reset();
+    std::this_thread::sleep_for( std::chrono::milliseconds( 300 ) );
+    double silentRms, peak, secs;
+    meter.Read( silentRms, peak, secs );
+
+    PlayParams p; p.sound = id; p.position = { 100.0f, 0.0f, 0.0f }; p.level = 75;
+    engine.Play( p );
+    std::this_thread::sleep_for( std::chrono::milliseconds( 150 ) );
+    meter.Reset();
+    std::this_thread::sleep_for( std::chrono::milliseconds( 400 ) );
+    double rms;
+    meter.Read( rms, peak, secs );
+    const EngineStats st = engine.Stats();
+    std::printf( "device: %d Hz, latency %.1f ms (device buffer + one engine block)\n", st.deviceSampleRate, st.deviceLatencyMs );
+    engine.Shutdown();
+    meter.Stop();
+    std::printf( "loopback: silence %.1f dB, playing %.1f dB over %.2f s\n", silentRms, rms, secs );
+    const bool ok = rms > silentRms + 20.0 && secs > 0.2;
+    std::printf( "  [%s] the loopback meter hears PBS output\n", ok ? "pass" : "FAIL" );
+    return ok ? 0 : 1;
+}
+
 int main( int argc, char** argv )
 {
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "--loopback" ) return LoopbackCheck();
     if ( argc > 1 ) g_outDir = argv[ 1 ];
 
     TestCoordinates();

@@ -187,7 +187,7 @@ namespace pbs
         cfg.playback.channels = 2;
         cfg.sampleRate = ma_uint32( m_config.sampleRate );
         cfg.periodSizeInFrames = ma_uint32( m_config.frameSize );
-        cfg.periods = 3;
+        cfg.periods = 2;   // 2 x 5.3 ms requested; WASAPI may round up to its engine period
         cfg.performanceProfile = ma_performance_profile_low_latency;
         cfg.dataCallback = DataCallback;
         cfg.notificationCallback = NotificationCallback;

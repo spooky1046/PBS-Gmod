@@ -9,13 +9,33 @@ local cv = {
 	hrtf = CreateClientConVar( "pbs_hrtf", "1", true, false, "Headphone 3D audio (HRTF).", 0, 1 ),
 	air = CreateClientConVar( "pbs_air_absorption", "1", true, false, "Far sounds lose their high frequencies.", 0, 1 ),
 	speedOfSound = CreateClientConVar( "pbs_speed_of_sound", "0", true, false, "Delay sounds by distance / 343 m/s.", 0, 1 ),
-	referenceMetres = CreateClientConVar( "pbs_reference_m", "1.5", true, false, "Distance (m) up to which a level-75 sound plays at full volume.", 0.1, 50 ),
-	levelCompression = CreateClientConVar( "pbs_level_compression", "0.5", true, false, "How much a sound's level decides how far it carries (1 = physical).", 0, 1 ),
+	-- Distance model and loudness trim: "auto" uses the engine's built-in values, which were
+	-- fitted to vanilla. A number overrides them.
+	referenceMetres = CreateClientConVar( "pbs_reference_m", "auto", true, false, "Distance (m) up to which a level-75 sound plays at full volume (auto = fitted to vanilla)." ),
+	levelCompression = CreateClientConVar( "pbs_level_compression", "auto", true, false, "How much a sound's level decides how far it carries, 0 to 1 (auto = fitted to vanilla)." ),
+	rolloff = CreateClientConVar( "pbs_rolloff", "auto", true, false, "How fast sounds fade beyond the full-volume zone, 1 = -6 dB per doubling (auto = fitted to vanilla)." ),
+	calibration = CreateClientConVar( "pbs_calibration_db", "auto", true, false, "Loudness trim in dB that matches PBS to vanilla (auto = measured value)." ),
 	distanceScale = CreateClientConVar( "pbs_distance_scale", "1", true, false, "Make everything carry further (>1) or less far (<1).", 0.1, 10 ),
-	calibration = CreateClientConVar( "pbs_calibration_db", "-6", true, false, "Loudness trim that matches PBS to vanilla (set by the A/B calibration).", -30, 12 ),
 	ab = CreateClientConVar( "pbs_ab", "0", false, false, "A/B: 0 = PBS, 1 = vanilla (for comparing).", 0, 1 ),
 }
 PBS.cvars = cv
+
+-- Settings saved by earlier development builds held numbers that are now wrong (they were
+-- the old defaults). Put them back on "auto" once.
+local SETTINGS_VERSION = 2
+local settingsVersion = CreateClientConVar( "pbs_settings_version", "0", true, false, "Internal: version of the saved PBS settings." )
+if ( settingsVersion:GetInt() < SETTINGS_VERSION ) then
+	for _, name in ipairs( { "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_calibration_db" } ) do
+		RunConsoleCommand( name, "auto" )
+	end
+	RunConsoleCommand( "pbs_settings_version", tostring( SETTINGS_VERSION ) )
+end
+
+-- A number from an "auto" convar, or the engine default.
+local function AutoNumber( cvar, default )
+	local n = tonumber( cvar:GetString() )
+	return n or default
+end
 
 local Engine = {}
 PBS.Engine = Engine
@@ -31,18 +51,21 @@ end
 
 local function PushSettings()
 	if ( !PBS.module ) then return end
+	local d = PBS.module.DefaultSettings()
+	local defaultCalibrationDb = 20 * math.log10( d.calibrationGain )
 	PBS.module.SetSettings( {
 		dopplerAmount = cv.doppler:GetFloat(),
 		hrtf = cv.hrtf:GetBool(),
 		airAbsorption = cv.air:GetBool(),
-		referenceMetres = cv.referenceMetres:GetFloat(),
-		levelCompression = cv.levelCompression:GetFloat(),
+		referenceMetres = AutoNumber( cv.referenceMetres, d.referenceMetres ),
+		levelCompression = AutoNumber( cv.levelCompression, d.levelCompression ),
+		rolloff = AutoNumber( cv.rolloff, d.rolloff ),
 		distanceScale = cv.distanceScale:GetFloat(),
-		calibrationGain = 10 ^ ( cv.calibration:GetFloat() / 20 ),
+		calibrationGain = 10 ^ ( AutoNumber( cv.calibration, defaultCalibrationDb ) / 20 ),
 	} )
 end
 
-for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_distance_scale", "pbs_calibration_db" } ) do
+for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 

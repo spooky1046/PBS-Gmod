@@ -51,7 +51,7 @@ namespace pbs
     {
         DistanceSettings distance;
         float masterGain = 1.0f;          // follows the game volume and focus
-        float calibrationGain = 0.5f;     // matches PBS loudness to vanilla (A/B calibration)
+        float calibrationGain = 0.3197f;  // -9.9 dB: matches PBS loudness to vanilla (A/B calibration)
         float dopplerAmount = 1.0f;     // 0 = off
         bool hrtf = true;
         bool airAbsorption = true;

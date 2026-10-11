@@ -28,24 +28,34 @@ end
 local function Run()
 	local co = coroutine.create( function()
 		local function wait( s ) local t = SysTime() + s while SysTime() < t do coroutine.yield() end end
+		-- Median of short windows, so a stray sound in one window does not skew the result.
 		local function measure()
-			PBS.module.LoopbackReset()
-			wait( MEASURE )
-			local rms, peak, secs = PBS.module.LoopbackRead()
-			return rms, peak, secs
+			local windows, peak = {}, -200
+			local n = math.max( 3, math.floor( MEASURE / 0.25 ) )
+			for i = 1, n do
+				PBS.module.LoopbackReset()
+				wait( MEASURE / n )
+				local rms, p = PBS.module.LoopbackRead()
+				windows[ i ] = rms
+				peak = math.max( peak, p )
+			end
+			table.sort( windows )
+			return windows[ math.floor( n / 2 ) + 1 ], peak, windows[ 1 ], windows[ n ]
 		end
 
 		wait( config.delay or 10 )
-		local ok, err = PBS.module.LoopbackStart()
-		if ( !ok ) then Write( { phase = "error", err = err } ) return end
+		local ok, modeOrErr = PBS.module.LoopbackStart()
+		if ( !ok ) then Write( { phase = "error", err = modeOrErr } ) net.Start( "pbs_m2ab_done" ) net.SendToServer() return end
+		local captureMode = modeOrErr
 
 		-- Raw PBS level for the measurement, restored at the end.
 		local savedCalibration = GetConVar( "pbs_calibration_db" ):GetString()
-		RunConsoleCommand( "pbs_calibration_db", "0" )
+		if ( !config.keepCalibration ) then RunConsoleCommand( "pbs_calibration_db", "0" ) end
 		wait( 1 )
 
 		local floor = measure()
-		Write( { phase = "floor", rms = floor, focus = system.HasFocus(), mute_losefocus = GetConVar( "snd_mute_losefocus" ):GetString() } )
+		local st = PBS.module.Stats()
+		Write( { phase = "floor", capture = captureMode, defaults = PBS.module.DefaultSettings(), reference = GetConVar( "pbs_reference_m" ):GetString(), compression = GetConVar( "pbs_level_compression" ):GetString(), rolloff = GetConVar( "pbs_rolloff" ):GetString(), latencyMs = st.deviceLatencyMs, deviceRate = st.deviceSampleRate, calibration = GetConVar( "pbs_calibration_db" ):GetString(), rms = floor, focus = system.HasFocus(), mute_losefocus = GetConVar( "snd_mute_losefocus" ):GetString() } )
 
 		-- Make sure PBS has the file decoded before measuring.
 		local path = PBS.Sounds.Parse( SOUND )
@@ -70,19 +80,19 @@ local function Run()
 				patch:SetSoundLevel( case.level )
 				patch:PlayEx( 1, 100 )
 				wait( SETTLE )
-				local vRms, vPeak = measure()
+				local vRms, vPeak, vMin, vMax = measure()
 				patch:Stop()
 				wait( 0.6 )
 
 				-- PBS.
 				local h = PBS.module.Play( id, pos.x, pos.y, pos.z, 0, 0, 0, 1, 1, case.level, 0, true, false )
 				wait( SETTLE )
-				local pRms, pPeak = measure()
+				local pRms, pPeak, pMin, pMax = measure()
 				PBS.module.Stop( h, 0.02 )
 				wait( 0.6 )
 
 				Write( { phase = "case", level = case.level, dist = dist, metres = dist * 0.0254,
-					vanilla = vRms, vanillaPeak = vPeak, pbs = pRms, pbsPeak = pPeak, floor = floor,
+					vanilla = vRms, vanillaPeak = vPeak, vanillaSpread = vMax - vMin, pbs = pRms, pbsPeak = pPeak, pbsSpread = pMax - pMin, floor = floor,
 					focus = system.HasFocus(), diff = pRms - vRms } )
 			end
 		end

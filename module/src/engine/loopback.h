@@ -1,7 +1,7 @@
 #pragma once
 
-// Loopback meter: records what the default output device is playing (all applications,
-// including GMod's own sound and PBS) and reports its level. Used to match PBS's loudness
+// Loopback meter: records what this process (GMod, so both its own sound and PBS) sends to
+// the output device, and reports its level. Used to match PBS's loudness
 // to vanilla for the A/B switch (plan A11) and to measure real output, since nobody on the
 // development side can listen.
 
@@ -20,6 +20,8 @@ namespace pbs
         bool Start( std::string& error );
         void Stop();
         bool IsRunning() const;
+        // True when only GMod's own audio is captured (Windows 10 2004+), false for the whole mix.
+        bool IsProcessOnly() const { return m_processOnly; }
 
         // Start a new measurement window.
         void Reset();
@@ -37,5 +39,6 @@ namespace pbs
         std::atomic<unsigned long long> m_frames{ 0 };
         std::atomic<float> m_peak{ 0.0f };
         unsigned m_sampleRate = 48000;
+        bool m_processOnly = false;
     };
 }

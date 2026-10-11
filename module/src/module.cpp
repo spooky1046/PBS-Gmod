@@ -257,6 +257,22 @@ LUA_FUNCTION( SetSettings )
     return 0;
 }
 
+// pbs.DefaultSettings() -> table of the engine's built-in defaults (the fitted distance model
+// and calibration), used when a setting is left on "auto".
+LUA_FUNCTION( DefaultSettings )
+{
+    const pbs::EngineSettings d;
+    LUA->CreateTable();
+    LUA->PushNumber( d.calibrationGain );           LUA->SetField( -2, "calibrationGain" );
+    LUA->PushNumber( d.dopplerAmount );             LUA->SetField( -2, "dopplerAmount" );
+    LUA->PushNumber( d.distance.referenceMetres );  LUA->SetField( -2, "referenceMetres" );
+    LUA->PushNumber( d.distance.levelCompression ); LUA->SetField( -2, "levelCompression" );
+    LUA->PushNumber( d.distance.rolloff );          LUA->SetField( -2, "rolloff" );
+    LUA->PushNumber( d.distance.distanceScale );    LUA->SetField( -2, "distanceScale" );
+    LUA->PushNumber( d.distance.maxRangeScale );    LUA->SetField( -2, "maxRangeScale" );
+    return 1;
+}
+
 // pbs.SetPaused( paused )
 LUA_FUNCTION( SetPaused )
 {
@@ -303,7 +319,7 @@ LUA_FUNCTION( Stats )
     return 1;
 }
 
-// pbs.LoopbackStart() -> ok, error
+// pbs.LoopbackStart() -> ok, error | ok, mode ("process" or "system")
 // Records what the output device plays (all applications) to measure real loudness.
 LUA_FUNCTION( LoopbackStart )
 {
@@ -312,7 +328,8 @@ LUA_FUNCTION( LoopbackStart )
     const bool ok = g_loopback->Start( error );
     LUA->PushBool( ok );
     if ( !ok ) { LUA->PushString( error.c_str() ); return 2; }
-    return 1;
+    LUA->PushString( g_loopback->IsProcessOnly() ? "process" : "system" );
+    return 2;
 }
 
 // pbs.LoopbackReset()
@@ -409,7 +426,7 @@ GMOD_MODULE_OPEN()
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
         { "LoadSound", LoadSound }, { "SoundState", SoundState },
         { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll },
-        { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "SetPaused", SetPaused },
+        { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },
         { "LoopbackRead", LoopbackRead }, { "LoopbackStop", LoopbackStop },

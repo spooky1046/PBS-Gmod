@@ -12,16 +12,17 @@
 // levelCompression = 1 is the physical relation; lower values squeeze the 75 dB footstep
 // to 140 dB gunshot range the way games usually do. Sounds fade to silence before Source's
 // own audible range (2000 / SNDLVL_TO_ATTN units, as in CPASAttenuationFilter), scaled by
-// maxRangeScale. All parameters are settings; the defaults are a starting point to be
-// matched against vanilla in the A/B calibration (M2c).
+// maxRangeScale. All parameters are settings. The defaults were fitted to vanilla GMod
+// loudness recorded at 18 distance/level points (tools/fit-distance.mjs, RMS error 0.5 dB,
+// worst point 1.1 dB; reports/raw/m2ab_merged).
 
 namespace pbs
 {
     struct DistanceSettings
     {
-        float referenceMetres = 1.5f;
-        float levelCompression = 0.5f;
-        float rolloff = 1.0f;
+        float referenceMetres = 5.8f;
+        float levelCompression = 0.70f;
+        float rolloff = 1.40f;
         float distanceScale = 1.0f;   // > 1 makes everything carry further
         float maxRangeScale = 1.0f;
     };

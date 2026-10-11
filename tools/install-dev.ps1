@@ -23,6 +23,12 @@ $link = Join-Path $gmod "addons\physically_based_sound"
 $addonSource = Join-Path $repo "addon\physically_based_sound"
 $files = @("gmcl_pbs_win64.dll", "phonon.dll")
 
+# Chromium helper processes (gmod.exe --type=...) can outlive a game that was ended; they do
+# not hold the DLLs, so end them instead of refusing to install.
+foreach ($proc in Get-CimInstance Win32_Process -Filter "Name='gmod.exe' OR Name='hl2.exe'") {
+    if ($proc.CommandLine -match "--type=") { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+Start-Sleep -Milliseconds 500
 if (Get-Process -Name gmod, hl2 -ErrorAction SilentlyContinue) { throw "Close Garry's Mod first (it locks loaded DLLs)." }
 
 if ($Uninstall) {

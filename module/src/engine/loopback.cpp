@@ -2,8 +2,13 @@
 
 #include <miniaudio.h>
 
+#include <windows.h>
+
+#include <objbase.h>
+
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace pbs
 {
@@ -31,23 +36,39 @@ namespace pbs
     bool LoopbackMeter::Start( std::string& error )
     {
         if ( IsRunning() ) return true;
-        m_device = std::make_unique<Device>();
 
-        ma_device_config cfg = ma_device_config_init( ma_device_type_loopback );
-        cfg.capture.format = ma_format_f32;
-        cfg.capture.channels = 2;
-        cfg.sampleRate = m_sampleRate;
-        cfg.dataCallback = LoopbackCallback;
-        cfg.pUserData = this;
+        // Process loopback (only GMod's own audio) is activated asynchronously by Windows and
+        // needs a multithreaded COM apartment, which GMod's main thread is not. Initialise the
+        // device on a short-lived MTA thread; fall back to capturing the whole output mix.
+        auto tryInit = [ this ]( bool processOnly ) -> bool
+        {
+            m_device = std::make_unique<Device>();
+            bool ok = false;
+            std::thread worker( [ & ]
+            {
+                CoInitializeEx( nullptr, COINIT_MULTITHREADED );
+                ma_device_config cfg = ma_device_config_init( ma_device_type_loopback );
+                cfg.capture.format = ma_format_f32;
+                cfg.capture.channels = 2;
+                cfg.sampleRate = m_sampleRate;
+                cfg.dataCallback = LoopbackCallback;
+                cfg.pUserData = this;
+                if ( processOnly ) cfg.wasapi.loopbackProcessID = GetCurrentProcessId();
+                ma_backend backends[] = { ma_backend_wasapi };   // loopback is WASAPI-only
+                ok = ma_device_init_ex( backends, 1, nullptr, &cfg, &m_device->device ) == MA_SUCCESS;
+            } );
+            worker.join();
+            if ( !ok ) { m_device.reset(); return false; }
+            m_device->initialised = true;
+            m_processOnly = processOnly;
+            return true;
+        };
 
-        ma_backend backends[] = { ma_backend_wasapi };   // loopback is WASAPI-only
-        if ( ma_device_init_ex( backends, 1, nullptr, &cfg, &m_device->device ) != MA_SUCCESS )
+        if ( !tryInit( true ) && !tryInit( false ) )
         {
             error = "could not open a loopback capture of the output device";
-            m_device.reset();
             return false;
         }
-        m_device->initialised = true;
         if ( ma_device_start( &m_device->device ) != MA_SUCCESS )
         {
             error = "could not start the loopback capture";
