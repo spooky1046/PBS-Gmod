@@ -172,6 +172,13 @@ function Settings.Open()
 	Slider( p, "Reverb updates per second", "pbs_reverb_rate", 1, 30, 0 )
 	Slider( p, "Rays per sound for walls", "pbs_occlusion_samples", 1, 64, 0 )
 	Slider( p, "Sound around corners: probe spacing (m)", "pbs_pathing_spacing", 1, 10, 1, "Smaller is finer and bakes longer." )
+	local bench = vgui.Create( "DButton", p )
+	bench:SetText( "Test which preset this PC handles (about a minute)" )
+	bench:Dock( TOP )
+	bench:DockMargin( 4, 12, 260, 0 )
+	bench:SetTall( 28 )
+	bench.DoClick = function() f:Remove() RunConsoleCommand( "pbs_benchmark" ) end
+	Note( p, "Plays quiet sounds around you and tries each preset; the result shows in chat and is saved to garrysmod/data/pbs." )
 
 	-- Map.
 	p = Page( sheet, "Map", "icon16/map.png" )

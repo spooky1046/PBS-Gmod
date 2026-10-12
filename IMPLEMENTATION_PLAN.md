@@ -519,12 +519,12 @@ Drops stay small. Pathing, adapters for private addons and anything native-hook-
 - [x] Cache: the A15 tests pass, plus change map mid-bake, disconnect mid-bake, cancel a scan, and shut down with sounds playing.
 
 ### M6: Compatibility and packaging
-- [ ] Per-addon compatibility report (A18).
-- [ ] Underwater and vehicle filters.
-- [ ] Ear ringing tested in Sandbox and one other gamemode (H-20).
-- [ ] Settings window complete.
+- [x] Per-addon compatibility report (A18). (docs/COMPAT_REPORT.md; Nuke Pack 4, GWarheads, GMissiles, ActMod still partial)
+- [x] Underwater and vehicle filters. (which vehicles count as closed is still a hypothesis)
+- [x] Ear ringing tested in Sandbox and one other gamemode (H-20). (Sandbox drop6_3, Trouble in Terrorist Town ring_ttt1)
+- [x] Settings window complete. (F10, docs/DROP6_NOTES.md)
 - [ ] Presets calibrated on both PCs (H-24).
-- [ ] Installer: Full / DLL only / Uninstall, validating architecture and DLL presence.
+- [x] Installer: Full / DLL only / Uninstall, validating architecture and DLL presence. (installer/, tools/make-release.ps1)
 - [ ] Real 4-player multiplayer session with written observations.
 
 ### v1 is complete when

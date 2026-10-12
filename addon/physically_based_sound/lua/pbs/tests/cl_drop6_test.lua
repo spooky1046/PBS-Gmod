@@ -48,6 +48,30 @@ local STOCK = {
 
 local function Run()
 	WaitFor( function() return PBS.Engine and PBS.Engine.Ready() and PBS.Map and PBS.Map.state.phase == "active" end, 240 )
+	if ( config.only == "bench" ) then
+		Wait( 3 )
+		RunConsoleCommand( "pbs_benchmark" )
+		Wait( 1 )
+		WaitFor( function() return !PBS.Benchmark.running end, 150 )
+		local found = file.Find( "pbs/benchmark_*.txt", "DATA" )
+		table.sort( found )
+		local latest = found[ #found ]
+		Write( { kind = "bench", file = latest, content = latest and util.JSONToTable( file.Read( "pbs/" .. latest, "DATA" ) or "" ) } )
+		Write( { kind = "done" } )
+		file.Write( "pbs_test/drop6_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
+		return
+	end
+	if ( config.only == "ring" ) then
+		-- Ear ringing in another gamemode (plan A12, H-20).
+		Wait( 2 )
+		Ask( "ring", "rung" )
+		Wait( 0.3 )
+		local r1 = PBS.module.Stats().ring
+		Write( { kind = "ring", gamemode = engine.ActiveGamemode(), right_after = r1 } )
+		Write( { kind = "done" } )
+		file.Write( "pbs_test/drop6_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
+		return
+	end
 
 	if ( config.only != "water" ) then
 	-- 1. Settings window.
