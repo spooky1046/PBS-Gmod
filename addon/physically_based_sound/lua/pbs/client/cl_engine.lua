@@ -273,6 +273,19 @@ function Engine.Stop( handle, fade )
 	if ( handle and PBS.engineReady ) then PBS.module.Stop( handle, fade or 0.05 ) end
 end
 
+-- Whether a sound loops (its file has loop points), decoding it now if it's small enough:
+-- true, false, or nil when that isn't known yet.
+function Engine.LoopsNow( name )
+	if ( !PBS.module ) then return nil end
+	local wave = PBS.Sounds.Resolve( name, 75, 100, 1 )
+	if ( !isstring( wave ) ) then return nil end
+	local id = PBS.Sounds.Get( ( PBS.Sounds.Parse( wave ) ), true )
+	if ( !id ) then return nil end
+	local info = PBS.module.SoundInfo( id )
+	if ( !info ) then return nil end
+	return info.loops == true
+end
+
 -- Preload so the first play isn't a miss (every wave a soundscript can pick).
 function Engine.Preload( name )
 	for _, wave in ipairs( PBS.Sounds.Waves( name ) ) do

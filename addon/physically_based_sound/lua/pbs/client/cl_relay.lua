@@ -204,6 +204,14 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 
 	if ( Rules.Classify( data ) != "take" ) then return end
 
+	-- A loop the game starts from its own code (no Lua call on the stack) is stopped from there
+	-- too, which Lua never hears of (M0 audit, H-11): PBS would play it forever. Those stay
+	-- vanilla. Test drop 6: the underwater ambience kept playing after surfacing.
+	if ( !ctx and PBS.Engine.LoopsNow( name ) != false ) then
+		Trace( "engine_loop", name, entIndex )
+		return
+	end
+
 	local ent = data.Entity
 	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), IsValid( ent ) and ent:GetVelocity() or nil,
 		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent } )

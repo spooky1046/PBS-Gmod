@@ -49,6 +49,7 @@ local STOCK = {
 local function Run()
 	WaitFor( function() return PBS.Engine and PBS.Engine.Ready() and PBS.Map and PBS.Map.state.phase == "active" end, 240 )
 
+	if ( config.only != "water" ) then
 	-- 1. Settings window.
 	local f = PBS.Settings.Open()
 	Wait( 0.5 )
@@ -141,14 +142,19 @@ local function Run()
 	local r2 = PBS.module.Stats().ring
 	Write( { kind = "ring", right_after = r1, after_3s = r2 } )
 
-	-- 5. Under water.
+	end   -- config.only
+
+	-- 5. Under water, and what the game plays there itself (its underwater ambience loop).
+	local traced = {}
+	PBS.Relay.trace = function( what, name ) if ( string.find( string.lower( name or "" ), "water", 1, true ) ) then traced[ #traced + 1 ] = what .. " " .. name end end
 	local w = Ask( "water", "water", 60 )
 	if ( w and w[ 1 ] == 1 ) then
 		Wait( 1.5 )
 		Write( { kind = "water", gameSaysUnder = LocalPlayer():WaterLevel() == 3, eyeContents = bit.band( util.PointContents( EyePos() ), CONTENTS_WATER ) != 0, pbsSaysUnder = PBS.module.Stats().listenerInWater } )
 		Ask( "dry", "dry" )
 		Wait( 1.5 )
-		Write( { kind = "dry", pbsSaysUnder = PBS.module.Stats().listenerInWater } )
+		Write( { kind = "dry", pbsSaysUnder = PBS.module.Stats().listenerInWater, waterSounds = traced, voicesAfter = PBS.module.Stats().activeVoices } )
+		PBS.Relay.trace = nil
 	else
 		Write( { kind = "water", found = false } )
 	end

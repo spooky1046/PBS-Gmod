@@ -62,4 +62,5 @@ else
 	include( "pbs/tests/sv_m5life_test.lua" )
 	include( "pbs/tests/sv_impact_test.lua" )
 	include( "pbs/tests/sv_drop6_test.lua" )
+	include( "pbs/tests/sv_compat_test.lua" )
 end
