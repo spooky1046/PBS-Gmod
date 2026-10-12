@@ -33,6 +33,7 @@ namespace pbs
         {
             Engine* engine = nullptr;
             int version = 0;
+            std::string name;
             std::array<geo::LumpData, geo::kNumLumps> lumps;
             std::unique_ptr<geo::Bsp> bsp;
             std::unordered_map<std::string, geo::PropModel> props;
@@ -159,6 +160,15 @@ namespace pbs
             return out.empty() ? "map" : out;
         }
 
+        std::wstring DataFolderW( const char* sub )
+        {
+            std::wstring dir = ModuleDirectory() + L"..\\..\\data\\pbs\\";
+            CreateDirectoryW( dir.c_str(), nullptr );
+            dir += std::wstring( sub, sub + strlen( sub ) ) + L"\\";
+            CreateDirectoryW( dir.c_str(), nullptr );
+            return dir;
+        }
+
         std::string DataFolder( const char* sub )
         {
             std::wstring dir = ModuleDirectory() + L"..\\..\\data\\pbs\\";
@@ -203,11 +213,12 @@ namespace pbs
 
     namespace
     {
-        // pbs.MapBegin( bspVersion ): forget the previous map and start receiving lumps.
+        // pbs.MapBegin( bspVersion, mapName ): forget the previous map and start receiving lumps.
         LUA_FUNCTION( MapBegin )
         {
             ShutdownMaps();
             g_map.version = int( LUA->CheckNumber( 1 ) );
+            g_map.name = LUA->IsType( 2, Type::String ) ? SafeFileName( LUA->GetString( 2 ) ) : "map";
             for ( auto& l : g_map.lumps ) l = geo::LumpData{};
             SetError( "" );
             return 0;
@@ -341,6 +352,7 @@ namespace pbs
         {
             (void)LUA;
             if ( g_map.phase == int( MapPhase::Building ) ) JoinBuild();
+            if ( Reflections* r = Refl() ) r->CancelBake();
             return 0;
         }
 
@@ -458,7 +470,12 @@ namespace pbs
                 LUA->Pop();
             }
             g_map.materials = materials;
-            if ( Reflections* r = Refl() ) r->SetWorld( g_map.world, materials );
+            if ( Reflections* r = Refl() )
+            {
+                const std::string file = g_map.name + "_pathing";   // + _<tile x>_<tile y>.dat
+                r->SetCache( DataFolderW( "cache" ) + std::wstring( file.begin(), file.end() ), 0 );
+                r->SetWorld( g_map.world, materials );
+            }
             Occ()->SetWorld( g_map.world, std::move( materials ) );
             g_map.phase = int( MapPhase::Active );
             LUA->PushBool( true );
@@ -756,6 +773,54 @@ namespace pbs
             return 1;
         }
 
+        // pbs.SetPathingSettings{ enabled, spacing, height, visRange, pathRange, rate, validation }
+        LUA_FUNCTION( SetPathingSettings )
+        {
+            LUA->CheckType( 1, Type::Table );
+            PathingSettings s;
+            s.enabled = TableBool( LUA, 1, "enabled", s.enabled );
+            s.spacing = std::clamp( TableNumber( LUA, 1, "spacing", s.spacing ), 1.0f, 10.0f );
+            s.height = std::clamp( TableNumber( LUA, 1, "height", s.height ), 0.5f, 3.0f );
+            s.visRange = TableNumber( LUA, 1, "visRange", s.visRange );
+            s.pathRange = TableNumber( LUA, 1, "pathRange", s.pathRange );
+            s.rateHz = TableNumber( LUA, 1, "rate", s.rateHz );
+            s.validation = TableBool( LUA, 1, "validation", s.validation );
+            if ( Refl() ) Refl()->SetPathingSettings( s );
+            return 0;
+        }
+
+        // pbs.BakeStatus() -> { phase, progress, probes, seconds, fromCache, error, cacheNote, ready }
+        LUA_FUNCTION( BakeStatusLua )
+        {
+            LUA->CreateTable();
+            if ( !Refl() ) return 1;
+            const BakeStatus s = Refl()->GetBakeStatus();
+            LUA->PushString( s.phase.c_str() );       LUA->SetField( -2, "phase" );
+            LUA->PushNumber( s.progress );            LUA->SetField( -2, "progress" );
+            LUA->PushNumber( s.probes );              LUA->SetField( -2, "probes" );
+            LUA->PushNumber( s.seconds );             LUA->SetField( -2, "seconds" );
+            LUA->PushBool( s.fromCache );             LUA->SetField( -2, "fromCache" );
+            LUA->PushString( s.error.c_str() );       LUA->SetField( -2, "error" );
+            LUA->PushString( s.cacheNote.c_str() );   LUA->SetField( -2, "cacheNote" );
+            LUA->PushBool( Refl()->PathingReady() );  LUA->SetField( -2, "ready" );
+            return 1;
+        }
+
+        // pbs.PathOf( handle ) -> eqLow, eqMid, eqHigh, W, Y, Z, X | nil
+        LUA_FUNCTION( PathOf )
+        {
+            const uint32_t h = uint32_t( LUA->CheckNumber( 1 ) );
+            PathResult r;
+            if ( !Refl() || h == 0 || !Refl()->PathResultFor( ( h & 0xFFFF ) - 1, uint16_t( h >> 16 ), r ) )
+            {
+                LUA->PushNil();
+                return 1;
+            }
+            for ( int k = 0; k < 3; k++ ) LUA->PushNumber( r.eq[ k ] );
+            for ( int k = 0; k < 4; k++ ) LUA->PushNumber( r.sh[ k ] );
+            return 7;
+        }
+
         // pbs.ObjectModel( key, model, x, y, z, pitch, yaw, roll ): a moving brush model.
         LUA_FUNCTION( ObjectModel )
         {
@@ -808,6 +873,7 @@ namespace pbs
             { "MapTrace", MapTrace }, { "MapTraceInfo", MapTraceInfo }, { "MapInside", MapInside }, { "MapCrossings", MapCrossings },
             { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings },
             { "OcclusionStats", OcclusionStatsLua }, { "SetReverbSettings", SetReverbSettings }, { "ReverbStats", ReverbStats }, { "ReverbImpulse", ReverbImpulse }, { "ReverbImpulseResult", ReverbImpulseResult },
+            { "SetPathingSettings", SetPathingSettings }, { "BakeStatus", BakeStatusLua }, { "PathOf", PathOf },
             { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },
         };
         for ( const Entry& e : functions )

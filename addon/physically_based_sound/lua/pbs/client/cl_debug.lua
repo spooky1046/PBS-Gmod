@@ -44,6 +44,11 @@ hook.Add( "HUDPaint", "pbs_debug", function()
 			lines[ #lines + 1 ] = r.active and string.format( "reverb: RT60 %.2f / %.2f / %.2f s (low/mid/high), simulation %.1f ms (worst %.1f), %s", rt[ 1 ] or 0, rt[ 2 ] or 0, rt[ 3 ] or 0,
 				r.lastSimMs or 0, r.maxSimMs or 0, r.embree and "Embree" or "Steam Audio tracer" ) or ( "reverb: " .. ( GetConVar( "pbs_reverb" ):GetBool() and "waiting for the map" or "OFF" ) )
 		end
+		if ( PBS.module.BakeStatus and GetConVar( "pbs_pathing" ):GetBool() ) then
+			local b = PBS.module.BakeStatus()
+			lines[ #lines + 1 ] = b.ready and string.format( "around corners: %d probes (%s)", b.probes, b.fromCache and "from the cache" or string.format( "baked in %.0f s", b.seconds ) )
+				or string.format( "around corners: %s %d%% %s", b.phase, math.floor( ( b.progress or 0 ) * 100 ), b.error or "" )
+		end
 	end
 
 	local y = 120

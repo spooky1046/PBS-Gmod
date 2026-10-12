@@ -21,6 +21,8 @@ local cv = {
 	reverbBounces = CreateClientConVar( "pbs_reverb_bounces", "64", true, false, "Reflections followed per ray (fewer cuts the tail short).", 8, 64 ),
 	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "2", true, false, "Longest reverb tail in seconds.", 0.5, 3 ),
 	reverbRate = CreateClientConVar( "pbs_reverb_rate", "6", true, false, "Reverb updates per second.", 1, 30 ),
+	pathing = CreateClientConVar( "pbs_pathing", "0", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
+	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
 }
 
 -- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
@@ -46,7 +48,9 @@ end
 
 function Map.PushSettings()
 	if ( !PBS.module or !PBS.module.SetOcclusionSettings ) then return end
-	local f = cv.floor:GetFloat()
+	-- The floor stands in for sound finding its way around obstacles; with pathing on, the
+	-- paths do that, so only what really gets through the wall is left.
+	local f = cv.pathing:GetBool() and 0 or cv.floor:GetFloat()
 	PBS.module.SetOcclusionSettings( {
 		enabled = cv.occlusion:GetBool(),
 		thickness = cv.thickness:GetBool(),
@@ -63,6 +67,9 @@ function Map.PushSettings()
 			transition = math.min( 1, cv.reverbDuration:GetFloat() ),
 			rate = cv.reverbRate:GetFloat(),
 		} )
+	end
+	if ( PBS.module.SetPathingSettings ) then
+		PBS.module.SetPathingSettings( { enabled = cv.pathing:GetBool(), spacing = cv.pathingSpacing:GetFloat() } )
 	end
 end
 for name, c in pairs( cv ) do
@@ -84,7 +91,7 @@ local function ReadBsp()
 	for i = 0, 63 do
 		dir[ i ] = { ofs = f:ReadLong(), len = f:ReadLong(), version = f:ReadLong(), fourCC = f:ReadLong() }
 	end
-	PBS.module.MapBegin( version )
+	PBS.module.MapBegin( version, game.GetMap() )
 
 	local total, done = 0, 0
 	for _, i in ipairs( LUMPS ) do total = total + math.max( 0, dir[ i ].len ) end
@@ -368,7 +375,7 @@ concommand.Add( "pbs_map", function()
 	local f = vgui.Create( "DFrame" )
 	Map.window = f
 	f:SetTitle( "Physically Based Sound: map" )
-	f:SetSize( 380, 210 )
+	f:SetSize( 380, 236 )
 	f:Center()
 	f:MakePopup()
 
@@ -383,13 +390,13 @@ concommand.Add( "pbs_map", function()
 
 	local details = vgui.Create( "DLabel", f )
 	details:SetPos( 12, 98 )
-	details:SetSize( 356, 54 )
+	details:SetSize( 356, 80 )
 	details:SetWrap( true )
 
 	local function Button( label, x, fn )
 		local b = vgui.Create( "DButton", f )
 		b:SetText( label )
-		b:SetPos( x, 166 )
+		b:SetPos( x, 192 )
 		b:SetSize( 112, 30 )
 		b.DoClick = fn
 		return b
@@ -403,7 +410,14 @@ concommand.Add( "pbs_map", function()
 		status:SetText( game.GetMap() .. ": " .. ( s.phase == "active" and string.format( "ready (took %.1f s)", s.seconds ) or ( s.message != "" and s.message or s.phase ) ) )
 		bar:SetFraction( s.progress or 0 )
 		local st = s.stats
-		details:SetText( st and string.format( "%d brushes, %d props, %d displacements, %d moving objects, %d triangles", st.brushesBlock or 0,
-			st.propsPlaced or 0, st.displacements or 0, table.Count( Map.objects ), st.triangles or 0 ) or "" )
+		local text = st and string.format( "%d brushes, %d props, %d displacements, %d moving objects, %d triangles", st.brushesBlock or 0,
+			st.propsPlaced or 0, st.displacements or 0, table.Count( Map.objects ), st.triangles or 0 ) or ""
+		if ( cv.pathing:GetBool() and PBS.module.BakeStatus ) then
+			local b = PBS.module.BakeStatus()
+			local line = b.ready and string.format( "Sound around corners: ready, %d probes (%s)", b.probes, b.fromCache and "from the cache" or string.format( "baked in %.0f s", b.seconds ) )
+				or string.format( "Sound around corners: %s %d%%%s", b.phase, math.floor( ( b.progress or 0 ) * 100 ), b.error != "" and ( " - " .. b.error ) or "" )
+			text = text .. "\n" .. line
+		end
+		details:SetText( text )
 	end
 end )

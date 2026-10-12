@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace pbs
@@ -120,6 +122,7 @@ namespace pbs
         }
         m_bakeCancel = false;
         m_baking = false;
+        m_bakingX = m_bakingY = m_bakingZ = kNoTile;
         std::lock_guard<std::mutex> lock( m_bakeMutex );
         if ( m_bakedProbes ) iplProbeBatchRelease( &m_bakedProbes );
         m_bakedProbes = nullptr;
@@ -140,10 +143,23 @@ namespace pbs
             iplProbeBatchRelease( &m_probes );
             m_probes = nullptr;
         }
+        m_tileX = m_tileY = m_tileZ = kNoTile;
         if ( m_simulator ) iplSimulatorCommit( m_simulator );
     }
 
-    void Reflections::StartBake()
+    bool Reflections::TileFor( const ListenerState& listener, const PathingSettings& settings, int& x, int& y, int& z ) const
+    {
+        // Tiles sit on a grid of half a tile, so the listener is always at least a quarter
+        // tile from the edge of the tile it's in (horizontally and vertically).
+        const float step = 0.5f * std::max( 20.0f, settings.tileSize ) / kMetresPerUnit;
+        const float stepZ = 0.5f * std::max( 10.0f, settings.tileHeight ) / kMetresPerUnit;
+        x = int( std::floor( listener.position.x / step + 0.5f ) );
+        y = int( std::floor( listener.position.y / step + 0.5f ) );
+        z = int( std::floor( listener.position.z / stepZ + 0.5f ) );
+        return true;
+    }
+
+    void Reflections::StartBake( int tileX, int tileY, int tileZ )
     {
         StopBake();
         PathingSettings settings;
@@ -156,23 +172,45 @@ namespace pbs
             checksum = m_mapChecksum;
         }
         if ( !settings.enabled || !m_scene || !m_world || m_slots == 0 ) return;
+        const float step = 0.5f * std::max( 20.0f, settings.tileSize ) / kMetresPerUnit;
+        const float stepZ = 0.5f * std::max( 10.0f, settings.tileHeight ) / kMetresPerUnit;
+        const Vec3 centre{ float( tileX ) * step, float( tileY ) * step, float( tileZ ) * stepZ };
+        const Vec3 boxMins{ centre.x - step, centre.y - step, std::max( m_world->mins.z, centre.z - stepZ ) };
+        const Vec3 boxMaxs{ centre.x + step, centre.y + step, std::min( m_world->maxs.z, centre.z + stepZ ) };
+        if ( !cachePath.empty() ) cachePath += L"_" + std::to_wstring( tileX ) + L"_" + std::to_wstring( tileY ) + L"_" + std::to_wstring( tileZ ) + L".dat";
         {
             std::lock_guard<std::mutex> lock( m_bakeMutex );
             m_bakeStatus = BakeStatus{};
             m_bakeStatus.phase = "loading";
+            m_bakeStatus.tileX = tileX;
+            m_bakeStatus.tileY = tileY;
+            m_bakeStatus.tileZ = tileZ;
         }
+        m_bakingX = tileX;
+        m_bakingY = tileY;
+        m_bakingZ = tileZ;
         m_baking = true;
         IPLScene scene = iplSceneRetain( m_scene );
         // m_world stays this world until StopBake has joined the bake (the worker stops the
         // bake before it changes worlds).
         const geo::World* world = m_world.get();
-        m_bakeThread = std::thread( [ this, scene, settings, cachePath, checksum, world ]()
+        m_bakeThread = std::thread( [ this, scene, settings, cachePath, checksum, world, boxMins, boxMaxs ]()
         {
-            BakeJob( scene, settings, cachePath, checksum, world );
+            BakeJob( scene, settings, cachePath, checksum, world, boxMins, boxMaxs );
         } );
     }
 
-    void Reflections::BakeJob( IPLScene scene, PathingSettings settings, std::wstring cachePath, uint64_t checksum, geo::World const* world )
+    void Reflections::UpdateTiles( const ListenerState& listener, const PathingSettings& settings )
+    {
+        int x, y, z;
+        if ( !TileFor( listener, settings, x, y, z ) ) return;
+        if ( x == m_tileX && y == m_tileY && z == m_tileZ ) return;          // already have it
+        if ( m_baking || m_bakeThread.joinable() ) return;                    // one bake at a time; the next pass checks again
+        if ( x == m_failedX && y == m_failedY && z == m_failedZ ) return;    // it failed: don't loop
+        StartBake( x, y, z );
+    }
+
+    void Reflections::BakeJob( IPLScene scene, PathingSettings settings, std::wstring cachePath, uint64_t checksum, geo::World const* world, Vec3 boxMins, Vec3 boxMaxs )
     {
         const auto t0 = std::chrono::steady_clock::now();
         auto setPhase = [ & ]( const char* phase, const std::string& error = "" )
@@ -198,7 +236,7 @@ namespace pbs
         cache::Key key;
         key.kind = "pathing";
         key.mapChecksum = checksum ? checksum : WorldChecksum( *world );
-        key.settingsVersion = SettingsVersion( settings );
+        key.settingsVersion = SettingsVersion( settings ) ^ uint32_t( cache::Hash( reinterpret_cast<const uint8_t*>( &boxMins ), sizeof( Vec3 ) ) );
         key.steamAudioVersion = STEAMAUDIO_VERSION;
 
         // 1. The cache.
@@ -241,7 +279,7 @@ namespace pbs
             iplSceneRelease( &scene );
             return;
         }
-        const IPLVector3 a = ToSteamAudioPoint( world->mins ), b = ToSteamAudioPoint( world->maxs );
+        const IPLVector3 a = ToSteamAudioPoint( boxMins ), b = ToSteamAudioPoint( boxMaxs );
         const IPLVector3 lo{ std::min( a.x, b.x ), std::min( a.y, b.y ), std::min( a.z, b.z ) };
         const IPLVector3 hi{ std::max( a.x, b.x ), std::max( a.y, b.y ), std::max( a.z, b.z ) };
         IPLProbeGenerationParams gen{};
@@ -280,10 +318,12 @@ namespace pbs
             std::lock_guard<std::mutex> lock( m_bakeMutex );
             m_bakeStatus.probes = probes;
         }
-        if ( probes == 0 || m_bakeCancel )
+        if ( probes == 0 || probes > settings.maxProbes || m_bakeCancel )
         {
             iplProbeBatchRelease( &batch );
-            setPhase( m_bakeCancel ? "cancelled" : "failed", m_bakeCancel ? "" : "no floors found for probes" );
+            setPhase( m_bakeCancel ? "cancelled" : "failed", m_bakeCancel ? ""
+                      : probes == 0 ? "no floors found for probes"
+                      : "too many probes (" + std::to_string( probes ) + "); raise the probe spacing" );
             m_baking = false;
             iplSceneRelease( &scene );
             return;
@@ -363,6 +403,9 @@ namespace pbs
         if ( m_bakeThread.joinable() ) m_bakeThread.join();   // finished: it handed the batch over last
         DropProbes();
         m_probes = batch;
+        m_tileX = m_bakingX;
+        m_tileY = m_bakingY;
+        m_tileZ = m_bakingZ;
         iplSimulatorAddProbeBatch( m_simulator, m_probes );
         iplSimulatorCommit( m_simulator );
         m_pathingReady = true;
@@ -469,7 +512,16 @@ namespace pbs
             error = "the worker is running";
             return false;
         }
-        StartBake();
+        ListenerState listener;
+        PathingSettings settings;
+        {
+            std::lock_guard<std::mutex> lock( m_mutex );
+            listener = m_listener;
+            settings = m_pathing;
+        }
+        int x = 0, y = 0, z = 0;
+        TileFor( listener, settings, x, y, z );
+        StartBake( x, y, z );
         if ( m_bakeThread.joinable() ) m_bakeThread.join();
         const BakeStatus st = GetBakeStatus();
         if ( st.phase != "ready" )

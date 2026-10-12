@@ -63,6 +63,42 @@ local function Run()
 	local function Mean( t ) local s = 0 for _, v in ipairs( t ) do s = s + v end return #t > 0 and s / #t or 0 end
 	Write( { phase = "reverb", indoorMid = Mean( summary.indoor ), outdoorMid = Mean( summary.outdoor ), indoor = summary.indoor, outdoor = summary.outdoor,
 		rays = GetConVar( "pbs_reverb_rays" ):GetInt(), bounces = GetConVar( "pbs_reverb_bounces" ):GetInt(), rate = GetConVar( "pbs_reverb_rate" ):GetFloat() } )
+
+	-- Sound around corners (experimental): bake, then sounds behind walls near the listener.
+	if ( config.pathing != false ) then
+		local was = GetConVar( "pbs_pathing" ):GetString()
+		RunConsoleCommand( "pbs_pathing", "1" )
+		local baked = WaitFor( function() local b = PBS.module.BakeStatus() return b.ready or b.phase == "failed" end, config.bakeTimeout or 600 )
+		local b = PBS.module.BakeStatus()
+		Write( { phase = "bake", ready = b.ready, probes = b.probes, seconds = b.seconds, fromCache = b.fromCache, error = b.error, cacheNote = b.cacheNote, timedOut = !baked } )
+		if ( b.ready ) then
+			local eye = LocalPlayer():EyePos()
+			local MASK = bit.bor( CONTENTS_SOLID, CONTENTS_WINDOW )
+			local tried, withPath, turned, samples = 0, 0, 0, {}
+			for _ = 1, 400 do
+				if ( tried >= ( config.pathSounds or 12 ) ) then break end
+				local p = eye + Vector( math.Rand( -1500, 1500 ), math.Rand( -1500, 1500 ), math.Rand( -100, 200 ) )
+				if ( bit.band( util.PointContents( p ), MASK ) == 0 and util.TraceLine( { start = eye, endpos = p, mask = MASK } ).Hit ) then
+					tried = tried + 1
+					local h = PBS.Engine.Play( "ambient/machines/machine1_hit1.wav", p, nil, { level = 85, volume = 0.001, loop = true } )
+					Wait( 0.6 )
+					local eq1, eq2, eq3, w, y, z, x = PBS.module.PathOf( h or 0 )
+					if ( eq1 and w and w > 0 ) then
+						withPath = withPath + 1
+						local dir = Vector( x, y, z ):GetNormalized()
+						local straight = ( p - eye ):GetNormalized()
+						local dot = dir:Dot( straight )
+						if ( dot < 0.9 ) then turned = turned + 1 end
+						if ( #samples < 8 ) then samples[ #samples + 1 ] = { w = w, eq = { eq1, eq2, eq3 }, dotStraight = dot, distance = eye:Distance( p ) } end
+					end
+					if ( h ) then PBS.Engine.Stop( h, 0.05 ) end
+				end
+			end
+			local r = PBS.module.ReverbStats()
+			Write( { phase = "pathing", blockedSounds = tried, withPath = withPath, arrivingFromElsewhere = turned, samples = samples, simMs = r.lastSimMs } )
+		end
+		RunConsoleCommand( "pbs_pathing", was )
+	end
 end
 
 hook.Add( "Think", "pbs_m5_runner", function()

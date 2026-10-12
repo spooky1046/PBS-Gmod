@@ -498,18 +498,34 @@ namespace pbs
             }
             if ( !m_sceneLoaded ) continue;
 
-            // Pathing switched on or off.
+            // Pathing switched on or off; with it on, keep a tile baked around the listener.
             if ( pathing.enabled != pathingOn )
             {
                 pathingOn = pathing.enabled;
-                if ( pathingOn ) StartBake();
-                else
+                m_failedX = m_failedY = m_failedZ = kNoTile;
+                if ( !pathingOn )
                 {
                     StopBake();
                     DropProbes();
                 }
             }
-            AdoptProbes();
+            if ( pathingOn )
+            {
+                // A finished bake that failed: remember the tile so it isn't retried in a loop.
+                if ( !m_baking && m_bakeThread.joinable() )
+                {
+                    const BakeStatus st = GetBakeStatus();
+                    if ( st.phase == "failed" )
+                    {
+                        m_bakeThread.join();
+                        m_failedX = m_bakingX;
+                        m_failedY = m_bakingY;
+                        m_failedZ = m_bakingZ;
+                    }
+                }
+                AdoptProbes();
+                UpdateTiles( listener, pathing );
+            }
             ApplyObjects();
 
             const auto now = std::chrono::steady_clock::now();

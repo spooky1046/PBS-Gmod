@@ -60,6 +60,12 @@ namespace pbs
         float pathRange = 150.0f;        // metres: longer paths are dropped
         float rateHz = 15.0f;            // pathing updates per second
         bool validation = true;          // re-check baked paths against doors and moving objects
+        // Probes are baked for a tile around the listener (a whole big map at a useful spacing
+        // is too much: gm_construct at 3 m would be ~300,000 probes, and Steam Audio exits the
+        // process). Moving on bakes the next tile in the background; tiles are cached.
+        float tileSize = 160.0f;         // metres, square
+        float tileHeight = 100.0f;       // metres, centred on the listener's height (skyboxes, roofs far above don't count)
+        int maxProbes = 12000;           // a bake needing more is refused, never attempted
     };
 
     // First-order result for one sound: EQ of the bends along the path, and the arriving
@@ -80,6 +86,7 @@ namespace pbs
         bool fromCache = false;
         std::string error;
         std::string cacheNote;           // why the cache wasn't used, if it wasn't
+        int tileX = 0, tileY = 0, tileZ = 0;   // which tile (grid of half tiles around the origin)
         Vec3 probeMins, probeMaxs;       // where the probes ended up (Source units)
     };
 
@@ -164,9 +171,11 @@ namespace pbs
         bool BuildScene( const geo::World& world, const std::vector<AcousticMaterial>& materials, std::string& error );
         void ReleaseScene();
         void ApplyObjects();   // worker: place, move and remove object meshes, then commit
-        void StartBake();      // worker, after a scene build
+        void StartBake( int tileX, int tileY, int tileZ );   // worker: bake (or load) the tile around a grid point
         void StopBake();       // cancel and join the bake, drop its results
-        void BakeJob( IPLScene scene, PathingSettings settings, std::wstring cachePath, uint64_t checksum, geo::World const* world );
+        void BakeJob( IPLScene scene, PathingSettings settings, std::wstring cachePath, uint64_t checksum, geo::World const* world, Vec3 boxMins, Vec3 boxMaxs );
+        bool TileFor( const ListenerState& listener, const PathingSettings& settings, int& x, int& y, int& z ) const;
+        void UpdateTiles( const ListenerState& listener, const PathingSettings& settings );   // worker
         void AdoptProbes();    // worker: take a finished bake into the simulator
         void DropProbes();     // worker
         void RunPathing();     // worker
@@ -255,9 +264,13 @@ namespace pbs
         DistanceSettings m_distance;                      // guarded
         DistanceSettings m_workerDistance;                // worker copy, read by the callback
         PathingSettings m_pathing;                        // guarded
-        std::wstring m_cachePath;                         // guarded
+        std::wstring m_cachePath;                         // guarded: file name prefix, without the tile and .dat
         uint64_t m_mapChecksum = 0;                       // guarded
         IPLProbeBatch m_probes = nullptr;                 // worker
+        static constexpr int kNoTile = -2147483647;
+        int m_tileX = kNoTile, m_tileY = kNoTile, m_tileZ = kNoTile;          // worker: tile of m_probes
+        int m_bakingX = kNoTile, m_bakingY = kNoTile, m_bakingZ = kNoTile;    // worker: tile being baked
+        int m_failedX = kNoTile, m_failedY = kNoTile, m_failedZ = kNoTile;    // worker: last tile that failed (not retried)
         std::atomic<bool> m_pathingReady{ false };
         std::chrono::steady_clock::time_point m_lastReflections{};
 

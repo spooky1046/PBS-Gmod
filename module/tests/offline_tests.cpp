@@ -927,6 +927,7 @@ static void TestPathing( Rig& rig )
     const Vec3 source{ 15 * s, 3 * s, 1.6f * s };
     float rt[ 3 ];
     refl.SimulateNow( world, { m }, l, rt, error );
+    refl.SetListener( l );
     const auto t0 = std::chrono::steady_clock::now();
     const bool baked = refl.BakeNow( error );
     const double bakeMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
@@ -975,8 +976,16 @@ static void TestPathing( Rig& rig )
     refl.Shutdown();
     wchar_t tempDir[ MAX_PATH ];
     GetTempPathW( MAX_PATH, tempDir );
-    const std::wstring cachePath = std::wstring( tempDir ) + L"pbs_pathing_test.dat";
-    DeleteFileW( cachePath.c_str() );
+    const std::wstring cachePath = std::wstring( tempDir ) + L"pbs_pathing_test";   // prefix: + _<tile>.dat
+    auto deleteTiles = [ & ]()
+    {
+        WIN32_FIND_DATAW fd;
+        HANDLE f = FindFirstFileW( ( cachePath + L"_*.dat" ).c_str(), &fd );
+        if ( f == INVALID_HANDLE_VALUE ) return;
+        do { DeleteFileW( ( std::wstring( tempDir ) + fd.cFileName ).c_str() ); } while ( FindNextFileW( f, &fd ) );
+        FindClose( f );
+    };
+    deleteTiles();
     double firstMs = 0, secondMs = 0;
     bool firstFromCache = true, secondFromCache = false;
     for ( int pass = 0; pass < 2; pass++ )
@@ -985,6 +994,7 @@ static void TestPathing( Rig& rig )
         r2.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false, 4 );
         r2.SetPathingSettings( ps );
         r2.SetCache( cachePath, 0 );
+        r2.SetListener( l );
         r2.SimulateNow( world, { m }, l, rt, error );
         const auto b0 = std::chrono::steady_clock::now();
         r2.BakeNow( error );
@@ -995,7 +1005,7 @@ static void TestPathing( Rig& rig )
         r2.Shutdown();
     }
     Check( !firstFromCache && secondFromCache, Fmt( "the second time the bake comes from the cache (%.0f ms, first bake %.0f ms)", secondMs, firstMs ) );
-    DeleteFileW( cachePath.c_str() );
+    deleteTiles();
 }
 
 static void TestReverbInEngine( Rig& rig, SoundId click )
@@ -1157,6 +1167,36 @@ static void TestMapGeometry()
     const double us = std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - q0 ).count() / 2000.0;
     Check( us < 200.0, Fmt( "a random segment query takes %.1f us (budget 200 us)", us ) );
     std::printf( "    %d of 2000 random segments hit geometry\n", hits );
+
+    // Pathing bake on the real map (opt-in: PBS_TEST_MAP_BAKE=1; can take long).
+    if ( std::getenv( "PBS_TEST_MAP_BAKE" ) )
+    {
+        Rig bakeRig;
+        if ( !bakeRig.Start() ) return;
+        auto shared = std::make_shared<geo::World>( std::move( world ) );
+        shared->surfaceMaterial.assign( shared->surfaces.size(), 0 );
+        Reflections refl;
+        std::string e2;
+        refl.Init( bakeRig.engine.Context(), bakeRig.engine.Hrtf(), bakeRig.rate, 256, e2, false, 4 );
+        PathingSettings ps;
+        ps.enabled = true;
+        const char* spacing = std::getenv( "PBS_TEST_MAP_BAKE_SPACING" );
+        if ( spacing ) ps.spacing = float( std::atof( spacing ) );
+        refl.SetPathingSettings( ps );
+        ListenerState l;
+        l.position = { -1890, -1800, -80 };   // gm_construct: inside the building near spawn (from the M5 spot search)
+        float rt[ 3 ];
+        refl.SimulateNow( shared, { AcousticMaterial{} }, l, rt, e2 );
+        refl.SetListener( l );
+        std::printf( "    baking pathing for the map (spacing %.1f m)...\n", ps.spacing );
+        std::fflush( stdout );
+        const auto b0 = std::chrono::steady_clock::now();
+        const bool ok = refl.BakeNow( e2 );
+        const BakeStatus bakeStatus = refl.GetBakeStatus();
+        std::printf( "    bake %s: %d probes in %.1f s %s\n", ok ? "ok" : "FAILED", bakeStatus.probes,
+                     std::chrono::duration<double>( std::chrono::steady_clock::now() - b0 ).count(), e2.c_str() );
+        refl.Shutdown();
+    }
 }
 
 static int LoopbackCheck()
