@@ -1,0 +1,153 @@
+#pragma once
+
+// Room reverb and outdoor echo (plan A10, M5): Steam Audio's reflection simulation.
+//
+// "Shared listener reverb": one simulated source sits at the listener, so the impulse
+// response describes the space around you (Steam Audio guide, "listener-centric reverb";
+// cost independent of the number of sounds). Every voice sends part of its signal to one
+// reverb bus, which is convolved with that response (hybrid: convolution for the early part,
+// so echoes stay echoes, a parametric tail after) and decoded binaurally.
+//
+// Threads (A16), as Steam Audio's guide lays them out:
+//  - worker: builds and commits the scene and runs the reflection simulation, so no
+//    simulation ever overlaps a commit;
+//  - game thread: collects the results with iplSourceGetOutputs (Update(), once a frame);
+//  - audio thread: applies them. The impulse response itself crosses over in Steam Audio's
+//    triple buffer (core/src/core/simulation_data.h, ReflectionSimulationOutputs), which
+//    allows one collecting thread only: collecting from two threads at once raced and left
+//    the audio with an empty response (M5 test, 2026-10-12).
+
+#include "../engine/types.h"
+#include "../geometry/world.h"
+#include "occlusion.h"
+
+#include <phonon.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace pbs
+{
+    struct ReflectionSettings
+    {
+        bool enabled = true;
+        int rays = 4096;                 // per simulation
+        int bounces = 64;                // fewer cuts the tail short (16 bounces: RT60 -41 % in the box-room test)
+        float duration = 2.0f;           // seconds of impulse response
+        float transition = 1.0f;         // hybrid: convolution up to here, parametric after
+        float rateHz = 8.0f;             // simulations per second
+        float level = 1.0f;              // reverb loudness
+    };
+
+    struct ReflectionStats
+    {
+        bool sceneLoaded = false;
+        bool embree = false;
+        uint64_t simulations = 0;
+        double lastSimMs = 0.0;
+        double maxSimMs = 0.0;
+        double lastBuildMs = 0.0;
+        float reverbTimes[ 3 ] = { 0, 0, 0 };   // latest RT60 estimate per band (s)
+    };
+
+    class Reflections
+    {
+    public:
+        Reflections();
+        ~Reflections();
+
+        bool Init( IPLContext context, IPLHRTF hrtf, int sampleRate, int frameSize, std::string& error, bool startWorker = true );
+        void Shutdown();
+
+        // Game thread.
+        void SetWorld( std::shared_ptr<const geo::World> world, const std::vector<AcousticMaterial>& materials );
+        void ClearWorld();
+        void SetListener( const ListenerState& listener );
+        void SetSettings( const ReflectionSettings& settings );
+        void Update();   // collect the latest results; game thread only
+
+        // Audio thread: convolve the reverb bus (mono) and add it to left/right.
+        void Process( const float* send, float* left, float* right, const ListenerState& listener );
+        bool Active() const { return m_ready.load( std::memory_order_acquire ) && m_enabled.load( std::memory_order_relaxed ); }
+
+        // Tests: build the scene and run one simulation now, on the calling thread (the worker
+        // must not be running). Returns the reverb times per band.
+        bool SimulateNow( std::shared_ptr<const geo::World> world, const std::vector<AcousticMaterial>& materials,
+                          const ListenerState& listener, float reverbTimes[ 3 ], std::string& error );
+
+        ReflectionStats Stats() const;
+
+        // Sends a unit click into the reverb on the audio thread and measures what comes out:
+        // energy in 0-50 ms, 50-200 ms, 200-500 ms, 0.5-1 s, 1-2 s and 2-3 s relative to the
+        // click, in dB. Measured where the audio is made, since only one thread may read the
+        // response. ImpulseResult is false until the 3 s are over.
+        void RequestImpulse();
+        bool ImpulseResult( float windowsDb[ 6 ] ) const;
+
+    private:
+        bool BuildScene( const geo::World& world, const std::vector<AcousticMaterial>& materials, std::string& error );
+        void ReleaseScene();
+        void RunOnce( const ListenerState& listener, const ReflectionSettings& settings );
+        void Worker();
+
+        IPLContext m_context = nullptr;
+        IPLHRTF m_hrtf = nullptr;
+        IPLEmbreeDevice m_embree = nullptr;
+        IPLSceneType m_sceneType = IPL_SCENETYPE_DEFAULT;
+        IPLSimulator m_simulator = nullptr;
+        IPLSource m_source = nullptr;
+        IPLScene m_scene = nullptr;
+        IPLStaticMesh m_mesh = nullptr;
+        IPLReflectionEffect m_effect = nullptr;
+        IPLAmbisonicsDecodeEffect m_decode = nullptr;
+        IPLAudioBuffer m_in{}, m_ambi{}, m_out{};
+        int m_sampleRate = 48000;
+        int m_frameSize = 256;
+        int m_irSize = 0;
+        static constexpr float kMaxDuration = 3.0f;
+        static constexpr int kMaxRays = 16384;
+
+        // Worker input (game thread -> worker).
+        mutable std::mutex m_mutex;
+        std::condition_variable m_cv;
+        std::shared_ptr<const geo::World> m_pendingWorld;
+        std::vector<AcousticMaterial> m_pendingMaterials;
+        bool m_worldChanged = false;
+        bool m_clear = false;
+        ListenerState m_listener;
+        ReflectionSettings m_settings;
+        bool m_stop = false;
+        std::thread m_thread;
+
+        // Shared.
+        std::atomic<bool> m_ready{ false };      // a simulation has run for the current scene
+        std::atomic<bool> m_enabled{ true };
+        std::atomic<float> m_level{ 1.0f };
+        std::atomic<bool> m_resetEffect{ false };
+        std::atomic<uint64_t> m_simulations{ 0 };
+        std::atomic<double> m_lastSimMs{ 0.0 }, m_maxSimMs{ 0.0 }, m_lastBuildMs{ 0.0 };
+        std::atomic<float> m_rt0{ 0 }, m_rt1{ 0 }, m_rt2{ 0 };
+        std::atomic<bool> m_sceneLoaded{ false };
+        float m_appliedLevel = -1.0f;            // audio thread
+
+        // Results handed from the game thread to the audio thread.
+        std::mutex m_paramsMutex;
+        IPLReflectionEffectParams m_params{};    // guarded
+        bool m_hasParams = false;                // guarded
+        IPLReflectionEffectParams m_audioParams{};   // audio thread's copy
+        bool m_audioHasParams = false;
+
+        // Click measurement (audio thread fills, any thread reads once done).
+        std::atomic<bool> m_probeRequest{ false };
+        std::atomic<bool> m_probeDone{ false };
+        bool m_probeActive = false;
+        int64_t m_probeSample = 0;
+        double m_probeEnergy[ 6 ] = {};
+        std::atomic<float> m_probeDb[ 6 ];
+    };
+}

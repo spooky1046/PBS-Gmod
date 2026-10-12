@@ -38,6 +38,12 @@ hook.Add( "HUDPaint", "pbs_debug", function()
 			lines[ #lines + 1 ] = string.format( "occlusion: %s, %d sounds, pass %.2f ms (worst %.2f), %d rays each", GetConVar( "pbs_occlusion" ):GetBool() and "on" or "OFF",
 				o.sources or 0, o.lastPassMs or 0, o.maxPassMs or 0, GetConVar( "pbs_occlusion_samples" ):GetInt() )
 		end
+		if ( PBS.module.ReverbStats ) then
+			local r = PBS.module.ReverbStats()
+			local rt = r.rt60 or {}
+			lines[ #lines + 1 ] = r.active and string.format( "reverb: RT60 %.2f / %.2f / %.2f s (low/mid/high), simulation %.1f ms (worst %.1f), %s", rt[ 1 ] or 0, rt[ 2 ] or 0, rt[ 3 ] or 0,
+				r.lastSimMs or 0, r.maxSimMs or 0, r.embree and "Embree" or "Steam Audio tracer" ) or ( "reverb: " .. ( GetConVar( "pbs_reverb" ):GetBool() and "waiting for the map" or "OFF" ) )
+		end
 	end
 
 	local y = 120

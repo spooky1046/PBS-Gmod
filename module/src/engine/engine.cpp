@@ -69,6 +69,7 @@ namespace pbs
         DirectPath pathApplied;       // what is applied, eased towards the target
         bool usePath = false;
         bool primeDirect = false;     // run the direct effect once on silence before the first block
+        float appliedSend = -1.0f;    // reverb send at the end of the last block
     };
 
     struct Engine::Device
@@ -161,6 +162,13 @@ namespace pbs
         m_heard = 0;
         m_occlusion = std::make_unique<Occlusion>( slots );
         m_occlusion->Start();
+        m_send.assign( size_t( config.frameSize ), 0.0f );
+        {
+            // Reverb is optional: without it PBS still plays (direct sound only).
+            std::string reverbError;
+            m_reflections = std::make_unique<Reflections>();
+            if ( !m_reflections->Init( m_context, m_hrtf, config.sampleRate, config.frameSize, reverbError ) ) m_reflections.reset();
+        }
         m_commands = std::make_unique<SpscQueue<Command, 4096>>();
         m_freedSlots = std::make_unique<SpscQueue<uint32_t, 1024>>();
         m_mixL.assign( config.frameSize, 0.0f );
@@ -226,6 +234,8 @@ namespace pbs
         m_device.reset();
         if ( m_occlusion ) m_occlusion->Stop();
         m_occlusion.reset();
+        if ( m_reflections ) m_reflections->Shutdown();
+        m_reflections.reset();
 
         m_sounds.Stop();
 
@@ -432,6 +442,11 @@ namespace pbs
         c.listener = listener;
         m_gameListener = listener;
         if ( m_occlusion ) m_occlusion->SetListener( listener.position );
+        if ( m_reflections )
+        {
+            m_reflections->SetListener( listener );
+            m_reflections->Update();   // once a frame, on the game thread
+        }
         PushCommand( c );
     }
 
@@ -520,6 +535,7 @@ namespace pbs
                 v.pathApplied = c.path;
                 v.usePath = c.hasPath;
                 v.primeDirect = true;
+                v.appliedSend = -1.0f;
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -622,8 +638,11 @@ namespace pbs
         const float pauseTarget = m_paused ? 0.0f : 1.0f;
         if ( m_pauseGain == 0.0f && pauseTarget == 0.0f ) return;
 
+        const bool reverb = m_reflections && m_reflections->Active();
+        if ( reverb ) std::fill( m_send.begin(), m_send.end(), 0.0f );
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
+        if ( reverb ) m_reflections->Process( m_send.data(), left, right, m_listener );
 
         // Every gain change is ramped across the block: a jump (volume change, A/B switch,
         // focus mute) would otherwise be an audible click.
@@ -737,7 +756,27 @@ namespace pbs
         direct.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
         // Distance, volume and fade are applied here with a ramp across the block, so moving
         // sources and volume changes don't step; Steam Audio only applies air absorption.
-        const float gain = DistanceGain( metres, v.params.level, m_settings.distance ) * v.volume * v.fadeGain;
+        const float distanceGain = DistanceGain( metres, v.params.level, m_settings.distance );
+
+        // Reverb send: every sound feeds the room around the listener. It falls off half as
+        // fast with distance as the direct sound (a far sound still fills a hall), and a
+        // blocked sound feeds it through the wall's transmission, less muffled than direct.
+        if ( m_reflections && m_reflections->Active() && v.params.level > 0 && !( flags & SOUND_DRYMIX ) )
+        {
+            float through = 1.0f;
+            if ( v.usePath )
+            {
+                const float t = std::max( { v.pathApplied.transmission[ 0 ], v.pathApplied.transmission[ 1 ], v.pathApplied.transmission[ 2 ] } );
+                through = v.pathApplied.occlusion + ( 1.0f - v.pathApplied.occlusion ) * std::sqrt( std::max( 0.0f, t ) );
+            }
+            const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * through;
+            const float sendStart = v.appliedSend < 0.0f ? send : v.appliedSend;
+            const float sendStep = ( send - sendStart ) / float( block );
+            for ( int i = 0; i < block; i++ ) m_send[ size_t( i ) ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
+            v.appliedSend = send;
+        }
+
+        const float gain = distanceGain * v.volume * v.fadeGain;
         const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
         const float gainStep = ( gain - gainStart ) / float( block );
         for ( int i = 0; i < block; i++ ) in[ i ] *= gainStart + gainStep * float( i + 1 );

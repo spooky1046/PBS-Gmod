@@ -11,6 +11,7 @@
 //  - decoder thread: inside SoundBank.
 
 #include "../acoustics/occlusion.h"
+#include "../acoustics/reflections.h"
 #include "distance.h"
 #include "limiter.h"
 #include "sound_bank.h"
@@ -99,7 +100,9 @@ namespace pbs
 
         SoundBank& Sounds() { return m_sounds; }
         Occlusion* GetOcclusion() { return m_occlusion.get(); }
+        Reflections* GetReflections() { return m_reflections.get(); }
         IPLContext Context() const { return m_context; }
+        IPLHRTF Hrtf() const { return m_hrtf; }
 
         VoiceHandle Play( const PlayParams& params, PlayResult* result = nullptr );
         void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
@@ -193,5 +196,7 @@ namespace pbs
 
         std::unique_ptr<Device> m_device;
         std::unique_ptr<Occlusion> m_occlusion;
+        std::unique_ptr<Reflections> m_reflections;
+        std::vector<float> m_send;    // reverb bus (mono), audio thread
     };
 }

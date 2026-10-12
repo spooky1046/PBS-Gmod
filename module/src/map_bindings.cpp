@@ -57,6 +57,7 @@ namespace pbs
         }
 
         Occlusion* Occ() { return g_map.engine ? g_map.engine->GetOcclusion() : nullptr; }
+        Reflections* Refl() { return g_map.engine ? g_map.engine->GetReflections() : nullptr; }
 
         void SetError( const std::string& e )
         {
@@ -192,6 +193,7 @@ namespace pbs
     {
         JoinBuild();
         if ( Occlusion* o = Occ() ) o->ClearWorld();
+        if ( Reflections* r = Refl() ) r->ClearWorld();
         g_map.bsp.reset();
         g_map.props.clear();
         g_map.world.reset();
@@ -456,6 +458,7 @@ namespace pbs
                 LUA->Pop();
             }
             g_map.materials = materials;
+            if ( Reflections* r = Refl() ) r->SetWorld( g_map.world, materials );
             Occ()->SetWorld( g_map.world, std::move( materials ) );
             g_map.phase = int( MapPhase::Active );
             LUA->PushBool( true );
@@ -685,6 +688,73 @@ namespace pbs
             return 1;
         }
 
+        // pbs.SetReverbSettings{ enabled, rays, bounces, duration, transition, rate, level }
+        LUA_FUNCTION( SetReverbSettings )
+        {
+            LUA->CheckType( 1, Type::Table );
+            ReflectionSettings s;
+            s.enabled = TableBool( LUA, 1, "enabled", s.enabled );
+            s.rays = int( TableNumber( LUA, 1, "rays", float( s.rays ) ) );
+            s.bounces = int( TableNumber( LUA, 1, "bounces", float( s.bounces ) ) );
+            s.duration = TableNumber( LUA, 1, "duration", s.duration );
+            s.transition = TableNumber( LUA, 1, "transition", s.transition );
+            s.rateHz = TableNumber( LUA, 1, "rate", s.rateHz );
+            s.level = TableNumber( LUA, 1, "level", s.level );
+            if ( Refl() ) Refl()->SetSettings( s );
+            return 0;
+        }
+
+        // pbs.ReverbStats() -> table (nil fields when reverb isn't available)
+        LUA_FUNCTION( ReverbStats )
+        {
+            LUA->CreateTable();
+            if ( !Refl() ) return 1;
+            const ReflectionStats s = Refl()->Stats();
+            LUA->PushBool( s.sceneLoaded );            LUA->SetField( -2, "scene" );
+            LUA->PushBool( Refl()->Active() );         LUA->SetField( -2, "active" );
+            LUA->PushBool( s.embree );                 LUA->SetField( -2, "embree" );
+            LUA->PushNumber( double( s.simulations ) ); LUA->SetField( -2, "simulations" );
+            LUA->PushNumber( s.lastSimMs );            LUA->SetField( -2, "lastSimMs" );
+            LUA->PushNumber( s.maxSimMs );             LUA->SetField( -2, "maxSimMs" );
+            LUA->PushNumber( s.lastBuildMs );          LUA->SetField( -2, "buildMs" );
+            LUA->CreateTable();
+            for ( int b = 0; b < 3; b++ )
+            {
+                LUA->PushNumber( b + 1 );
+                LUA->PushNumber( s.reverbTimes[ b ] );
+                LUA->SetTable( -3 );
+            }
+            LUA->SetField( -2, "rt60" );
+            return 1;
+        }
+
+        // pbs.ReverbImpulse(): send a click into the reverb and measure it (takes 3 s).
+        // pbs.ReverbImpulseResult() -> { dB in 0-50 ms, 50-200 ms, 200-500 ms, 0.5-1 s, 1-2 s, 2-3 s } | nil
+        LUA_FUNCTION( ReverbImpulse )
+        {
+            (void)LUA;
+            if ( Refl() ) Refl()->RequestImpulse();
+            return 0;
+        }
+
+        LUA_FUNCTION( ReverbImpulseResult )
+        {
+            float w[ 6 ];
+            if ( !Refl() || !Refl()->ImpulseResult( w ) )
+            {
+                LUA->PushNil();
+                return 1;
+            }
+            LUA->CreateTable();
+            for ( int i = 0; i < 6; i++ )
+            {
+                LUA->PushNumber( i + 1 );
+                LUA->PushNumber( w[ i ] );
+                LUA->SetTable( -3 );
+            }
+            return 1;
+        }
+
         // pbs.ObjectModel( key, model, x, y, z, pitch, yaw, roll ): a moving brush model.
         LUA_FUNCTION( ObjectModel )
         {
@@ -724,7 +794,7 @@ namespace pbs
             { "MapStats", MapStats }, { "MapSurfaces", MapSurfaces }, { "MapActivate", MapActivate }, { "MapSaveOBJ", MapSaveOBJ },
             { "MapTrace", MapTrace }, { "MapTraceInfo", MapTraceInfo }, { "MapInside", MapInside }, { "MapCrossings", MapCrossings },
             { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings },
-            { "OcclusionStats", OcclusionStatsLua },
+            { "OcclusionStats", OcclusionStatsLua }, { "SetReverbSettings", SetReverbSettings }, { "ReverbStats", ReverbStats }, { "ReverbImpulse", ReverbImpulse }, { "ReverbImpulseResult", ReverbImpulseResult },
             { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },
         };
         for ( const Entry& e : functions )

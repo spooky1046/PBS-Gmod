@@ -15,7 +15,21 @@ local cv = {
 	thickness = CreateClientConVar( "pbs_occlusion_thickness", "1", true, false, "Thicker walls muffle more." ),
 	samples = CreateClientConVar( "pbs_occlusion_samples", "16", true, false, "Rays per sound for occlusion (1-64).", 1, 64 ),
 	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a blocked sound still comes through (1 = default, 0 = none).", 0, 4 ),
+	reverb = CreateClientConVar( "pbs_reverb", "1", true, false, "Room reverb and outdoor echo from the map's geometry." ),
+	reverbLevel = CreateClientConVar( "pbs_reverb_level", "1", true, false, "Reverb loudness (1 = physical).", 0, 4 ),
+	reverbRays = CreateClientConVar( "pbs_reverb_rays", "4096", true, false, "Rays per reverb simulation (more = smoother, costs more CPU).", 512, 16384 ),
+	reverbBounces = CreateClientConVar( "pbs_reverb_bounces", "64", true, false, "Reflections followed per ray (fewer cuts the tail short).", 8, 64 ),
+	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "2", true, false, "Longest reverb tail in seconds.", 0.5, 3 ),
+	reverbRate = CreateClientConVar( "pbs_reverb_rate", "6", true, false, "Reverb updates per second.", 1, 30 ),
 }
+
+-- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
+-- short); put the map and reverb settings back to their defaults once.
+local version = GetConVar( "pbs_settings_version" )
+if ( version and version:GetInt() < 3 ) then
+	for _, c in pairs( cv ) do c:Revert() end
+	RunConsoleCommand( "pbs_settings_version", "3" )
+end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
 local PROP_BUDGET = 4                 -- prop models measured per frame
@@ -39,6 +53,17 @@ function Map.PushSettings()
 		samples = cv.samples:GetInt(),
 		floor = { math.min( 1, FLOOR[ 1 ] * f ), math.min( 1, FLOOR[ 2 ] * f ), math.min( 1, FLOOR[ 3 ] * f ) },
 	} )
+	if ( PBS.module.SetReverbSettings ) then
+		PBS.module.SetReverbSettings( {
+			enabled = cv.reverb:GetBool(),
+			level = cv.reverbLevel:GetFloat(),
+			rays = cv.reverbRays:GetInt(),
+			bounces = cv.reverbBounces:GetInt(),
+			duration = cv.reverbDuration:GetFloat(),
+			transition = math.min( 1, cv.reverbDuration:GetFloat() ),
+			rate = cv.reverbRate:GetFloat(),
+		} )
+	end
 end
 for name, c in pairs( cv ) do
 	if ( name != "auto" ) then cvars.AddChangeCallback( c:GetName(), function() Map.PushSettings() end, "pbs_map" ) end
@@ -250,6 +275,7 @@ end )
 -- Start whenever the engine starts (map load, or PBS switched back on); the module forgets
 -- the map when the engine stops.
 hook.Add( "PBS_EngineStarted", "pbs_map", function()
+	Map.PushSettings()
 	if ( cv.auto:GetBool() ) then timer.Simple( 0, Map.Start ) end
 end )
 hook.Add( "PBS_EngineStopped", "pbs_map", function()

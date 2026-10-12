@@ -18,9 +18,10 @@ AddCSLuaFile( "pbs/tests/cl_m2_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2ab_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m3_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m4_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_m5_test.lua" )
 
 PBS = PBS or {}
-PBS.VERSION = "0.4.0-m4"
+PBS.VERSION = "0.5.0-m5"
 
 include( "pbs/sh_rules.lua" )
 include( "pbs/sh_protocol.lua" )
@@ -39,6 +40,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_m2ab_test.lua" )
 	include( "pbs/tests/cl_m3_test.lua" )
 	include( "pbs/tests/cl_m4_test.lua" )
+	include( "pbs/tests/cl_m5_test.lua" )
 else
 	include( "pbs/server/sv_relay.lua" )
 	include( "pbs/tests/sv_m1_test.lua" )
@@ -46,4 +48,5 @@ else
 	include( "pbs/tests/sv_m2ab_test.lua" )
 	include( "pbs/tests/sv_m3_test.lua" )
 	include( "pbs/tests/sv_m4_test.lua" )
+	include( "pbs/tests/sv_m5_test.lua" )
 end

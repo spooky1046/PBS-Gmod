@@ -13,6 +13,7 @@
 #include "geometry/bsp.h"
 #include "geometry/world.h"
 #include "acoustics/occlusion.h"
+#include "acoustics/reflections.h"
 
 #include <phonon.h>
 
@@ -732,6 +733,107 @@ static void TestOcclusionInEngine( Rig& rig, SoundId noise )
     rig.engine.GetOcclusion()->ClearWorld();
 }
 
+// A closed box room, L x W x H metres, every surface facing inwards, one material.
+static std::shared_ptr<geo::World> BoxRoom( float lm, float wm, float hm )
+{
+    const float L = lm / kMetresPerUnit, W = wm / kMetresPerUnit, H = hm / kMetresPerUnit;
+    auto w = std::make_shared<geo::World>();
+    w->surfaces = { "room" };
+    w->surfaceMaterial = { 0 };
+    const std::vector<std::vector<Vec3>> quads = {
+        { { 0, 0, 0 }, { L, 0, 0 }, { L, W, 0 }, { 0, W, 0 } },   // floor, facing up
+        { { 0, 0, H }, { 0, W, H }, { L, W, H }, { L, 0, H } },   // ceiling, facing down
+        { { 0, 0, 0 }, { 0, W, 0 }, { 0, W, H }, { 0, 0, H } },   // x = 0, facing +x
+        { { L, 0, 0 }, { L, 0, H }, { L, W, H }, { L, W, 0 } },   // x = L, facing -x
+        { { 0, 0, 0 }, { 0, 0, H }, { L, 0, H }, { L, 0, 0 } },   // y = 0, facing +y
+        { { 0, W, 0 }, { L, W, 0 }, { L, W, H }, { 0, W, H } },   // y = W, facing -y
+    };
+    for ( const auto& q : quads ) w->mesh.AddPolygon( q, 0 );
+    w->mins = { 0, 0, 0 };
+    w->maxs = { L, W, H };
+    return w;
+}
+
+static void TestReverbSabine( Rig& rig )
+{
+    std::printf( "room reverb against Sabine\n" );
+    struct Room { float l, w, h, alpha; int rays, bounces; float duration; };
+    const Room rooms[] = { { 10, 8, 4, 0.20f, 16384, 64, 3.0f }, { 10, 8, 4, 0.10f, 16384, 64, 3.0f }, { 6, 5, 3, 0.25f, 16384, 64, 3.0f },
+                           { 20, 15, 8, 0.15f, 16384, 64, 3.0f }, { 10, 8, 4, 0.20f, 4096, 64, 2.0f }, { 10, 8, 4, 0.10f, 2048, 64, 2.0f } };   // the last two: in-game settings
+    for ( const Room& r : rooms )
+    {
+        Reflections refl;
+        std::string error;
+        if ( !refl.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false ) )
+        {
+            Check( false, "reflections start: " + error );
+            return;
+        }
+        ReflectionSettings s;
+        s.rays = r.rays;
+        s.bounces = r.bounces;
+        s.duration = r.duration;
+        s.transition = 1.0f;
+        refl.SetSettings( s );
+        AcousticMaterial m;
+        m.name = "room";
+        for ( int b = 0; b < 3; b++ ) { m.absorption[ b ] = r.alpha; m.transmission[ b ] = 0.0f; }
+        m.scattering = 0.5f;
+        ListenerState l;
+        l.position = { r.l * 0.43f / kMetresPerUnit, r.w * 0.55f / kMetresPerUnit, r.h * 0.45f / kMetresPerUnit };
+        float rt[ 3 ] = { 0, 0, 0 };
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = refl.SimulateNow( BoxRoom( r.l, r.w, r.h ), { m }, l, rt, error );
+        const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+        const double v = double( r.l ) * r.w * r.h;
+        const double area = 2.0 * ( double( r.l ) * r.w + double( r.l ) * r.h + double( r.w ) * r.h );
+        const double sabine = 0.161 * v / ( area * r.alpha );
+        const double err = ( rt[ 1 ] - sabine ) / sabine;
+        // Play the click through the reverb as the audio thread would.
+        float win[ 6 ] = {};
+        refl.RequestImpulse();
+        std::vector<float> silence( 256, 0.0f ), outL( 256 ), outR( 256 );
+        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) refl.Process( silence.data(), outL.data(), outR.data(), l );
+        if ( refl.ImpulseResult( win ) )
+            std::printf( "    click energy by window (dB): %.1f %.1f %.1f %.1f %.1f %.1f\n", win[ 0 ], win[ 1 ], win[ 2 ], win[ 3 ], win[ 4 ], win[ 5 ] );
+        Check( ok && std::fabs( err ) <= 0.25,
+               Fmt( "%.0f m3 room, absorption %.2f: RT60 %.2f s, Sabine %.2f s", v, r.alpha, rt[ 1 ], sabine ) + Fmt( " (%+.0f %%, simulated in %.0f ms)", err * 100.0, ms ) );
+        refl.Shutdown();
+    }
+}
+
+static void TestReverbInEngine( Rig& rig, SoundId click )
+{
+    std::printf( "reverb in the engine\n" );
+    Reflections* refl = rig.engine.GetReflections();
+    if ( !refl ) { Check( false, "the engine has reflections" ); return; }
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = true; s.airAbsorption = true; } );
+    ListenerState l;
+    l.position = { 200, 160, 70 };
+    rig.engine.SetListener( l );
+    AcousticMaterial m;
+    m.name = "room";
+    for ( int b = 0; b < 3; b++ ) { m.absorption[ b ] = 0.1f; m.transmission[ b ] = 0.0f; }
+    m.scattering = 0.5f;
+    refl->SetWorld( BoxRoom( 10, 8, 4 ), { m } );
+    for ( int i = 0; i < 300 && !refl->Active(); i++ ) std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
+    Check( refl->Active(), "the reverb runs once the room is loaded" );
+    rig.engine.SetListener( l );   // the game thread collects the results once a frame
+
+    PlayParams p; p.sound = click; p.position = { 260, 160, 70 };
+    rig.engine.Play( p );
+    const auto out = rig.Render( 1.5f );
+    const size_t f50 = size_t( rig.rate ) / 20;
+    const double early = Rms( std::vector<float>( out.begin(), out.begin() + f50 * 2 ), 0 );
+    const double tail = Rms( std::vector<float>( out.begin() + size_t( rig.rate ) * 2 * 3 / 10, out.begin() + size_t( rig.rate ) * 2 * 6 / 10 ), 0 );
+    Check( tail > 1e-5, Fmt( "a click in a hard room rings on: level 0.3-0.6 s after it is %.1f dB below the click", Db( early ) - Db( tail ) ) );
+    Check( PeakAbs( out ) < 1.0, "and the output stays under full scale" );
+    refl->ClearWorld();
+    rig.Render( 0.2f );
+    const auto after = rig.Render( 0.5f );
+    Check( PeakAbs( after ) < 1e-6, "with the room cleared the reverb stops" );
+}
+
 // Runs on a real map when the GMod install is there (skipped otherwise).
 static void TestMapGeometry()
 {
@@ -859,6 +961,8 @@ int main( int argc, char** argv )
     TestVoices( rig, shortNoise );
     TestVoiceStealing( rig, noise );
     TestOcclusionInEngine( rig, noise );
+    TestReverbSabine( rig );
+    TestReverbInEngine( rig, clickId );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

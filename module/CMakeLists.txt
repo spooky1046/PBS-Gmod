@@ -41,6 +41,8 @@ add_library(pbs_engine STATIC
     src/geometry/world.cpp
     src/acoustics/occlusion.h
     src/acoustics/occlusion.cpp
+    src/acoustics/reflections.h
+    src/acoustics/reflections.cpp
 )
 target_include_directories(pbs_engine PUBLIC src ${STEAMAUDIO_DIR}/include ${THIRD_PARTY}/miniaudio)
 target_compile_definitions(pbs_engine PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
