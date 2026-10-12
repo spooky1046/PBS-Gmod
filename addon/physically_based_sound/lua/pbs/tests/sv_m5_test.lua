@@ -45,6 +45,7 @@ local function FindSpots( want, around )
 end
 
 local spots
+local m5prop
 
 net.Receive( "pbs_m5", function( _, ply )
 	local cmd = net.ReadString()
@@ -55,6 +56,21 @@ net.Receive( "pbs_m5", function( _, ply )
 			net.WriteUInt( #spots.indoor, 8 )
 			net.WriteUInt( #spots.outdoor, 8 )
 		net.Send( ply )
+	elseif ( cmd == "prop" ) then
+		-- A big slab of a door, frozen, at eye height in front of the player, facing them.
+		local eye = ply:EyePos()
+		local fwd = Angle( 0, ply:EyeAngles().y, 0 ):Forward()
+		local prop = ents.Create( "prop_physics" )
+		prop:SetModel( "models/props_lab/blastdoor001c.mdl" )
+		prop:SetPos( eye + fwd * 150 - Vector( 0, 0, 40 ) )
+		prop:SetAngles( Angle( 0, ply:EyeAngles().y + 90, 0 ) )
+		prop:Spawn()
+		local phys = prop:GetPhysicsObject()
+		if ( IsValid( phys ) ) then phys:EnableMotion( false ) end
+		prop:SetNWBool( "pbs_m5_prop", true )
+		m5prop = prop
+	elseif ( cmd == "prop_move" and IsValid( m5prop ) ) then
+		m5prop:SetPos( m5prop:GetPos() + Angle( 0, ply:EyeAngles().y, 0 ):Right() * 600 )
 	elseif ( cmd == "go" ) then
 		local kind, i = net.ReadString(), net.ReadUInt( 8 )
 		local p = spots and spots[ kind ] and spots[ kind ][ i ]

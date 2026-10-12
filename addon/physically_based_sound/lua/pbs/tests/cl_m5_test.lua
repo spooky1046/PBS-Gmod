@@ -64,6 +64,34 @@ local function Run()
 	Write( { phase = "reverb", indoorMid = Mean( summary.indoor ), outdoorMid = Mean( summary.outdoor ), indoor = summary.indoor, outdoor = summary.outdoor,
 		rays = GetConVar( "pbs_reverb_rays" ):GetInt(), bounces = GetConVar( "pbs_reverb_bounces" ):GetInt(), rate = GetConVar( "pbs_reverb_rate" ):GetFloat() } )
 
+	-- Experimental props: a big slab between you and a spot blocks it; moved aside, it doesn't.
+	if ( config.props != false ) then
+		RunConsoleCommand( "pbs_props", "1" )
+		Wait( 0.5 )
+		net.Start( "pbs_m5" ) net.WriteString( "prop" ) net.SendToServer()
+		local prop
+		WaitFor( function()
+			for _, e in ipairs( ents.FindByClass( "prop_physics" ) ) do
+				if ( e:GetNWBool( "pbs_m5_prop" ) ) then prop = e return true end
+			end
+		end, 5 )
+		if ( IsValid( prop ) ) then
+			local tracked = WaitFor( function() return PBS.Map.objects[ prop:EntIndex() ] != nil end, 3 )
+			local eye = LocalPlayer():EyePos()
+			local centre = prop:WorldSpaceCenter()
+			local target = centre + ( centre - eye ):GetNormalized() * 100
+			Wait( 0.5 )
+			local blocked = PBS.module.OcclusionCompute( eye.x, eye.y, eye.z, target.x, target.y, target.z )
+			net.Start( "pbs_m5" ) net.WriteString( "prop_move" ) net.SendToServer()
+			Wait( 1 )
+			local clear = PBS.module.OcclusionCompute( eye.x, eye.y, eye.z, target.x, target.y, target.z )
+			Write( { phase = "props", tracked = tracked, blocked = blocked, clear = clear, reverbObjects = PBS.module.ReverbStats().objects } )
+		else
+			Write( { phase = "props", error = "no prop" } )
+		end
+		RunConsoleCommand( "pbs_props", "0" )
+	end
+
 	-- Sound around corners (experimental): bake, then sounds behind walls near the listener.
 	if ( config.pathing != false ) then
 		local was = GetConVar( "pbs_pathing" ):GetString()

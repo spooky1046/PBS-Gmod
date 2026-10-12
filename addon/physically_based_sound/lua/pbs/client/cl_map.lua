@@ -24,6 +24,7 @@ local cv = {
 	pathing = CreateClientConVar( "pbs_pathing", "0", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
 	pathingForce = CreateClientConVar( "pbs_pathing_force", "0", false, false, "Tests: pathing on for this session without changing the saved setting." ),
+	props = CreateClientConVar( "pbs_props", "0", true, false, "Experimental: physics props (crates, barrels, contraption parts) block and reflect sound." ),
 }
 
 -- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
@@ -77,6 +78,7 @@ end
 for name, c in pairs( cv ) do
 	if ( name != "auto" ) then cvars.AddChangeCallback( c:GetName(), function() Map.PushSettings() end, "pbs_map" ) end
 end
+cvars.AddChangeCallback( "pbs_props", function() if ( Map.state.phase == "active" ) then Map.RefreshObjects() end end, "pbs_map_props" )
 
 --
 -- Reading the BSP
@@ -303,6 +305,14 @@ local function Pose( ent )
 	return ent:GetPos(), ent:GetAngles()
 end
 
+-- Experimental props: only ones big enough to matter, and not too many (each one that moves
+-- is rebuilt in the reverb scene).
+local MAX_PROPS = 96
+local function IsProp( ent )
+	local c = ent:GetClass()
+	return ( c == "prop_physics" or c == "prop_physics_multiplayer" ) and ent:BoundingRadius() >= 24
+end
+
 local function Track( ent )
 	if ( !IsValid( ent ) or Map.state.phase != "active" ) then return end
 	local index = ent:EntIndex()
@@ -313,18 +323,25 @@ local function Track( ent )
 	if ( brush ) then
 		if ( !Map.dynamicModels or !Map.dynamicModels[ brush ] ) then return end
 		PBS.module.ObjectModel( index, brush, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
-	elseif ( ent:GetClass() == "prop_door_rotating" ) then
+	elseif ( ent:GetClass() == "prop_door_rotating" or ( cv.props:GetBool() and IsProp( ent ) and Map.propCount < MAX_PROPS ) ) then
 		local h = Map.ModelHulls( model, 6 )
 		if ( !h ) then return end
 		PBS.module.ObjectHulls( index, PBS.Materials.IndexOfSurfaceProp( h.surface ), h.hulls, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+		if ( ent:GetClass() != "prop_door_rotating" ) then Map.propCount = Map.propCount + 1 end
 	else
 		return
 	end
 	Map.objects[ index ] = { ent = ent, pos = pos, ang = ang }
 end
 
+Map.propCount = 0
+
 function Map.RefreshObjects()
+	if ( PBS.module and PBS.module.ObjectRemove ) then
+		for index in pairs( Map.objects or {} ) do PBS.module.ObjectRemove( index ) end
+	end
 	Map.objects = {}
+	Map.propCount = 0
 	Map.dynamicModels = {}
 	for _, m in ipairs( ( Map.state.stats and Map.state.stats.dynamic ) or {} ) do Map.dynamicModels[ m ] = true end
 	for _, ent in ipairs( ents.GetAll() ) do Track( ent ) end
@@ -337,17 +354,23 @@ hook.Add( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
 	local index = ent:EntIndex()
 	if ( Map.objects[ index ] ) then
 		Map.objects[ index ] = nil
+		if ( IsProp( ent ) ) then Map.propCount = math.max( 0, Map.propCount - 1 ) end
 		if ( PBS.module and PBS.module.ObjectRemove ) then PBS.module.ObjectRemove( index ) end
 	end
 end )
 
+-- Moving objects are sent at most 20 times a second each, and only when they moved by more
+-- than half a unit or turned by more than half a degree.
 hook.Add( "Think", "pbs_map_objects", function()
+	local now = SysTime()
 	for index, o in pairs( Map.objects ) do
 		local ent = o.ent
-		if ( IsValid( ent ) ) then
+		if ( IsValid( ent ) and now >= ( o.next or 0 ) ) then
 			local pos, ang = Pose( ent )
-			if ( pos != o.pos or ang != o.ang ) then
+			local da = ang - o.ang
+			if ( pos:DistToSqr( o.pos ) > 0.25 or math.abs( math.NormalizeAngle( da.p ) ) + math.abs( math.NormalizeAngle( da.y ) ) + math.abs( math.NormalizeAngle( da.r ) ) > 0.5 ) then
 				o.pos, o.ang = pos, ang
+				o.next = now + 0.05
 				PBS.module.ObjectMove( index, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
 			end
 		end
