@@ -426,11 +426,26 @@ namespace pbs
         }
         if ( !settings.enabled ) return;
 
-        // Sources follow the voices: added when they start, removed when they end.
+        // Sources follow the voices: added when they start, removed when they end, and a new
+        // voice in a slot gets a fresh source (see m_pathGeneration).
         bool changed = false, any = false;
         for ( int i = 0; i < m_slots; i++ )
         {
             const bool want = inputs[ size_t( i ) ].active;
+            if ( want && m_pathGeneration[ size_t( i ) ] != inputs[ size_t( i ) ].generation )
+            {
+                if ( m_pathAdded[ size_t( i ) ] ) iplSourceRemove( m_pathSources[ size_t( i ) ], m_simulator );
+                m_pathAdded[ size_t( i ) ] = 0;
+                iplSourceRelease( &m_pathSources[ size_t( i ) ] );
+                IPLSourceSettings ps{};
+                ps.flags = IPL_SIMULATIONFLAGS_PATHING;
+                if ( iplSourceCreate( m_simulator, &ps, &m_pathSources[ size_t( i ) ] ) != IPL_STATUS_SUCCESS ) m_pathSources[ size_t( i ) ] = nullptr;
+                m_pathGeneration[ size_t( i ) ] = inputs[ size_t( i ) ].generation;
+                m_lastPath[ size_t( i ) ] = LastPath{};
+                m_pathSlots[ i ].valid = false;
+                changed = true;
+            }
+            if ( want && !m_pathSources[ size_t( i ) ] ) continue;
             if ( want && !m_pathAdded[ size_t( i ) ] ) { iplSourceAdd( m_pathSources[ size_t( i ) ], m_simulator ); m_pathAdded[ size_t( i ) ] = 1; changed = true; }
             if ( !want && m_pathAdded[ size_t( i ) ] )
             {
@@ -461,7 +476,7 @@ namespace pbs
         for ( int i = 0; i < m_slots; i++ )
         {
             const PathInput& p = inputs[ size_t( i ) ];
-            if ( !p.active ) continue;
+            if ( !p.active || !m_pathAdded[ size_t( i ) ] ) continue;
             m_callbackData[ size_t( i ) ] = { p.level, &m_workerDistance };
             IPLSimulationInputs in{};
             in.flags = IPL_SIMULATIONFLAGS_PATHING;
@@ -493,14 +508,34 @@ namespace pbs
         for ( int i = 0; i < m_slots; i++ )
         {
             const PathInput& p = inputs[ size_t( i ) ];
-            if ( !p.active ) continue;
+            if ( !p.active || !m_pathAdded[ size_t( i ) ] ) continue;
             IPLSimulationOutputs out{};
             iplSourceGetOutputs( m_pathSources[ size_t( i ) ], IPL_SIMULATIONFLAGS_PATHING, &out );
+            float values[ 7 ];
+            for ( int k = 0; k < 3; k++ ) values[ k ] = out.pathing.eqCoeffs[ k ];
+            for ( int k = 0; k < 4; k++ ) values[ 3 + k ] = out.pathing.shCoeffs ? out.pathing.shCoeffs[ k ] : 0.0f;
+
+            // Frozen while things moved: Steam Audio found no path and kept the old one.
+            LastPath& last = m_lastPath[ size_t( i ) ];
+            const Vec3 ds = p.position - last.source, dl = listener.position - last.listener;
+            const bool moved = Dot( ds, ds ) > 16.0f * 16.0f || Dot( dl, dl ) > 16.0f * 16.0f;
+            const bool same = last.has && std::memcmp( values, last.values, sizeof( values ) ) == 0;
+            if ( !same ) last.stale = false;        // fresh data
+            else if ( moved ) last.stale = true;    // moved, nothing changed: no path any more
+            if ( !last.has || !same || moved )
+            {
+                std::memcpy( last.values, values, sizeof( values ) );
+                last.source = p.position;
+                last.listener = listener.position;
+                last.has = true;
+            }
+            if ( last.stale ) values[ 3 ] = values[ 4 ] = values[ 5 ] = values[ 6 ] = 0.0f;
+
             PathSlot& s = m_pathSlots[ i ];
             s.valid.store( false, std::memory_order_relaxed );
             s.generation.store( p.generation, std::memory_order_relaxed );
-            for ( int k = 0; k < 3; k++ ) s.eq[ k ].store( out.pathing.eqCoeffs[ k ], std::memory_order_relaxed );
-            for ( int k = 0; k < 4; k++ ) s.sh[ k ].store( out.pathing.shCoeffs ? out.pathing.shCoeffs[ k ] : 0.0f, std::memory_order_relaxed );
+            for ( int k = 0; k < 3; k++ ) s.eq[ k ].store( values[ k ], std::memory_order_relaxed );
+            for ( int k = 0; k < 4; k++ ) s.sh[ k ].store( values[ 3 + k ], std::memory_order_relaxed );
             s.valid.store( true, std::memory_order_release );
         }
     }

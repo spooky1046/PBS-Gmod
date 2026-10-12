@@ -96,6 +96,8 @@ namespace pbs
         m_pathSlots = std::make_unique<PathSlot[]>( size_t( m_slots ) );
         m_pathInputs.assign( size_t( m_slots ), PathInput{} );
         m_pathAdded.assign( size_t( m_slots ), 0 );
+        m_pathGeneration.assign( size_t( m_slots ), 0 );
+        m_lastPath.assign( size_t( m_slots ), LastPath{} );
         m_callbackData.assign( size_t( m_slots ), PathCallbackData{} );
         m_pathSources.assign( size_t( m_slots ), nullptr );
         for ( int i = 0; i < m_slots; i++ )

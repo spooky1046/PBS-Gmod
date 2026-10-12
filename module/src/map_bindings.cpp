@@ -803,6 +803,9 @@ namespace pbs
             LUA->PushString( s.error.c_str() );       LUA->SetField( -2, "error" );
             LUA->PushString( s.cacheNote.c_str() );   LUA->SetField( -2, "cacheNote" );
             LUA->PushBool( Refl()->PathingReady() );  LUA->SetField( -2, "ready" );
+            LUA->PushNumber( s.tileX );               LUA->SetField( -2, "tileX" );
+            LUA->PushNumber( s.tileY );               LUA->SetField( -2, "tileY" );
+            LUA->PushNumber( s.tileZ );               LUA->SetField( -2, "tileZ" );
             return 1;
         }
 

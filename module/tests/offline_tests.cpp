@@ -1177,7 +1177,7 @@ static void TestMapGeometry()
         shared->surfaceMaterial.assign( shared->surfaces.size(), 0 );
         Reflections refl;
         std::string e2;
-        refl.Init( bakeRig.engine.Context(), bakeRig.engine.Hrtf(), bakeRig.rate, 256, e2, false, 4 );
+        refl.Init( bakeRig.engine.Context(), bakeRig.engine.Hrtf(), bakeRig.rate, 256, e2, false, 16 );
         PathingSettings ps;
         ps.enabled = true;
         const char* spacing = std::getenv( "PBS_TEST_MAP_BAKE_SPACING" );
@@ -1195,6 +1195,32 @@ static void TestMapGeometry()
         const BakeStatus bakeStatus = refl.GetBakeStatus();
         std::printf( "    bake %s: %d probes in %.1f s %s\n", ok ? "ok" : "FAILED", bakeStatus.probes,
                      std::chrono::duration<double>( std::chrono::steady_clock::now() - b0 ).count(), e2.c_str() );
+        if ( ok )
+        {
+            // Sounds behind walls from the listener: do they get paths?
+            refl.SetDistanceSettings( DistanceSettings{} );
+            std::mt19937 r2( 11 );
+            std::uniform_real_distribution<float> dx( -1500, 1500 ), dz( -100, 200 );
+            const Vec3 ear = l.position;
+            int tried = 0, withPath = 0, slot = 0;
+            for ( int i = 0; i < 2000 && tried < 12; i++ )
+            {
+                const Vec3 p{ ear.x + dx( r2 ), ear.y + dx( r2 ), ear.z + dz( r2 ) };
+                if ( shared->InsideBlockingSolid( p ) || shared->FirstHit( ear, p ) >= 1.0f ) continue;
+                tried++;
+                refl.SetPathSource( uint32_t( slot ), 1, p, 85 );
+                refl.RunPathingNow();
+                if ( std::getenv( "PBS_PATH_TWICE" ) ) refl.RunPathingNow();
+                PathResult pr;
+                const bool got = refl.PathResultFor( uint32_t( slot ), 1, pr );
+                if ( got && pr.sh[ 0 ] > 0.0f ) withPath++;
+                std::printf( "      sound %.0f %.0f %.0f (%.0f units away): %s W %.4f eq %.2f %.2f %.2f\n", p.x, p.y, p.z,
+                             std::sqrt( Dot( p - ear, p - ear ) ), got ? "result" : "none", pr.sh[ 0 ], pr.eq[ 0 ], pr.eq[ 1 ], pr.eq[ 2 ] );
+                refl.ClearPathSource( uint32_t( slot ) );
+                slot = ( slot + 1 ) % ( std::getenv( "PBS_PATH_UNIQUE" ) ? 16 : 4 );
+            }
+            std::printf( "    %d of %d sounds behind walls have a path\n", withPath, tried );
+        }
         refl.Shutdown();
     }
 }

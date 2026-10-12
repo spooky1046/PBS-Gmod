@@ -260,6 +260,13 @@ namespace pbs
         std::vector<PathInput> m_pathInputs;              // guarded by m_mutex
         std::vector<IPLSource> m_pathSources;             // worker
         std::vector<char> m_pathAdded;                    // worker
+        // Per slot (worker): which voice the Steam Audio source belongs to, and the last
+        // result with where it was computed. Steam Audio leaves a source's previous result in
+        // place when it finds no path, so a new voice gets a fresh source, and a result that
+        // doesn't change while the sound or listener moves is treated as "no path".
+        std::vector<uint16_t> m_pathGeneration;
+        struct LastPath { float values[ 7 ] = {}; Vec3 source, listener; bool has = false; bool stale = false; };
+        std::vector<LastPath> m_lastPath;
         std::vector<PathCallbackData> m_callbackData;     // worker
         DistanceSettings m_distance;                      // guarded
         DistanceSettings m_workerDistance;                // worker copy, read by the callback

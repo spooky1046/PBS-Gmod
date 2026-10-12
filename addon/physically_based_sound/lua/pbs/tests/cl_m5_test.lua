@@ -71,14 +71,23 @@ local function Run()
 		local baked = WaitFor( function() local b = PBS.module.BakeStatus() return b.ready or b.phase == "failed" end, config.bakeTimeout or 600 )
 		local b = PBS.module.BakeStatus()
 		Write( { phase = "bake", ready = b.ready, probes = b.probes, seconds = b.seconds, fromCache = b.fromCache, error = b.error, cacheNote = b.cacheNote, timedOut = !baked } )
-		if ( b.ready ) then
+		if ( b.ready and spotCounts.indoor > 0 ) then
+			-- Indoors, where walls are close: back to the first indoor spot, let its tile bake.
+			net.Start( "pbs_m5" ) net.WriteString( "go" ) net.WriteString( "indoor" ) net.WriteUInt( 1, 8 ) net.SendToServer()
+			Wait( 2 )
+			WaitFor( function() local s2 = PBS.module.BakeStatus() return s2.ready and s2.phase == "ready" end, config.bakeTimeout or 600 )
+			local b2 = PBS.module.BakeStatus()
+			Write( { phase = "bake_indoor", probes = b2.probes, seconds = b2.seconds, fromCache = b2.fromCache, tile = { b2.tileX, b2.tileY, b2.tileZ } } )
 			local eye = LocalPlayer():EyePos()
 			local MASK = bit.bor( CONTENTS_SOLID, CONTENTS_WINDOW )
 			local tried, withPath, turned, samples = 0, 0, 0, {}
 			for _ = 1, 400 do
 				if ( tried >= ( config.pathSounds or 12 ) ) then break end
-				local p = eye + Vector( math.Rand( -1500, 1500 ), math.Rand( -1500, 1500 ), math.Rand( -100, 200 ) )
-				if ( bit.band( util.PointContents( p ), MASK ) == 0 and util.TraceLine( { start = eye, endpos = p, mask = MASK } ).Hit ) then
+				-- On the floor near the listener (where people and NPCs make sounds), out of sight.
+				local top = eye + Vector( math.Rand( -1200, 1200 ), math.Rand( -1200, 1200 ), 100 )
+				local down = util.TraceLine( { start = top, endpos = top - Vector( 0, 0, 600 ), mask = MASK } )
+				local p = down.HitPos + Vector( 0, 0, 48 )
+				if ( down.Hit and !down.StartSolid and bit.band( util.PointContents( p ), MASK ) == 0 and util.TraceLine( { start = eye, endpos = p, mask = MASK } ).Hit ) then
 					tried = tried + 1
 					local h = PBS.Engine.Play( "ambient/machines/machine1_hit1.wav", p, nil, { level = 85, volume = 0.001, loop = true } )
 					Wait( 0.6 )
