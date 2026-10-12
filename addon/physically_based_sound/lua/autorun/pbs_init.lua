@@ -26,6 +26,7 @@ AddCSLuaFile( "pbs/tests/cl_impact_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_drop6_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_removal_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_adapters_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_partials_test.lua" )
 
 PBS = PBS or {}
 PBS.VERSION = "0.6.1-m6"
@@ -55,6 +56,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_drop6_test.lua" )
 	include( "pbs/tests/cl_removal_test.lua" )
 	include( "pbs/tests/cl_adapters_test.lua" )
+	include( "pbs/tests/cl_partials_test.lua" )
 else
 	include( "pbs/server/sv_impacts.lua" )
 	include( "pbs/server/sv_ringing.lua" )
@@ -71,4 +73,5 @@ else
 	include( "pbs/tests/sv_compat_test.lua" )
 	include( "pbs/tests/sv_removal_test.lua" )
 	include( "pbs/tests/sv_adapters_test.lua" )
+	include( "pbs/tests/sv_partials_test.lua" )
 end
