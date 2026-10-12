@@ -64,7 +64,27 @@ local function Survey( addon, key )
 	Write( { kind = "addon", addon = key, title = addon.title, wsid = addon.wsid, mounted = addon.mounted, luaFiles = files, soundLines = total } )
 end
 
+-- Whole files, for the adapters (config.dump: Lua paths as the game sees them, "lua/...").
+local function Dump( paths )
+	for _, path in ipairs( paths or {} ) do
+		local text = file.Read( path, "GAME" ) or file.Read( string.sub( path, 5 ), "LUA" )
+		file.CreateDir( "pbs_test/compat_dump" )
+		local name = string.gsub( path, "/", "__" ) .. ".txt"
+		file.Write( "pbs_test/compat_dump/" .. name, text or "(not found)" )
+		Write( { kind = "dumped", path = path, bytes = text and #text or -1 } )
+	end
+end
+
 hook.Add( "InitPostEntity", "pbs_compat_test", function()
+	local config = util.JSONToTable( file.Read( CONFIG, "DATA" ) or "" ) or {}
+	if ( config.dump ) then
+		timer.Simple( 2, function()
+			Dump( config.dump )
+			Write( { kind = "done" } )
+			file.Write( "pbs_test/compat_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
+		end )
+		return
+	end
 	timer.Simple( 5, function()
 		local seen = {}
 		for _, addon in ipairs( engine.GetAddons() ) do

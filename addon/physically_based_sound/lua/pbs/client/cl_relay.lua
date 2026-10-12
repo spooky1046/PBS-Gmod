@@ -66,6 +66,11 @@ local function StopSoundRecord( s, fade )
 		C.reemitting = true
 		s.ent:StopSound( s.name )
 		C.reemitting = false
+	elseif ( s.vanilla and s.entIndex ) then
+		-- The entity is gone: stop the copy by its index, as the server does for its vanilla copies.
+		C.reemitting = true
+		EmitSound( s.name, s.pos or vector_origin, s.entIndex, s.chan or CHAN_AUTO, 0, 75, 4 --[[ SND_STOP ]], 100 )
+		C.reemitting = false
 	end
 	stats.stops = stats.stops + 1
 end
@@ -83,6 +88,11 @@ local function Trace( what, name, entIndex )
 	if ( Relay.trace ) then Relay.trace( what, name, entIndex ) end
 end
 
+function Relay.IsExplosion( name )
+	local lower = string.lower( name or "" )
+	return string.find( lower, "explo", 1, true ) or string.find( lower, "nuclear", 1, true ) or string.find( lower, "nuke", 1, true ) or string.find( lower, "blast", 1, true )
+end
+
 local function PlayRelayed( e, name )
 	local key = e.ent .. "|" .. name
 	if ( recentLocal[ key ] and SysTime() - recentLocal[ key ] < DEDUPE_WINDOW ) then
@@ -93,6 +103,7 @@ local function PlayRelayed( e, name )
 
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
+	if ( PBS.Compat and ( e.level or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( e.pos ) end
 	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent } )
 
 	if ( why == "busy" ) then
@@ -109,7 +120,7 @@ local function PlayRelayed( e, name )
 		C.reemitting = true
 		EmitSound( name, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
 		C.reemitting = false
-		relayed[ e.inst ] = { vanilla = true, ent = ent, name = name, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
+		relayed[ e.inst ] = { vanilla = true, ent = ent, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
 		stats.vanillaFallback = stats.vanillaFallback + 1
 		Trace( "fallback", name, e.ent )
 	end
@@ -211,9 +222,23 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 		Trace( "engine_loop", name, entIndex )
 		return
 	end
+	-- Addon stand-ins for what PBS simulates (sh_compat.lua).
+	if ( PBS.Compat and PBS.Compat.DropForPBS( data ) ) then
+		Trace( "compat_drop", name, entIndex )
+		return false
+	end
 
 	local ent = data.Entity
-	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), IsValid( ent ) and ent:GetVelocity() or nil,
+	local pos, fixed = PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), false
+	-- A bomb pack's blast reaching you (sh_compat.lua): from where the explosion was, not your head.
+	if ( PBS.Compat and PBS.Compat.inBlast and ent == LocalPlayer() ) then
+		local eye = LocalPlayer():EyePos()
+		local dir = PBS.Compat.BlastDirection( eye )
+		if ( dir ) then pos, fixed = eye + dir * 60, true end
+		Trace( dir and "blast_directed" or "blast_undirected", name, entIndex )
+	end
+	if ( PBS.Compat and ( data.SoundLevel or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( pos ) end
+	local handle, why = PBS.Engine.Play( name, pos, IsValid( ent ) and !fixed and ent:GetVelocity() or nil,
 		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent } )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
@@ -226,7 +251,7 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	local old = locals[ key ]
 	if ( old and data.Channel != CHAN_STATIC ) then StopSoundRecord( old, 0.02 ) end
 	local ends = SoundEnds( name, data.Pitch )
-	locals[ key ] = { handle = handle, ent = ent, name = name, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime() }
+	locals[ key ] = { handle = handle, ent = ent, name = name, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime(), fixed = fixed }
 	recentLocal[ key ] = SysTime()
 	stats.localTaken = stats.localTaken + 1
 	return false
@@ -244,10 +269,19 @@ function C.OnPatchStop( patch, fade )
 	end
 end
 
+-- An entity removed while its sound plays: one-shots play on where it was, as in vanilla (a
+-- bomb plays its explosion and removes itself at once; removal test, 2026-10-12: vanilla kept
+-- the explosion going, PBS had cut it). Loops stop: vanilla would leave them playing forever.
 hook.Add( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
 	if ( fullUpdate ) then return end
-	for id, s in pairs( relayed ) do if ( s.ent == ent ) then StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end end
-	for key, s in pairs( locals ) do if ( s.ent == ent ) then StopSoundRecord( s, 0.05 ) locals[ key ] = nil end end
+	for id, s in pairs( relayed ) do
+		-- (A vanilla copy played while the file was still loading: whether it loops is known by now.)
+		local loops = s.lifecycle or s.ends == math.huge or ( s.vanilla and PBS.Engine.Info( s.name ) and PBS.Engine.Info( s.name ).loops )
+		if ( s.ent == ent and loops ) then StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end
+	end
+	for key, s in pairs( locals ) do
+		if ( s.ent == ent and ( s.patch or s.ends == math.huge ) ) then StopSoundRecord( s, 0.05 ) locals[ key ] = nil end
+	end
 end )
 
 -- Follow moving entities, apply volume/pitch changes, forget finished one-shots.
@@ -257,7 +291,7 @@ hook.Add( "Think", "pbs_relay_update", function()
 		for k, s in pairs( tbl ) do
 			if ( now > s.ends ) then
 				tbl[ k ] = nil
-			elseif ( s.handle and IsValid( s.ent ) ) then
+			elseif ( s.handle and IsValid( s.ent ) and !s.fixed ) then
 				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ), s.ent:GetVelocity(), s.vol, s.pitch )
 			end
 		end

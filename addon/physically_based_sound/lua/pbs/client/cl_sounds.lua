@@ -238,6 +238,31 @@ function Sounds.PreloadWeapon( class )
 	return n
 end
 
+-- Scripted entities too (bombs, rockets, NPCs): their sounds load while they exist, so a bomb's
+-- explosion isn't played vanilla the first time (removal test: the first explosion fell back
+-- because the 4 s file wasn't loaded yet).
+local scannedEntities = {}
+hook.Add( "OnEntityCreated", "pbs_preload_entities", function( ent )
+	timer.Simple( 0, function()
+		if ( !IsValid( ent ) or !PBS.module ) then return end
+		local class = ent:GetClass()
+		if ( scannedEntities[ class ] ) then return end
+		scannedEntities[ class ] = true
+		local stored, names, seen, guard = scripted_ents.GetStored( class ), {}, {}, 0
+		while ( stored and guard < 8 ) do
+			Scan( stored.t or stored, 0, seen, names )
+			local base = ( stored.t or stored ).Base
+			stored = base and scripted_ents.GetStored( base ) or nil
+			guard = guard + 1
+		end
+		for name in pairs( names ) do
+			for _, wave in ipairs( Sounds.Waves( name ) ) do
+				if ( isstring( wave ) ) then Sounds.Get( ( Sounds.Parse( wave ) ) ) end
+			end
+		end
+	end )
+end )
+
 hook.Add( "Think", "pbs_preload_weapons", function()
 	local ply = LocalPlayer()
 	if ( !IsValid( ply ) ) then return end

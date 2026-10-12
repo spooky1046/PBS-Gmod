@@ -176,6 +176,12 @@ local function OnEmit( data )
 		if ( ready[ ply ] ) then pbsPlayers[ #pbsPlayers + 1 ] = ply else vanillaPlayers[ #vanillaPlayers + 1 ] = ply end
 	end
 	if ( #pbsPlayers == 0 ) then return end
+	-- Addon stand-ins for what PBS simulates (sh_compat.lua): players running PBS don't get them.
+	if ( PBS.Compat and PBS.Compat.DropForPBS( data ) ) then
+		if ( #vanillaPlayers > 0 ) then Reemit( data, pos, entIndex, vanillaPlayers ) end
+		stats.compatDropped = ( stats.compatDropped or 0 ) + 1
+		return false
+	end
 	-- Speech keeps a quiet vanilla copy for everyone (lip sync, captions), so with anyone
 	-- who doesn't run PBS in earshot it stays fully vanilla.
 	if ( speech and #vanillaPlayers > 0 ) then return end
@@ -248,12 +254,14 @@ function C.OnPatchStop( patch, fade )
 	if ( inst ) then StopInstance( inst, fade ) end
 end
 
+-- An entity removed while its sound plays: loops stop (vanilla would leave them playing
+-- forever), one-shots play on, as in vanilla (removal test, 2026-10-12).
 hook.Add( "EntityRemoved", "pbs_relay", function( ent )
 	local set = byEnt[ ent:EntIndex() ]
 	if ( !set ) then return end
 	for id in pairs( set ) do
 		local inst = instances[ id ]
-		if ( inst ) then StopInstance( inst, 0.05 ) end
+		if ( inst and Lifecycle( inst ) ) then StopInstance( inst, 0.05 ) end
 	end
 	byEnt[ ent:EntIndex() ] = nil
 end )
