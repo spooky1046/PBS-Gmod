@@ -212,10 +212,11 @@ LUA_FUNCTION( SoundInfo )
     LUA->PushBool( d->Loops() );                                    LUA->SetField( -2, "loops" );
     LUA->PushNumber( double( d->loopStart ) );                      LUA->SetField( -2, "loopStart" );
     LUA->PushNumber( double( d->loopEnd ) );                        LUA->SetField( -2, "loopEnd" );
+    LUA->PushNumber( d->bakedReverb );                              LUA->SetField( -2, "bakedReverb" );
     return 1;
 }
 
-// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay )
+// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay, lowShelfDb, highShelfDb, reverbSend, cabinExempt )
 //   -> handle (0 = not played), "ok" | "notready" | "notloaded" | "busy" | "queuefull"
 LUA_FUNCTION( Play )
 {
@@ -235,6 +236,10 @@ LUA_FUNCTION( Play )
     p.flags = uint32_t( OptNumber( LUA, 11, 0.0f ) );
     p.loop = LUA->IsType( 12, Type::Bool ) && LUA->GetBool( 12 );
     p.speedOfSoundDelay = LUA->IsType( 13, Type::Bool ) && LUA->GetBool( 13 );
+    p.lowShelfDb = std::clamp( OptNumber( LUA, 14, 0.0f ), -24.0f, 12.0f );
+    p.highShelfDb = std::clamp( OptNumber( LUA, 15, 0.0f ), -24.0f, 12.0f );
+    p.reverbSend = std::clamp( OptNumber( LUA, 16, 1.0f ), 0.0f, 4.0f );
+    p.cabinExempt = LUA->IsType( 17, Type::Bool ) && LUA->GetBool( 17 );
     pbs::PlayResult result;
     LUA->PushNumber( g_engine->Play( p, &result ) );
     static const char* const kResults[] = { "ok", "notready", "notloaded", "busy", "queuefull" };
@@ -248,6 +253,13 @@ LUA_FUNCTION( Update )
     if ( !g_engine ) return 0;
     const auto handle = pbs::VoiceHandle( LUA->CheckNumber( 1 ) );
     g_engine->Update( handle, CheckVec( LUA, 2 ), CheckVec( LUA, 5 ), OptNumber( LUA, 8, 1.0f ), OptNumber( LUA, 9, 1.0f ) );
+    return 0;
+}
+
+// pbs.EarRing( intensity 0..1 )
+LUA_FUNCTION( EarRing )
+{
+    if ( g_engine ) g_engine->EarRing( std::clamp( OptNumber( LUA, 1, 0.5f ), 0.0f, 1.0f ) );
     return 0;
 }
 
@@ -292,6 +304,10 @@ LUA_FUNCTION( SetSettings )
     s.dopplerAmount = std::clamp( FieldNumber( LUA, 1, "dopplerAmount", s.dopplerAmount ), 0.0f, 2.0f );
     s.hrtf = FieldBool( LUA, 1, "hrtf", s.hrtf );
     s.airAbsorption = FieldBool( LUA, 1, "airAbsorption", s.airAbsorption );
+    s.widthBoost = std::clamp( FieldNumber( LUA, 1, "widthBoost", s.widthBoost ), 0.0f, 1.0f );
+    s.heightBoost = std::clamp( FieldNumber( LUA, 1, "heightBoost", s.heightBoost ), 0.0f, 1.0f );
+    s.cabinMuffle = std::clamp( FieldNumber( LUA, 1, "cabinMuffle", s.cabinMuffle ), 0.0f, 1.0f );
+    s.ringToneLevel = std::clamp( FieldNumber( LUA, 1, "ringToneLevel", s.ringToneLevel ), 0.0f, 0.126f );
     s.distance.referenceMetres = std::clamp( FieldNumber( LUA, 1, "referenceMetres", s.distance.referenceMetres ), 0.1f, 50.0f );
     s.distance.levelCompression = std::clamp( FieldNumber( LUA, 1, "levelCompression", s.distance.levelCompression ), 0.0f, 1.0f );
     s.distance.rolloff = std::clamp( FieldNumber( LUA, 1, "rolloff", s.distance.rolloff ), 0.25f, 2.0f );
@@ -359,6 +375,8 @@ LUA_FUNCTION( Stats )
     LUA->PushNumber( s.limiterReductionDb );    LUA->SetField( -2, "limiterReductionDb" );
     LUA->PushNumber( s.deviceReroutes );        LUA->SetField( -2, "deviceReroutes" );
     LUA->PushNumber( s.deviceStops );           LUA->SetField( -2, "deviceStops" );
+    LUA->PushNumber( s.ring );                  LUA->SetField( -2, "ring" );
+    LUA->PushBool( s.listenerInWater );         LUA->SetField( -2, "listenerInWater" );
     LUA->PushBool( s.deviceRunning );           LUA->SetField( -2, "deviceRunning" );
     LUA->PushNumber( double( s.soundMemoryBytes ) ); LUA->SetField( -2, "soundMemoryBytes" );
     LUA->PushNumber( s.deviceLatencyMs );       LUA->SetField( -2, "deviceLatencyMs" );
@@ -474,7 +492,7 @@ GMOD_MODULE_OPEN()
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
         { "LoadSound", LoadSound }, { "LoadSoundNow", LoadSoundNow }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
-        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll },
+        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },

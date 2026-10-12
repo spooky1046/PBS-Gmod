@@ -17,6 +17,11 @@ local cv = {
 	calibration = CreateClientConVar( "pbs_calibration_db", "auto", true, false, "Loudness trim in dB that matches PBS to vanilla (auto = measured value)." ),
 	distanceScale = CreateClientConVar( "pbs_distance_scale", "1", true, false, "Make everything carry further (>1) or less far (<1).", 0.1, 10 ),
 	ab = CreateClientConVar( "pbs_ab", "0", false, false, "A/B: 0 = PBS, 1 = vanilla (for comparing).", 0, 1 ),
+	width = CreateClientConVar( "pbs_emphasis_side", "0", true, false, "Stronger left/right: a sound to the side gets quieter in the far ear (0 = natural, 1 = up to 9 dB).", 0, 1 ),
+	vehicle = CreateClientConVar( "pbs_vehicle_muffle", "0.7", true, false, "Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest).", 0, 1 ),
+	ringing = CreateClientConVar( "pbs_ear_ringing", "1", true, true, "Ear ringing after explosions, in PBS instead of the game's (0 = off, 1 = full).", 0, 1 ),
+	recorded = CreateClientConVar( "pbs_reverb_recorded", "1", true, false, "Less PBS reverb on sounds that already have echo recorded into them, so the two don't stack.", 0, 1 ),
+	height = CreateClientConVar( "pbs_emphasis_height", "0", true, false, "Stronger above/below: sounds above brighter, below duller (0 = natural, 1 = up to 6 dB).", 0, 1 ),
 }
 PBS.cvars = cv
 
@@ -62,10 +67,13 @@ local function PushSettings()
 		rolloff = AutoNumber( cv.rolloff, d.rolloff ),
 		distanceScale = cv.distanceScale:GetFloat(),
 		calibrationGain = 10 ^ ( AutoNumber( cv.calibration, defaultCalibrationDb ) / 20 ),
+		widthBoost = cv.width:GetFloat(),
+		heightBoost = cv.height:GetFloat(),
 	} )
 end
 
-for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db" } ) do
+for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db",
+	"pbs_emphasis_side", "pbs_emphasis_height" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 
@@ -142,6 +150,13 @@ hook.Add( "Think", "pbs_engine_state", function()
 		lastGain = gain
 	end
 
+	-- Closed vehicles.
+	local cabin = Engine.CabinMuffle( LocalPlayer() )
+	if ( cabin != Engine.cabin ) then
+		Engine.cabin = cabin
+		PBS.module.SetSettings( { cabinMuffle = cabin } )
+	end
+
 	-- Singleplayer pauses while the menu is open; multiplayer never pauses.
 	local paused = game.SinglePlayer() and gui.IsGameUIVisible()
 	if ( paused != lastPaused ) then
@@ -164,6 +179,61 @@ end )
 -- Playback API.
 --
 
+-- How a physics impact sounds from what hit and how hard (test drop 5 feedback): heavy objects
+-- get more low end, metal more highs ("sharper"), and hard, heavy and metal hits feed the
+-- reverb more, so their tail is heard longer. Returns low shelf dB, high shelf dB, reverb
+-- send and a volume factor.
+function Engine.ImpactTone( wave, level, mass )
+	local heavy = math.Clamp( math.log10( math.max( mass, 1 ) / 10 ) / math.log10( 25 ), 0, 1 )   -- 10 kg -> 0, 250 kg -> 1
+	local hard = math.Clamp( ( level - 80 ) / 20, 0, 1 )                                          -- level 80 -> 0, 100 -> 1
+	local metal = string.find( string.lower( wave ), "/metal/", 1, true ) != nil
+	local lowDb = 7 * heavy
+	local highDb = metal and ( 3 + 2 * hard ) or 1.5 * hard
+	local sendDb = 3 * hard + 3 * heavy + ( metal and 3 or 0 )
+	local gainDb = 3 * hard + ( metal and 2 or 0 )
+	return lowDb, highDb, 10 ^ ( sendDb / 20 ), 10 ^ ( gainDb / 20 )
+end
+
+-- Closed vehicles muffle what's outside them (plan A10). Seats and open vehicles (the HL2
+-- buggy and airboat, bikes, quads, boats) don't, and neither does a camera outside the vehicle
+-- (third person). Which vehicles count as closed is a guess from their class and model names,
+-- to be checked in play; pbs_vehicle_muffle sets how strong it is.
+local OPEN_WORDS = { "buggy", "airboat", "jalopy", "prisoner_pod", "chair", "seat", "bike", "quad", "atv", "jetski", "boat", "bicycle", "motor" }
+function Engine.CabinMuffle( ply )
+	if ( !IsValid( ply ) or !ply:InVehicle() or ply:ShouldDrawLocalPlayer() ) then return 0 end
+	local seat = ply:GetVehicle()
+	if ( !IsValid( seat ) ) then return 0 end
+	local car = IsValid( seat:GetParent() ) and seat:GetParent() or seat   -- simfphys, LVS, Glide: a seat on the car
+	if ( car == seat and seat:GetClass() == "prop_vehicle_prisoner_pod" ) then return 0 end   -- a plain seat
+	local text = string.lower( car:GetClass() .. " " .. ( car:GetModel() or "" ) )
+	for _, word in ipairs( OPEN_WORDS ) do
+		if ( string.find( text, word, 1, true ) ) then return 0 end
+	end
+	return cv.vehicle:GetFloat()
+end
+
+-- Sounds of the vehicle you sit in (its engine, horn, other seats) are inside the cabin.
+function Engine.PartOfMyVehicle( ent )
+	if ( !IsValid( ent ) ) then return false end
+	local ply = LocalPlayer()
+	if ( !IsValid( ply ) or !ply:InVehicle() ) then return false end
+	local seat = ply:GetVehicle()
+	local car = IsValid( seat ) and IsValid( seat:GetParent() ) and seat:GetParent() or seat
+	return ent == seat or ent == car or ent:GetParent() == car or ent:GetParent() == seat or ( ent:IsPlayer() and ent:InVehicle() and IsValid( ent:GetVehicle() ) and ent:GetVehicle():GetParent() == car )
+end
+
+-- Reverb recorded into the file (many weapon sounds carry their own room or distant echo):
+-- PBS's reverb backs off, up to 16 dB, so the two don't stack (test drop 5 feedback). Not for
+-- impacts (a metal object ringing is the object) or speech (a short voice line can read like a
+-- decay). In-game survey of 572 weapon sound files: 110 read as clearly wet (drop6_1).
+local function RecordedReverbFactor( path, opts )
+	if ( !cv.recorded:GetBool() or opts.impactMass or opts.chan == CHAN_VOICE or opts.chan == CHAN_VOICE2 ) then return 1 end
+	local lower = string.lower( path )
+	if ( string.find( lower, "^vo/" ) or string.find( lower, "^physics/" ) ) then return 1 end
+	local b = PBS.Sounds.Baked( path ) or 0
+	return 1 - 0.85 * math.Clamp( ( b - 0.2 ) / 0.6, 0, 1 )
+end
+
 -- Play a Source sound name (soundscript or path, with sound characters) at a position.
 -- Returns a voice handle, or nil if the sound isn't loaded yet (caller falls back).
 -- Returns a handle, or nil and why: "busy" means every voice is louder than this sound, so
@@ -179,8 +249,16 @@ function Engine.Play( name, pos, vel, opts )
 	if ( !id ) then return nil, "notloaded" end
 
 	vel = vel or vector_origin
+	local cabinExempt = Engine.PartOfMyVehicle( opts.ent )
+	local lowDb, highDb, send = 0, 0, 1
+	if ( opts.impactMass ) then
+		local gain
+		lowDb, highDb, send, gain = Engine.ImpactTone( wave, level, opts.impactMass )
+		volume = math.min( 2, volume * gain )
+	end
+	send = send * RecordedReverbFactor( path, opts )
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
-		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool() )
+		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool(), lowDb, highDb, send, cabinExempt )
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle
 end
@@ -239,3 +317,9 @@ function Engine.SourcePosition( ent, fallback, channel )
 	end
 	return ent:GetPos()
 end
+
+-- Explosion ear ringing (plan A12): the server sends it instead of the game's DSP effect.
+net.Receive( "pbs_ring", function()
+	local intensity = net.ReadFloat()
+	if ( PBS.engineReady and cv.ringing:GetFloat() > 0 ) then PBS.module.EarRing( intensity * cv.ringing:GetFloat() ) end
+end )

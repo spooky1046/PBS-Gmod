@@ -8,6 +8,8 @@
 #include "engine/coords.h"
 #include "engine/distance.h"
 #include "engine/engine.h"
+#include "engine/filters.h"
+#include "engine/sound_bank.h"
 #include "engine/limiter.h"
 #include "engine/loopback.h"
 #include "geometry/bsp.h"
@@ -247,6 +249,99 @@ static void TestDirection( Rig& rig, SoundId noise )
     auto ahead = measure( { 100.0f, 0.0f, 0.0f }, nullptr );
     Check( Db( ahead.first ) - Db( ahead.second ) > 3.0, "after turning right, a source that was ahead is on the left" );
     rig.engine.SetListener( l );
+}
+
+static void TestToneAndEmphasis( Rig& rig, SoundId noise )
+{
+    std::printf( "tone filters and direction emphasis\n" );
+    auto gainDb = []( float hz, float shelfDb, bool high )
+    {
+        const int rate = 48000;
+        std::vector<float> x = Sine( rate, rate, hz, 0.5f );
+        const std::vector<float> dry = x;
+        Shelf s;
+        s.Process( x.data(), int( x.size() ), Shelf::Coefficient( high ? 3500.0f : 200.0f, rate ), shelfDb, high );
+        double a = 0.0, b = 0.0;
+        for ( size_t i = x.size() / 2; i < x.size(); i++ ) { a += double( x[ i ] ) * x[ i ]; b += double( dry[ i ] ) * dry[ i ]; }
+        return 10.0 * std::log10( a / b );
+    };
+    const double low100 = gainDb( 100.0f, 6.0f, false ), low8k = gainDb( 8000.0f, 6.0f, false );
+    const double high12k = gainDb( 12000.0f, 6.0f, true ), high100 = gainDb( 100.0f, 6.0f, true );
+    Check( low100 > 4.0 && low100 < 6.5 && std::fabs( low8k ) < 1.0, Fmt( "a +6 dB low shelf (heavier): %.1f dB at 100 Hz, %.1f dB at 8 kHz", low100, low8k ) );
+    Check( high12k > 4.5 && high12k < 6.5 && std::fabs( high100 ) < 0.5, Fmt( "a +6 dB high shelf (sharper): %.1f dB at 12 kHz, %.1f dB at 100 Hz", high12k, high100 ) );
+
+    // Direction emphasis in the engine.
+    ListenerState l;
+    rig.engine.SetListener( l );
+    auto measure = [ & ]( Vec3 pos, float width, float height )
+    {
+        rig.Settings( [ & ]( EngineSettings& s ) { s.airAbsorption = false; s.widthBoost = width; s.heightBoost = height; } );
+        PlayParams p; p.sound = noise; p.position = pos; p.loop = true; p.level = 75;
+        VoiceHandle h = rig.engine.Play( p );
+        rig.Render( 0.1f );
+        auto out = rig.Render( 0.8f );
+        rig.engine.Stop( h, 0.0f );
+        rig.Render( 0.05f );
+        return std::pair<double, double>( Rms( out, 0 ), Rms( out, 1 ) );
+    };
+    const auto natural = measure( { 0.0f, -100.0f, 0.0f }, 0.0f, 0.0f ), wide = measure( { 0.0f, -100.0f, 0.0f }, 1.0f, 0.0f );
+    const double ild0 = Db( natural.second ) - Db( natural.first ), ild1 = Db( wide.second ) - Db( wide.first );
+    Check( ild1 - ild0 > 7.0 && ild1 - ild0 < 10.0 && std::fabs( Db( wide.second ) - Db( natural.second ) ) < 0.5,
+           Fmt( "left/right emphasis 1: a sound on the right is %.1f dB more one-sided (%.1f -> %.1f dB), the near ear unchanged", ild1 - ild0, ild0, ild1 ) );
+    const auto frontNatural = measure( { 100.0f, 0.0f, 0.0f }, 0.0f, 0.0f ), frontWide = measure( { 100.0f, 0.0f, 0.0f }, 1.0f, 0.0f );
+    const double f0 = Db( frontNatural.first ) - Db( frontNatural.second ), f1 = Db( frontWide.first ) - Db( frontWide.second );
+    Check( std::fabs( f1 - f0 ) < 0.5, Fmt( "a sound straight ahead is left as it was (left-right %.2f dB, natural %.2f dB)", f1, f0 ) );
+    const auto above0 = measure( { 0.0f, 0.0f, 100.0f }, 0.0f, 0.0f ), above1 = measure( { 0.0f, 0.0f, 100.0f }, 0.0f, 1.0f );
+    const auto below0 = measure( { 0.0f, 0.0f, -100.0f }, 0.0f, 0.0f ), below1 = measure( { 0.0f, 0.0f, -100.0f }, 0.0f, 1.0f );
+    const double up = Db( above1.first ) - Db( above0.first ), down = Db( below1.first ) - Db( below0.first );
+    Check( up > 0.5 && down < -0.5, Fmt( "above/below emphasis 1: a sound above gets brighter (%+.1f dB), one below duller (%+.1f dB)", up, down ) );
+    rig.Settings( []( EngineSettings& ) {} );
+}
+
+static void TestBakedReverb( Rig& rig )
+{
+    std::printf( "reverb recorded into sound files\n" );
+    const int rate = rig.rate;
+    auto shot = [ & ]( float tailRt60, float tailDb, unsigned seed )
+    {
+        // A 20 ms crack, then a decaying noise tail (reverb time tailRt60, starting tailDb down).
+        std::vector<float> s( size_t( rate ) * 2, 0.0f );
+        const std::vector<float> n = Noise( int( s.size() ), 1.0f, seed );
+        const float start = std::pow( 10.0f, tailDb / 20.0f );
+        for ( size_t i = 0; i < s.size(); i++ )
+        {
+            const float t = float( i ) / float( rate );
+            const float crack = t < 0.02f ? 0.8f : 0.0f;
+            const float tail = t >= 0.02f ? start * std::pow( 10.0f, -3.0f * ( t - 0.02f ) / tailRt60 ) : 0.0f;
+            s[ i ] = n[ i ] * ( crack + 0.8f * tail );
+        }
+        return s;
+    };
+    auto analyse = [ & ]( const std::vector<float>& s, bool loops = false )
+    {
+        SoundData d;
+        d.channels = 1;
+        d.frames = int64_t( s.size() );
+        d.samples = s;
+        if ( loops ) { d.loopStart = 0; d.loopEnd = d.frames; }
+        return BakedReverb( d, rate );
+    };
+    const float dry = analyse( shot( 0.15f, -6.0f, 11 ) );
+    const float wet = analyse( shot( 1.5f, -12.0f, 12 ) );
+    const float wetLoop = analyse( shot( 1.5f, -12.0f, 12 ), true );
+    std::vector<float> held( size_t( rate ), 0.0f );
+    const std::vector<float> n = Noise( rate, 0.5f, 13 );
+    for ( int i = 0; i < rate / 2; i++ ) held[ size_t( i ) ] = n[ size_t( i ) ];
+    std::vector<float> bursts( size_t( rate ), 0.0f );
+    for ( int b = 0; b < 3; b++ )
+        for ( int i = 0; i < rate * 15 / 100; i++ ) bursts[ size_t( b * rate * 3 / 10 + i ) ] = n[ size_t( i ) ] * ( b == 0 ? 1.0f : 0.7f );
+    const float heldValue = analyse( held ), burstValue = analyse( bursts );
+    Check( dry < 0.2f, Fmt( "a dry shot reads as dry (%.2f)", dry ) );
+    Check( wet > 0.6f, Fmt( "a shot with a 1.5 s tail recorded in reads as wet (%.2f)", wet ) );
+    Check( wetLoop == 0.0f && heldValue == 0.0f && burstValue == 0.0f, Fmt( "loops, a held sound and separate bursts (speech) are not taken for reverb (%.2f, %.2f, %.2f)", wetLoop, heldValue, burstValue ) );
+    const SoundId wetId = rig.Load( "wet_shot", MakeWav( shot( 1.5f, -12.0f, 12 ), 1, rate, 16, 1 ) );
+    const SoundData* loaded = rig.engine.Sounds().Get( wetId );
+    Check( loaded && loaded->bakedReverb > 0.6f, Fmt( "decoding a file measures it (%.2f)", loaded ? loaded->bakedReverb : -1.0f ) );
 }
 
 static void TestScaleAndDistance( Rig& rig, SoundId noise )
@@ -1247,6 +1342,80 @@ static void TestReverbSpots( Rig& rig, SoundId noise, SoundId click )
     run( 0.3f );
 }
 
+// A pool: water from z -400 to 0 over x/y -2000..2000, nothing else.
+static std::shared_ptr<geo::World> PoolWorld()
+{
+    auto w = std::make_shared<geo::World>();
+    w->surfaces = { "water" };
+    w->surfaceMaterial = { 0 };
+    geo::ConvexSolid water = Box( { -2000, -2000, -400 }, { 2000, 2000, 0 } );
+    water.surface = 0;
+    water.kind = geo::SolidKind::Water;
+    w->solids.push_back( water );
+    w->solidBvh.Build( { water.mins }, { water.maxs } );
+    w->mins = { -10000, -10000, -10000 };
+    w->maxs = { 10000, 10000, 10000 };
+    return w;
+}
+
+static void TestWaterCabinRinging( Rig& rig, SoundId noise )
+{
+    std::printf( "water, closed vehicles and ear ringing\n" );
+    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+    rig.engine.GetOcclusion()->SetWorld( PoolWorld(), { AcousticMaterial{} } );
+    auto level = [ & ]( Vec3 listenerAt, Vec3 source, std::function<void( EngineSettings& )> settings = nullptr )
+    {
+        if ( settings ) rig.Settings( [ & ]( EngineSettings& s ) { s.airAbsorption = false; settings( s ); } );
+        ListenerState l;
+        l.position = listenerAt;
+        rig.engine.SetListener( l );
+        PlayParams p; p.sound = noise; p.position = source; p.loop = true; p.level = 75;
+        VoiceHandle h = rig.engine.Play( p );
+        rig.Render( 0.2f );
+        const auto out = rig.Render( 0.6f );
+        rig.engine.Stop( h, 0.0f );
+        rig.Render( 0.05f );
+        return Db( Rms( out, 0 ) ) / 2 + Db( Rms( out, 1 ) ) / 2;
+    };
+    const Vec3 air{ 0, 0, 200 }, airSource{ 300, 0, 200 }, wet{ 0, 0, -200 }, wetSource{ 300, 0, -200 };
+    const double airAir = level( air, airSource ), airWet = level( air, wetSource ), wetWet = level( wet, wetSource ), wetAir = level( wet, airSource );
+    const bool listenerFlag = rig.engine.Stats().listenerInWater;
+    Check( airAir - airWet > 15.0, Fmt( "a sound under water heard from the air is %.1f dB quieter", airAir - airWet ) );
+    Check( wetWet - wetAir > 15.0 && listenerFlag, Fmt( "under water, a sound in the air is %.1f dB quieter than one in the water", wetWet - wetAir ) );
+    Check( airAir - wetWet > 1.0 && airAir - wetWet < 8.0, Fmt( "and in the water a sound in the water is only a little muffled (%.1f dB)", airAir - wetWet ) );
+
+    const double open = level( air, airSource, []( EngineSettings& ) {} );
+    const double cabin = level( air, airSource, []( EngineSettings& s ) { s.cabinMuffle = 1.0f; } );
+    const double inside = level( air, air + Vec3{ 60, 0, 0 }, []( EngineSettings& s ) { s.cabinMuffle = 1.0f; } );
+    const double insideOpen = level( air, air + Vec3{ 60, 0, 0 }, []( EngineSettings& ) {} );
+    Check( open - cabin > 10.0 && std::fabs( inside - insideOpen ) < 0.5, Fmt( "in a closed vehicle, a sound outside is %.1f dB quieter; one inside the vehicle stays (%.1f dB)", open - cabin, inside - insideOpen ) );
+    rig.engine.GetOcclusion()->ClearWorld();
+
+    // Ear ringing: the tone appears, everything else ducks, and it fades.
+    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+    ListenerState l;
+    rig.engine.SetListener( l );
+    PlayParams p; p.sound = noise; p.position = { 300, 0, 0 }; p.loop = true; p.level = 75;
+    VoiceHandle h = rig.engine.Play( p );
+    rig.Render( 0.2f );
+    const auto before = rig.Render( 0.3f );
+    rig.engine.EarRing( 1.0f );
+    const auto during = rig.Render( 0.3f );
+    const float ringing = rig.engine.Stats().ring;
+    rig.Render( 7.0f );
+    const auto after = rig.Render( 0.3f );
+    const float ringAfter = rig.engine.Stats().ring;
+    rig.engine.Stop( h, 0.0f );
+    rig.engine.EarRing( 1.0f );
+    rig.Render( 0.1f );
+    const auto toneOnly = rig.Render( 0.2f );
+    const double tonePeak = PeakAbs( toneOnly );
+    Check( ringing > 0.5f && std::fabs( Db( Rms( before, 0 ) ) - Db( Rms( during, 0 ) ) ) > 3.0, Fmt( "an explosion's ringing changes everything (%.1f dB) while it rings (%.2f)", Db( Rms( during, 0 ) ) - Db( Rms( before, 0 ) ), ringing ) );
+    Check( std::fabs( Db( Rms( after, 0 ) ) - Db( Rms( before, 0 ) ) ) < 1.0, Fmt( "7 s later it has passed (%.1f dB from before, ringing %.3f)", Db( Rms( after, 0 ) ) - Db( Rms( before, 0 ) ), ringAfter ) );
+    Check( tonePeak > 0.01 && tonePeak <= 0.1265, Fmt( "the tone alone peaks at %.3f, under the -18 dBFS cap (0.126)", tonePeak ) );
+    rig.Render( 8.0f );
+}
+
 static void TestCacheFiles()
 {
     std::printf( "cache files\n" );
@@ -1568,6 +1737,9 @@ int main( int argc, char** argv )
     SoundId clickId = rig.Load( "click", MakeWav( click, 1, r, 16, 1 ) );
 
     TestDirection( rig, noise );
+    TestToneAndEmphasis( rig, noise );
+    TestBakedReverb( rig );
+    TestWaterCabinRinging( rig, noise );
     TestScaleAndDistance( rig, noise );
     TestLimiter( rig, loud );
     TestVoices( rig, shortNoise );

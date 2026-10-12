@@ -206,6 +206,7 @@ local function OnEmit( data )
 	local e = {
 		type = N.START, inst = inst.id, sound = soundId, ent = entIndex, pos = pos, chan = data.Channel,
 		level = level, vol = volume, pitch = data.Pitch, flags = flags, delayMs = delayMs, patch = patch != nil,
+		impactMass = impact and impact.mass or nil,
 	}
 	local lifecycle = Lifecycle( inst ) or speech   -- speech goes on the reliable channel
 	for _, ply in ipairs( pbsPlayers ) do

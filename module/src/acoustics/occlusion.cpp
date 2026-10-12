@@ -368,6 +368,12 @@ namespace pbs
         return ComputeWith( s, listener, source, 1 );
     }
 
+    bool Occlusion::InWater( Vec3 p ) const
+    {
+        const Snapshot s = Take();
+        return s.world && s.world->InWater( p );
+    }
+
     DirectPath Occlusion::Compute( Vec3 listener, Vec3 source ) const
     {
         const Snapshot s = Take();

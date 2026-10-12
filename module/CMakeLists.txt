@@ -31,6 +31,7 @@ add_library(pbs_engine STATIC
     src/engine/sound_bank.h
     src/engine/sound_bank.cpp
     src/engine/engine.h
+    src/engine/filters.h
     src/engine/engine.cpp
     src/engine/loopback.h
     src/engine/loopback.cpp

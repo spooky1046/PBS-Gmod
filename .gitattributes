@@ -3,3 +3,5 @@
 *.dll binary
 *.lib binary
 *.jpg binary
+*.bat text eol=crlf
+installer/*.txt text eol=crlf

@@ -465,6 +465,17 @@ namespace pbs::geo
         return inside;
     }
 
+    bool World::InWater( Vec3 p ) const
+    {
+        bool inside = false;
+        solidBvh.Query( p, p, [ & ]( int i )
+        {
+            const ConvexSolid& s = solids[ size_t( i ) ];
+            if ( !inside && s.kind == SolidKind::Water && PointInside( s, p, 0.0f ) ) inside = true;
+        } );
+        return inside;
+    }
+
     bool IsDynamicBrushClass( const std::string& c )
     {
         static const std::unordered_set<std::string> k = {

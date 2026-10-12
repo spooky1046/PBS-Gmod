@@ -12,6 +12,10 @@ Rules.SPEECH_VANILLA_VOLUME = 0.001
 
 function Rules.TakeSpeech() return takeSpeech:GetBool() end
 
+-- Physics impacts as loud as their energy (server/sv_impacts.lua). Replicated so the settings
+-- window can show it.
+CreateConVar( "pbs_impacts", "1", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Physics impacts as loud as their energy: a heavy door slammed into a wall carries down the hallway." )
+
 
 local SND_CHANGE_VOL, SND_CHANGE_PITCH, SND_STOP, SND_STOP_LOOPING = 1, 2, 4, 32
 Rules.SND_CHANGE = bit.bor( SND_CHANGE_VOL, SND_CHANGE_PITCH )

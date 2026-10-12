@@ -48,6 +48,12 @@ namespace pbs
         uint32_t flags = 0;         // SoundFlags
         bool loop = false;
         bool speedOfSoundDelay = false;
+        // Tone (physics impacts: heavier, sharper) and how much it feeds the reverb (less for
+        // files with reverb recorded into them, SoundData::bakedReverb; the Lua side decides).
+        float lowShelfDb = 0.0f;    // below ~200 Hz
+        float highShelfDb = 0.0f;   // above ~3.5 kHz
+        float reverbSend = 1.0f;
+        bool cabinExempt = false;   // part of the vehicle the listener sits in: never muffled by its cabin
     };
 
     struct EngineSettings
@@ -58,6 +64,15 @@ namespace pbs
         float dopplerAmount = 1.0f;     // 0 = off
         bool hrtf = true;
         bool airAbsorption = true;
+        // Direction emphasis on top of the HRTF (0 = natural, 1 = strongest): a sound to the
+        // side is quieter in the far ear (up to 9 dB), one above brighter and one below duller
+        // (up to 6 dB above 3.5 kHz).
+        float widthBoost = 0.0f;
+        float heightBoost = 0.0f;
+        // Inside a closed vehicle (0 = open or on foot, 1 = fully closed): sounds outside it are
+        // quieter (up to 8 dB) and muffled (up to 18 dB above 1.5 kHz).
+        float cabinMuffle = 0.0f;
+        float ringToneLevel = 0.126f;     // ear-ringing tone cap, -18 dBFS (plan A11)
     };
 
     struct EngineStats
@@ -73,6 +88,8 @@ namespace pbs
         float limiterReductionDb = 0.0f;
         uint32_t deviceReroutes = 0;
         uint32_t deviceStops = 0;
+        float ring = 0.0f;              // ear ringing right now, 0..1
+        bool listenerInWater = false;
         bool deviceRunning = false;
         double deviceLatencyMs = 0.0;   // device buffering (periods x period size) + one engine block
         int deviceSampleRate = 0;
@@ -111,6 +128,9 @@ namespace pbs
         void SetListener( const ListenerState& listener );
         void SetSettings( const EngineSettings& settings );
         void SetPaused( bool paused );
+        // Ear ringing after an explosion (plan A12): everything muffled and a high tone that
+        // fades over 2 to 7 s. intensity 0..1.
+        void EarRing( float intensity );
 
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );
@@ -199,5 +219,13 @@ namespace pbs
         std::unique_ptr<Reflections> m_reflections;
         std::vector<float> m_send;    // reverb bus (mono), audio thread
         std::vector<float> m_spotSend[ Reflections::kSpots ];   // reverb spot buses (experimental)
+
+        // Water and ear ringing (audio thread unless noted).
+        bool m_listenerInWater = false;
+        std::atomic<bool> m_listenerInWaterShared{ false };
+        float m_ring = 0.0f, m_ringDecay = 1.0f;
+        std::atomic<float> m_ringShared{ 0.0f };
+        double m_ringPhase[ 2 ] = { 0.0, 0.0 };
+        float m_ringShelfState[ 2 ] = { 0.0f, 0.0f };
     };
 }

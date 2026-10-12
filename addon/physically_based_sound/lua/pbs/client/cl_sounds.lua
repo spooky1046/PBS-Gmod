@@ -103,6 +103,17 @@ function Sounds.Get( path, now )
 	return entry.state == "ready" and entry.id or nil
 end
 
+-- How much reverb the file has recorded into it, 0 (dry) to 1, once it is decoded.
+function Sounds.Baked( path )
+	local entry = cache[ path ]
+	if ( !entry or entry.state != "ready" or !PBS.module ) then return nil end
+	if ( entry.baked == nil ) then
+		local info = PBS.module.SoundInfo( entry.id )
+		entry.baked = info and info.bakedReverb or 0
+	end
+	return entry.baked
+end
+
 function Sounds.Status( path )
 	local entry = cache[ path ]
 	return entry and entry.state or "unknown", entry and entry.err
@@ -199,9 +210,8 @@ local function Scan( t, depth, seen, out )
 	end
 end
 
-function Sounds.PreloadWeapon( class )
-	if ( scannedClasses[ class ] ) then return end
-	scannedClasses[ class ] = true
+-- Sound names a weapon class (and its bases) mentions anywhere in its table.
+function Sounds.WeaponSounds( class )
 	local names, seen = {}, {}
 	local stored, guard = weapons.GetStored( class ), 0
 	while ( stored and guard < 8 ) do
@@ -209,6 +219,13 @@ function Sounds.PreloadWeapon( class )
 		stored = stored.Base and weapons.GetStored( stored.Base ) or nil
 		guard = guard + 1
 	end
+	return names
+end
+
+function Sounds.PreloadWeapon( class )
+	if ( scannedClasses[ class ] ) then return end
+	scannedClasses[ class ] = true
+	local names = Sounds.WeaponSounds( class )
 	local n = 0
 	for name in pairs( names ) do
 		for _, wave in ipairs( Sounds.Waves( name ) ) do

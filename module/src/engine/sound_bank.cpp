@@ -3,6 +3,7 @@
 #include <miniaudio.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace pbs
@@ -188,7 +189,57 @@ namespace pbs
         out.frames = int64_t( samples.size() / channels );
         out.samples = std::move( samples );
         ReadLoopPoints( bytes, m_sampleRate, out );
+        out.bakedReverb = BakedReverb( out, m_sampleRate );
         return true;
+    }
+
+    float BakedReverb( const SoundData& d, int sampleRate )
+    {
+        if ( d.Loops() || d.channels <= 0 ) return 0.0f;
+        const int64_t frame = std::max( 1, sampleRate / 100 );   // 10 ms
+        const int64_t count = d.frames / frame;
+        if ( count < 40 ) return 0.0f;   // under 0.4 s: no room for a tail
+
+        std::vector<float> db( static_cast<size_t>( count ) );
+        for ( int64_t f = 0; f < count; f++ )
+        {
+            double e = 0.0;
+            for ( int64_t i = f * frame; i < ( f + 1 ) * frame; i++ )
+            {
+                float m = 0.0f;
+                for ( int c = 0; c < d.channels; c++ ) m += d.samples[ size_t( i * d.channels + c ) ];
+                m /= float( d.channels );
+                e += double( m ) * m;
+            }
+            db[ size_t( f ) ] = float( 10.0 * std::log10( std::max( 1e-12, e / double( frame ) ) ) );
+        }
+        int64_t peak = 0;
+        for ( int64_t f = 1; f < count; f++ )
+            if ( db[ size_t( f ) ] > db[ size_t( peak ) ] ) peak = f;
+        if ( peak > std::max<int64_t>( 30, count / 4 ) ) return 0.0f;   // the loudest part isn't an onset
+        const float top = db[ size_t( peak ) ];
+        const float floorDb = top - 60.0f;   // below this, noise and silence don't count
+        auto smooth = [ & ]( int64_t f )
+        {
+            f = std::clamp<int64_t>( f, 0, count - 1 );
+            float sum = 0.0f;
+            int n = 0;
+            for ( int64_t k = std::max<int64_t>( 0, f - 2 ); k <= std::min( count - 1, f + 2 ); k++, n++ ) sum += std::max( floorDb, db[ size_t( k ) ] );
+            return sum / float( n ) - top;
+        };
+        // A decay: from 100 ms after the peak, never 10 dB above the lowest point reached so far.
+        float lowest = smooth( peak + 10 );
+        for ( int64_t f = peak + 10; f < count; f++ )
+        {
+            const float s = smooth( f );
+            if ( s > lowest + 10.0f ) return 0.0f;   // something new starts: speech, a second shot
+            lowest = std::min( lowest, s );
+        }
+        const float at100 = smooth( peak + 10 ), at300 = smooth( peak + 30 );
+        // A sustained sound (a held note, a word) stays level, then stops; a tail keeps falling.
+        if ( at300 > at100 - 6.0f ) return 0.0f;
+        if ( peak + 60 < count && smooth( peak + 60 ) > at300 - 3.0f ) return 0.0f;
+        return std::clamp( ( at300 + 38.0f ) / 18.0f, 0.0f, 1.0f );
     }
 
     namespace

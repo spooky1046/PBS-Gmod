@@ -11,7 +11,7 @@
 PBS.Net = PBS.Net or {}
 local N = PBS.Net
 
-N.VERSION = 1
+N.VERSION = 2   -- 2: impacts carry the mass that hit
 N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS = "pbs_ready", "pbs_reg", "pbs_ev", "pbs_evr", "pbs_live", "pbs_loops"
 
 N.START, N.UPDATE, N.STOP = 0, 1, 2
@@ -46,6 +46,9 @@ function N.WriteEvent( e )
 		net.WriteUInt( math.Clamp( e.flags or 0, 0, 2047 ), 11 )
 		net.WriteUInt( math.Clamp( math.Round( e.delayMs or 0 ), 0, 1023 ), 10 )
 		net.WriteBool( e.patch == true )
+		-- Physics impacts: the mass that hit, log-coded (1 kg steps at the bottom, ~4 % at the top, to ~6,900 kg).
+		net.WriteBool( e.impactMass != nil )
+		if ( e.impactMass ) then net.WriteUInt( math.Clamp( math.Round( math.log( 1 + e.impactMass, 2 ) * 20 ), 0, 255 ), 8 ) end
 	elseif ( e.type == N.UPDATE ) then
 		net.WriteUInt( math.Clamp( math.Round( ( e.vol or 1 ) * 255 ), 0, 255 ), 8 )
 		net.WriteUInt( math.Clamp( math.Round( e.pitch or 100 ), 0, 255 ), 8 )
@@ -67,6 +70,7 @@ function N.ReadEvent()
 		e.flags = net.ReadUInt( 11 )
 		e.delayMs = net.ReadUInt( 10 )
 		e.patch = net.ReadBool()
+		if ( net.ReadBool() ) then e.impactMass = 2 ^ ( net.ReadUInt( 8 ) / 20 ) - 1 end
 	elseif ( e.type == N.UPDATE ) then
 		e.vol = net.ReadUInt( 8 ) / 255
 		e.pitch = net.ReadUInt( 8 )

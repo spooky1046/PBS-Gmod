@@ -135,6 +135,7 @@ namespace pbs::geo
         // solid: index of the solid hit, or -1 (terrain or nothing).
         float FirstHit( Vec3 a, Vec3 b, int* solid = nullptr ) const;
         bool InsideBlockingSolid( Vec3 p ) const;
+        bool InWater( Vec3 p ) const;   // inside a water (or slime) brush
     };
 
     struct BuildInput

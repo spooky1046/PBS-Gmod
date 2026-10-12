@@ -93,7 +93,7 @@ local function PlayRelayed( e, name )
 
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
-	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol } )
+	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent } )
 
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
@@ -206,7 +206,7 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 
 	local ent = data.Entity
 	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), IsValid( ent ) and ent:GetVelocity() or nil,
-		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume } )
+		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent } )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, entIndex )

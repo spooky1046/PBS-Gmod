@@ -13,3 +13,6 @@ reports/raw/
 # third-party binaries and downloads (fetched by tools/fetch-deps.ps1)
 module/third_party/steamaudio/lib/
 module/third_party/steamaudio/*.zip
+
+# release packages (tools/make-release.ps1)
+dist/

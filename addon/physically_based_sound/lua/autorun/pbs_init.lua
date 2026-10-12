@@ -13,6 +13,7 @@ AddCSLuaFile( "pbs/client/cl_relay.lua" )
 AddCSLuaFile( "pbs/client/cl_materials.lua" )
 AddCSLuaFile( "pbs/client/cl_map.lua" )
 AddCSLuaFile( "pbs/client/cl_debug.lua" )
+AddCSLuaFile( "pbs/client/cl_settings.lua" )
 AddCSLuaFile( "pbs/tests/cl_m1_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2ab_test.lua" )
@@ -21,9 +22,10 @@ AddCSLuaFile( "pbs/tests/cl_m4_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m5_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m5life_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_impact_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_drop6_test.lua" )
 
 PBS = PBS or {}
-PBS.VERSION = "0.5.0-m5"
+PBS.VERSION = "0.6.0-m6"
 
 include( "pbs/sh_rules.lua" )
 include( "pbs/sh_protocol.lua" )
@@ -37,6 +39,7 @@ if ( CLIENT ) then
 	include( "pbs/client/cl_materials.lua" )
 	include( "pbs/client/cl_map.lua" )
 	include( "pbs/client/cl_debug.lua" )
+	include( "pbs/client/cl_settings.lua" )
 	include( "pbs/tests/cl_m1_test.lua" )
 	include( "pbs/tests/cl_m2_test.lua" )
 	include( "pbs/tests/cl_m2ab_test.lua" )
@@ -45,8 +48,10 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_m5_test.lua" )
 	include( "pbs/tests/cl_m5life_test.lua" )
 	include( "pbs/tests/cl_impact_test.lua" )
+	include( "pbs/tests/cl_drop6_test.lua" )
 else
 	include( "pbs/server/sv_impacts.lua" )
+	include( "pbs/server/sv_ringing.lua" )
 	include( "pbs/server/sv_relay.lua" )
 	include( "pbs/tests/sv_m1_test.lua" )
 	include( "pbs/tests/sv_m2_test.lua" )
@@ -56,4 +61,5 @@ else
 	include( "pbs/tests/sv_m5_test.lua" )
 	include( "pbs/tests/sv_m5life_test.lua" )
 	include( "pbs/tests/sv_impact_test.lua" )
+	include( "pbs/tests/sv_drop6_test.lua" )
 end

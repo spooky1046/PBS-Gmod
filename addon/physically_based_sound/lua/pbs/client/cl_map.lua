@@ -16,7 +16,7 @@ local cv = {
 	samples = CreateClientConVar( "pbs_occlusion_samples", "16", true, false, "Rays per sound for occlusion (1-64).", 1, 64 ),
 	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a blocked sound still comes through (1 = default, 0 = none).", 0, 4 ),
 	reverb = CreateClientConVar( "pbs_reverb", "1", true, false, "Room reverb and outdoor echo from the map's geometry." ),
-	reverbLevel = CreateClientConVar( "pbs_reverb_level", "1", true, false, "Reverb loudness (1 = physical).", 0, 4 ),
+	reverbLevel = CreateClientConVar( "pbs_reverb_level", "1", true, false, "Reverb strength (1 = default, 3 dB under physical; 0 = none).", 0, 4 ),
 	reverbRays = CreateClientConVar( "pbs_reverb_rays", "4096", true, false, "Rays per reverb simulation (more = smoother, costs more CPU).", 512, 16384 ),
 	reverbBounces = CreateClientConVar( "pbs_reverb_bounces", "64", true, false, "Reflections followed per ray (fewer cuts the tail short).", 8, 64 ),
 	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "2", true, false, "Longest reverb tail in seconds.", 0.5, 3 ),
@@ -28,6 +28,10 @@ local cv = {
 	reverbSpots = CreateClientConVar( "pbs_reverb_spots", "0", true, false, "Experimental: loud sounds (shots, explosions, hard impacts) get the reverb of where they are, not only of where you are." ),
 	reverbSpotsForce = CreateClientConVar( "pbs_reverb_spots_force", "0", false, false, "Tests: reverb spots on for this session without changing the saved setting." ),
 }
+
+-- pbs_reverb_level 1 is 3 dB under the physical level since test drop 5 ("the echo might be
+-- a bit much"); the settings window's reverb strength goes from there.
+local REVERB_TRIM = 0.7
 
 -- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
 -- short); put the map and reverb settings back to their defaults once.
@@ -65,7 +69,7 @@ function Map.PushSettings()
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
 			enabled = cv.reverb:GetBool(),
-			level = cv.reverbLevel:GetFloat(),
+			level = cv.reverbLevel:GetFloat() * REVERB_TRIM,
 			rays = cv.reverbRays:GetInt(),
 			bounces = cv.reverbBounces:GetInt(),
 			duration = cv.reverbDuration:GetFloat(),

@@ -96,6 +96,7 @@ namespace pbs
 
         // A one-line estimate, safe on any thread (used when a sound starts).
         DirectPath Estimate( Vec3 listener, Vec3 source ) const;
+        bool InWater( Vec3 p ) const;   // any thread
         // Full computation for one source (tests and the worker).
         DirectPath Compute( Vec3 listener, Vec3 source ) const;
 

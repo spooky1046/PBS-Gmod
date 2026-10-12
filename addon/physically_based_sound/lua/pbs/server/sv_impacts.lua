@@ -11,13 +11,15 @@
 PBS.Impacts = PBS.Impacts or {}
 local Impacts = PBS.Impacts
 
-local enabled = CreateConVar( "pbs_impacts", "1", FCVAR_ARCHIVE, "Physics impacts as loud as their energy: a heavy door slammed into a wall carries down the hallway." )
+local enabled = GetConVar( "pbs_impacts" )   -- created in sh_rules.lua
 
 local REFERENCE_JOULES = 150   -- this hard keeps the soundscript's level (a 25 kg crate dropped from 60 cm)
 local MAX_BOOST = 30           -- sound level added at most (dB per tenfold energy above the reference: 10)
 local MIN_VOLUME = 0.25        -- lighter hits are quieter than vanilla, by 12 dB at most
 local MAX_LEVEL = 120
 local WINDOW = 0.1             -- seconds from the collision to its sound (the same tick in practice)
+local METAL_BOOST = 4          -- dB of level: metal rings and carries (test drop 5 feedback: "really loud")
+local HEAVY_BOOST = 4          -- dB of level at most for heavy objects: 4 dB per tenfold mass above 25 kg
 local MIN_SPEED = 60           -- units/s; Source makes no impact sound below 70
 
 local SIZE = 64
@@ -107,8 +109,12 @@ function Impacts.Adjust( data, pos )
 	stats.matched = stats.matched + 1
 	local ratio = math.max( joules, 1e-6 ) / REFERENCE_JOULES
 	if ( ratio >= 1 ) then
-		-- Harder than the reference: carries further, 10 dB of level per tenfold energy.
-		level = math.min( MAX_LEVEL, math.Round( level + math.min( MAX_BOOST, 10 * math.log10( ratio ) ) ) )
+		-- Harder than the reference: carries further, 10 dB of level per tenfold energy, more for
+		-- metal (it rings) and for heavy objects.
+		local boost = math.min( MAX_BOOST, 10 * math.log10( ratio ) )
+		if ( string.find( string.lower( data.SoundName or "" ), "/metal/", 1, true ) ) then boost = boost + METAL_BOOST end
+		boost = boost + math.Clamp( 4 * math.log10( ( rec.mass or 0 ) / 25 ), 0, HEAVY_BOOST )
+		level = math.min( MAX_LEVEL, math.Round( level + boost ) )
 		if ( ratio > 1.26 ) then stats.boosted = stats.boosted + 1 end
 	else
 		-- Softer: quieter up close (amplitude follows the square root of the energy).
