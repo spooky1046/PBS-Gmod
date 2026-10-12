@@ -19,7 +19,7 @@ local cv = {
 	reverbLevel = CreateClientConVar( "pbs_reverb_level", "1", true, false, "Reverb strength (1 = default, 3 dB under physical; 0 = none).", 0, 4 ),
 	reverbRays = CreateClientConVar( "pbs_reverb_rays", "4096", true, false, "Rays per reverb simulation (more = smoother, costs more CPU).", 512, 16384 ),
 	reverbBounces = CreateClientConVar( "pbs_reverb_bounces", "64", true, false, "Reflections followed per ray (fewer cuts the tail short).", 8, 64 ),
-	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "2", true, false, "Longest reverb tail in seconds.", 0.5, 3 ),
+	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "3", true, false, "Longest reverb tail in seconds (echoes up to half a second before it are exact).", 0.5, 3 ),
 	reverbRate = CreateClientConVar( "pbs_reverb_rate", "6", true, false, "Reverb updates per second.", 1, 30 ),
 	pathing = CreateClientConVar( "pbs_pathing", "0", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
@@ -39,6 +39,10 @@ local version = GetConVar( "pbs_settings_version" )
 if ( version and version:GetInt() < 3 ) then
 	for _, c in pairs( cv ) do c:Revert() end
 	RunConsoleCommand( "pbs_settings_version", "3" )
+elseif ( version and version:GetInt() < 4 ) then
+	-- Version 4: the reverb window went from 2 to 3 s (far echoes on big maps were cut off).
+	if ( cv.reverbDuration:GetFloat() == 2 ) then RunConsoleCommand( "pbs_reverb_duration", "3" ) end
+	RunConsoleCommand( "pbs_settings_version", "4" )
 end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
@@ -73,7 +77,11 @@ function Map.PushSettings()
 			rays = cv.reverbRays:GetInt(),
 			bounces = cv.reverbBounces:GetInt(),
 			duration = cv.reverbDuration:GetFloat(),
-			transition = math.min( 1, cv.reverbDuration:GetFloat() ),
+			-- Echoes are convolved exactly up to half a second before the end of the window; only
+			-- the last part is the smooth statistical tail. With the switch at 1 s, echoes from far
+			-- buildings arrived in the tail, which outdoors is near silent: the echo cut off after a
+			-- second on big maps (test drop 7; m5_construct12 outdoors: -41 dB at 0.5-1 s, -82 dB at 1-2 s).
+			transition = math.max( math.min( 1, cv.reverbDuration:GetFloat() ), cv.reverbDuration:GetFloat() - 0.5 ),
 			rate = cv.reverbRate:GetFloat(),
 			perSource = cv.reverbSpots:GetBool() or cv.reverbSpotsForce:GetBool(),
 		} )

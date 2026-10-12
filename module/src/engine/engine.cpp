@@ -108,6 +108,23 @@ namespace pbs
         }
 
         constexpr int kTailBlocks = 4;   // ~20 ms for the HRTF filters to ring out
+
+        // Ear-ringing envelope, 0..1: nothing for the first 0.2 s (the bang), down in 0.1 s,
+        // held 1 to 2 s, then a return over 5 to 10 s (by intensity): quick at first, the last
+        // bit slow, as hearing recovers.
+        float RingEnvelope( double t, float intensity )
+        {
+            const double onset = 0.2, attack = 0.1, hold = 1.0 + 1.0 * intensity, release = 5.0 + 5.0 * intensity;
+            if ( intensity <= 0.0f || t < onset ) return 0.0f;
+            t -= onset;
+            if ( t < attack ) return float( t / attack );
+            t -= attack;
+            if ( t < hold ) return 1.0f;
+            t -= hold;
+            if ( t >= release ) return 0.0f;
+            const double x = 1.0 - t / release;
+            return float( x * x );
+        }
         constexpr float kLowShelfHz = 200.0f, kHighShelfHz = 3500.0f;
         constexpr float kStealFadeSeconds = 0.015f;   // a voice giving way fades this fast (no click)
 
@@ -329,8 +346,10 @@ namespace pbs
         m_heard--;
     }
 
-    VoiceHandle Engine::Play( const PlayParams& params, PlayResult* result )
+    VoiceHandle Engine::Play( const PlayParams& requested, PlayResult* result )
     {
+        PlayParams params = requested;
+        if ( params.attached ) params.position = m_gameListener.position + params.attachOffset;
         PlayResult dummy;
         PlayResult& r = result ? *result : dummy;
         r = PlayResult::NotReady;
@@ -354,6 +373,8 @@ namespace pbs
         info.level = params.level;
         info.loops = params.loop || data->Loops();
         info.position = params.position;
+        info.attached = params.attached;
+        info.attachOffset = params.attachOffset;
 
         // Every voice is taken: the quietest one gives way if the new sound is louder (plan A16,
         // as Source steals channels). Equally quiet: the oldest goes.
@@ -437,6 +458,7 @@ namespace pbs
         c.generation = uint16_t( voice >> 16 );
         if ( c.slot < m_slots.size() && m_slots[ c.slot ].busy && m_slots[ c.slot ].generation == c.generation )
         {
+            if ( m_slots[ c.slot ].attached ) position = m_gameListener.position + m_slots[ c.slot ].attachOffset;
             m_slots[ c.slot ].position = position;
             m_slots[ c.slot ].volume = volume;
             if ( m_occlusion ) m_occlusion->SetSource( c.slot, c.generation, position );
@@ -479,6 +501,15 @@ namespace pbs
         c.inWater = m_submerged || ( m_occlusion && m_occlusion->InWater( listener.position ) );
         m_listenerInWaterShared = c.inWater;
         m_gameListener = listener;
+        // Attached voices go where the listener goes, for the occlusion and pathing threads too.
+        for ( uint32_t i = 0; i < m_slots.size(); i++ )
+        {
+            SlotInfo& s = m_slots[ i ];
+            if ( !s.busy || !s.attached ) continue;
+            s.position = listener.position + s.attachOffset;
+            if ( m_occlusion ) m_occlusion->SetSource( i, s.generation, s.position );
+            if ( m_reflections && s.level > 0 ) m_reflections->SetPathSource( i, s.generation, s.position, s.level );
+        }
         if ( m_occlusion ) m_occlusion->SetListener( listener.position );
         if ( m_reflections )
         {
@@ -611,8 +642,11 @@ namespace pbs
                 if ( c.slot >= m_voices.size() ) break;
                 Voice& v = *m_voices[ c.slot ];
                 if ( !v.active || v.generation != c.generation ) break;
-                v.position = c.position;
-                v.velocity = c.velocity;
+                if ( !v.params.attached )
+                {
+                    v.position = c.position;
+                    v.velocity = c.velocity;
+                }
                 v.volume = c.volume;
                 v.pitch = c.pitch;
                 v.inWater = c.inWater;
@@ -639,13 +673,12 @@ namespace pbs
                 break;
             case CommandType::Ring:
             {
-                // A stronger hit rings louder and longer: to -40 dB in 2 s (weak) to 7 s (strong).
+                // A new blast restarts the ringing unless a stronger one is still going.
                 const float intensity = std::clamp( c.ring, 0.0f, 1.0f );
-                if ( intensity > m_ring )
+                if ( intensity * 1.001f >= m_ringIntensity * m_ringLevel )
                 {
-                    m_ring = intensity;
-                    const float seconds = 2.0f + 5.0f * intensity;
-                    m_ringDecay = std::pow( 0.01f, float( m_config.frameSize ) / ( seconds * float( m_config.sampleRate ) ) );
+                    m_ringIntensity = intensity;
+                    m_ringSeconds = 0.0;
                 }
                 break;
             }
@@ -742,15 +775,19 @@ namespace pbs
         m_masterApplied = masterTarget;
         m_pauseGain = pauseTarget;
 
-        // Ear ringing (plan A12): after an explosion everything is muffled (up to 24 dB above
-        // 1 kHz) and quieter (up to 10 dB) while a high tone rings, beating slightly between the
-        // ears, capped at ringToneLevel and following the volume. It fades out by itself.
-        if ( m_ring > 1e-3f )
+        // Ear ringing (plan A12, reworked after test drop 7): the bang itself is heard first;
+        // 0.2 s later everything drops to almost nothing (up to 40 dB down, highs another 30 dB)
+        // under a high tone, stays there 1 to 2 s, then comes back slowly over 5 to 10 s, longer
+        // for a bigger blast. The tone is capped at ringToneLevel and follows the volume.
+        m_ringLevel = RingEnvelope( m_ringSeconds, m_ringIntensity );
+        m_ringSeconds += double( block ) / m_config.sampleRate;
+        if ( m_ringLevel > 1e-3f )
         {
+            const float level = m_ringLevel * m_ringIntensity;
             const float a = Shelf::Coefficient( 1000.0f, m_config.sampleRate );
-            const float g = std::pow( 10.0f, -24.0f * m_ring / 20.0f ) - 1.0f;
-            const float duck = std::pow( 10.0f, -10.0f * m_ring / 20.0f );
-            const float tone = std::min( m_settings.ringToneLevel, 0.126f ) * m_ring * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
+            const float g = std::pow( 10.0f, -30.0f * level / 20.0f ) - 1.0f;
+            const float duck = std::pow( 10.0f, -40.0f * level / 20.0f );
+            const float tone = std::min( m_settings.ringToneLevel, 0.126f ) * level * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
             const double w0 = 6.283185307 * 3700.0 / m_config.sampleRate, w1 = 6.283185307 * 3707.0 / m_config.sampleRate;
             float* outs[ 2 ] = { left, right };
             for ( int ch = 0; ch < 2; ch++ )
@@ -766,10 +803,8 @@ namespace pbs
                 }
                 m_ringPhase[ ch ] = std::fmod( m_ringPhase[ ch ], 6.283185307 );
             }
-            m_ring *= m_ringDecay;
-            if ( m_ring <= 1e-3f ) m_ring = 0.0f;
         }
-        m_ringShared = m_ring;
+        m_ringShared = m_ringLevel * m_ringIntensity;
         m_limiter.Process( left, right, block );
         const float reduction = m_limiter.TakeMaxReductionDb();
         if ( reduction < m_limiterDb.load() ) m_limiterDb = reduction;
@@ -792,6 +827,11 @@ namespace pbs
             v.delaySamples = 0;
         }
 
+        if ( v.params.attached )
+        {
+            v.position = m_listener.position + v.params.attachOffset;
+            v.velocity = m_listener.velocity;
+        }
         const IPLVector3 srcSA = ToSteamAudioPoint( v.position );
         const IPLVector3 lisSA = ToSteamAudioPoint( m_listener.position );
         const Vec3 toListener = m_listener.position - v.position;
@@ -869,13 +909,15 @@ namespace pbs
         if ( v.params.highShelfDb != 0.0f ) v.toneHigh.Process( in, block, Shelf::Coefficient( kHighShelfHz, m_config.sampleRate ), v.params.highShelfDb, true );
 
         // Water and closed vehicles (plan A10): sound crossing the water surface loses most of its
-        // level and highs; under water, sound in the water is a little muffled; in a closed
-        // vehicle, sounds from outside it (further than 3 m) are muffled.
+        // level and highs. With your head under water everything is dull, sounds in the water too:
+        // ears hear through the skull there (test drop 7: "not everything is muffled underwater").
+        // In a closed vehicle, sounds from outside it (further than 3 m) are muffled.
         float mediumDb = 0.0f, mediumHighDb = 0.0f, mediumHz = 3500.0f;
-        if ( v.params.level > 0 )
+        if ( v.params.level > 0 || m_listenerInWater )
         {
-            if ( m_listenerInWater != v.inWater ) { mediumDb = -15.0f; mediumHighDb = -24.0f; mediumHz = 700.0f; }
-            else if ( m_listenerInWater ) { mediumHighDb = -9.0f; mediumHz = 2000.0f; }
+            if ( m_listenerInWater && !v.inWater ) { mediumDb = -15.0f; mediumHighDb = -30.0f; mediumHz = 600.0f; }
+            else if ( m_listenerInWater ) { mediumDb = -3.0f; mediumHighDb = -24.0f; mediumHz = 800.0f; }
+            else if ( v.inWater ) { mediumDb = -15.0f; mediumHighDb = -24.0f; mediumHz = 700.0f; }
             const float cabin = std::clamp( m_settings.cabinMuffle, 0.0f, 1.0f );
             if ( cabin > 0.0f && !v.params.cabinExempt && distUnits > 120.0f )
             {
@@ -999,7 +1041,8 @@ namespace pbs
             IPLBinauralEffectParams binaural{};
             binaural.direction = direction;
             binaural.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
-            binaural.spatialBlend = 1.0f;
+            // Under water, direction is hard to tell (sound reaches both ears through the skull).
+            binaural.spatialBlend = m_listenerInWater ? 0.35f : 1.0f;
             binaural.hrtf = m_hrtf;
             binaural.peakDelays = nullptr;
             iplBinauralEffectApply( v.binaural, &binaural, &v.directOut, &v.out );

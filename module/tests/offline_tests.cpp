@@ -298,6 +298,47 @@ static void TestToneAndEmphasis( Rig& rig, SoundId noise )
     rig.Settings( []( EngineSettings& ) {} );
 }
 
+static void TestAttached( Rig& rig, SoundId noise )
+{
+    std::printf( "sounds attached to the listener\n" );
+    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+    ListenerState l;   // facing +X; right is -Y
+    rig.engine.SetListener( l );
+    PlayParams p; p.sound = noise; p.loop = true; p.level = 75; p.attached = true; p.attachOffset = { 0.0f, -60.0f, 0.0f };
+    VoiceHandle h = rig.engine.Play( p );
+    rig.Render( 0.1f );
+    const auto here = rig.Render( 0.3f );
+    // Walk 400 units to the right, a step per block, as a moving player would.
+    std::vector<float> walking;
+    for ( int i = 0; i < 40; i++ )
+    {
+        l.position.y -= 10.0f;
+        rig.engine.SetListener( l );
+        const auto part = rig.Render( 256.0f / float( rig.rate ) );
+        walking.insert( walking.end(), part.begin(), part.end() );
+    }
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.05f );
+    const double side0 = Db( Rms( here, 1 ) ) - Db( Rms( here, 0 ) ), side1 = Db( Rms( walking, 1 ) ) - Db( Rms( walking, 0 ) );
+    Check( side0 > 3.0 && std::fabs( side1 - side0 ) < 1.0, Fmt( "a sound attached 60 units to your right stays on your right while you walk (%.1f dB right, %.1f dB walking)", side0, side1 ) );
+
+    PlayParams c; c.sound = noise; c.loop = true; c.level = 75; c.attached = true;
+    h = rig.engine.Play( c );
+    rig.Render( 0.1f );
+    std::vector<float> centred;
+    for ( int i = 0; i < 40; i++ )
+    {
+        l.position.y += 10.0f;
+        rig.engine.SetListener( l );
+        const auto part = rig.Render( 256.0f / float( rig.rate ) );
+        centred.insert( centred.end(), part.begin(), part.end() );
+    }
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.05f );
+    const double bias = Db( Rms( centred, 0 ) ) - Db( Rms( centred, 1 ) );
+    Check( std::fabs( bias ) < 3.0, Fmt( "your own gun (attached, no offset) stays centred while you walk sideways (%.1f dB left-right)", bias ) );
+}
+
 static void TestBakedReverb( Rig& rig )
 {
     std::printf( "reverb recorded into sound files\n" );
@@ -1381,8 +1422,8 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     const double airAir = level( air, airSource ), airWet = level( air, wetSource ), wetWet = level( wet, wetSource ), wetAir = level( wet, airSource );
     const bool listenerFlag = rig.engine.Stats().listenerInWater;
     Check( airAir - airWet > 15.0, Fmt( "a sound under water heard from the air is %.1f dB quieter", airAir - airWet ) );
-    Check( wetWet - wetAir > 15.0 && listenerFlag, Fmt( "under water, a sound in the air is %.1f dB quieter than one in the water", wetWet - wetAir ) );
-    Check( airAir - wetWet > 1.0 && airAir - wetWet < 8.0, Fmt( "and in the water a sound in the water is only a little muffled (%.1f dB)", airAir - wetWet ) );
+    Check( wetWet - wetAir > 8.0 && listenerFlag, Fmt( "under water, a sound in the air is %.1f dB quieter than one in the water", wetWet - wetAir ) );
+    Check( airAir - wetWet > 10.0, Fmt( "and with your head under water a sound in the water is dull too (%.1f dB)", airAir - wetWet ) );
 
     const double open = level( air, airSource, []( EngineSettings& ) {} );
     const double cabin = level( air, airSource, []( EngineSettings& s ) { s.cabinMuffle = 1.0f; } );
@@ -1391,8 +1432,8 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     Check( open - cabin > 10.0 && std::fabs( inside - insideOpen ) < 0.5, Fmt( "in a closed vehicle, a sound outside is %.1f dB quieter; one inside the vehicle stays (%.1f dB)", open - cabin, inside - insideOpen ) );
     rig.engine.GetOcclusion()->ClearWorld();
 
-    // Ear ringing: the tone appears, everything else ducks, and it fades.
-    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+    // Ear ringing: the bang first, then near-silence under a tone, then a slow return.
+    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; s.ringToneLevel = 0.0f; } );   // tone checked on its own below
     ListenerState l;
     rig.engine.SetListener( l );
     PlayParams p; p.sound = noise; p.position = { 300, 0, 0 }; p.loop = true; p.level = 75;
@@ -1400,20 +1441,28 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     rig.Render( 0.2f );
     const auto before = rig.Render( 0.3f );
     rig.engine.EarRing( 1.0f );
-    const auto during = rig.Render( 0.3f );
+    const auto bang = rig.Render( 0.15f );
+    rig.Render( 0.45f );
+    const auto silent = rig.Render( 0.5f );   // 0.6 - 1.1 s
     const float ringing = rig.engine.Stats().ring;
+    rig.Render( 3.0f );
+    const auto returning = rig.Render( 0.5f );   // 4.6 - 5.1 s
     rig.Render( 7.0f );
-    const auto after = rig.Render( 0.3f );
-    const float ringAfter = rig.engine.Stats().ring;
+    const auto after = rig.Render( 0.3f );   // 12 s
     rig.engine.Stop( h, 0.0f );
+    const double b0 = Db( Rms( before, 0 ) );
+    Check( std::fabs( Db( Rms( bang, 0 ) ) - b0 ) < 1.0, Fmt( "the bang itself is heard first, untouched (%.1f dB in the first 0.15 s)", Db( Rms( bang, 0 ) ) - b0 ) );
+    Check( b0 - Db( Rms( silent, 0 ) ) > 30.0 && ringing > 0.9f, Fmt( "then everything drops to almost nothing (%.1f dB down)", b0 - Db( Rms( silent, 0 ) ) ) );
+    const double back = b0 - Db( Rms( returning, 0 ) );
+    Check( back > 2.0 && back < b0 - Db( Rms( silent, 0 ) ) - 10.0, Fmt( "and comes back gradually (%.1f dB down after 5 s)", back ) );
+    Check( std::fabs( Db( Rms( after, 0 ) ) - b0 ) < 1.0, Fmt( "after 12 s it has passed (%.1f dB)", Db( Rms( after, 0 ) ) - b0 ) );
+    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
     rig.engine.EarRing( 1.0f );
-    rig.Render( 0.1f );
-    const auto toneOnly = rig.Render( 0.2f );
+    rig.Render( 0.5f );
+    const auto toneOnly = rig.Render( 0.3f );
     const double tonePeak = PeakAbs( toneOnly );
-    Check( ringing > 0.5f && std::fabs( Db( Rms( before, 0 ) ) - Db( Rms( during, 0 ) ) ) > 3.0, Fmt( "an explosion's ringing changes everything (%.1f dB) while it rings (%.2f)", Db( Rms( during, 0 ) ) - Db( Rms( before, 0 ) ), ringing ) );
-    Check( std::fabs( Db( Rms( after, 0 ) ) - Db( Rms( before, 0 ) ) ) < 1.0, Fmt( "7 s later it has passed (%.1f dB from before, ringing %.3f)", Db( Rms( after, 0 ) ) - Db( Rms( before, 0 ) ), ringAfter ) );
     Check( tonePeak > 0.01 && tonePeak <= 0.1265, Fmt( "the tone alone peaks at %.3f, under the -18 dBFS cap (0.126)", tonePeak ) );
-    rig.Render( 8.0f );
+    rig.Render( 12.0f );
 }
 
 static void TestCacheFiles()
@@ -1739,6 +1788,7 @@ int main( int argc, char** argv )
     TestDirection( rig, noise );
     TestToneAndEmphasis( rig, noise );
     TestBakedReverb( rig );
+    TestAttached( rig, noise );
     TestWaterCabinRinging( rig, noise );
     TestScaleAndDistance( rig, noise );
     TestLimiter( rig, loud );

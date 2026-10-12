@@ -279,8 +279,10 @@ function Engine.Play( name, pos, vel, opts )
 		volume = math.min( 2, volume * gain )
 	end
 	send = send * RecordedReverbFactor( path, opts )
+	local attach = opts.attach   -- an offset from the listener (world axes), or nil
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
-		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool(), lowDb, highDb, send, cabinExempt )
+		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool() and !attach, lowDb, highDb, send, cabinExempt,
+		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0 )
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle
 end
@@ -335,9 +337,10 @@ local function Held( ent, ply )
 	return false
 end
 
--- Where a sound attached to `ent` should come from. Sounds of what the local player holds
--- are placed at the eyes in first person, so they are centred instead of swinging around
--- with the weapon model.
+-- Where a sound attached to `ent` should come from, and whether it is attached to the listener.
+-- Sounds of what the local player holds are attached in first person: centred, following the
+-- listener on the audio thread (placed at the eyes from here, they trailed a moving listener by
+-- a frame and swung to the side you move to; test drop 7).
 function Engine.SourcePosition( ent, fallback, channel )
 	if ( !IsValid( ent ) ) then return fallback end
 	-- Voice comes from the mouth, as in the Source SDK (C_BaseFlex::GetSoundSpatialization).
@@ -348,9 +351,9 @@ function Engine.SourcePosition( ent, fallback, channel )
 	end
 	local ply = LocalPlayer()
 	if ( IsValid( ply ) and Held( ent, ply ) and !ply:ShouldDrawLocalPlayer() ) then
-		return ply:EyePos()
+		return ply:EyePos(), true
 	end
-	return ent:GetPos()
+	return ent:GetPos(), false
 end
 
 -- Explosion ear ringing (plan A12): the server sends it instead of the game's DSP effect.

@@ -14,7 +14,7 @@ local QUALITY = { "pbs_reverb_rays", "pbs_reverb_bounces", "pbs_reverb_duration"
 local PRESETS = {
 	{ name = "Low", values = { 1024, 32, 1.5, 4, 8 } },
 	{ name = "Medium", values = { 2048, 48, 2, 5, 12 } },
-	{ name = "High", values = { 4096, 64, 2, 6, 16 } },
+	{ name = "High", values = { 4096, 64, 3, 6, 16 } },
 	{ name = "Ultra", values = { 8192, 64, 3, 8, 32 } },
 }
 

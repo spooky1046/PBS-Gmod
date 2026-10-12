@@ -54,6 +54,12 @@ namespace pbs
         float highShelfDb = 0.0f;   // above ~3.5 kHz
         float reverbSend = 1.0f;
         bool cabinExempt = false;   // part of the vehicle the listener sits in: never muffled by its cabin
+        // Attached to the listener (your own gun, a blast that reached you): played at the
+        // listener's position plus attachOffset (world axes), following the listener on the audio
+        // thread. A sound placed at the eyes from game-thread data trails a moving listener by a
+        // frame and swings to the side you move to (test drop 7 feedback).
+        bool attached = false;
+        Vec3 attachOffset;
     };
 
     struct EngineSettings
@@ -121,7 +127,7 @@ namespace pbs
         IPLContext Context() const { return m_context; }
         IPLHRTF Hrtf() const { return m_hrtf; }
 
-        VoiceHandle Play( const PlayParams& params, PlayResult* result = nullptr );
+        VoiceHandle Play( const PlayParams& requested, PlayResult* result = nullptr );
         void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
         void Stop( VoiceHandle voice, float fadeSeconds );
         void StopAll();
@@ -185,6 +191,8 @@ namespace pbs
             bool loops = false;
             Vec3 position;
             uint64_t order = 0;       // start order, older first when equally quiet
+            bool attached = false;    // follows the listener (PlayParams::attached)
+            Vec3 attachOffset;
         };
         std::vector<SlotInfo> m_slots;
         uint32_t m_heard = 0;         // busy and not stopping
@@ -227,7 +235,9 @@ namespace pbs
         // Water and ear ringing (audio thread unless noted).
         bool m_listenerInWater = false;
         std::atomic<bool> m_listenerInWaterShared{ false };
-        float m_ring = 0.0f, m_ringDecay = 1.0f;
+        float m_ringIntensity = 0.0f;     // of the current ringing, 0..1
+        double m_ringSeconds = 1e9;       // since it started
+        float m_ringLevel = 0.0f;         // envelope now, 0..1
         std::atomic<float> m_ringShared{ 0.0f };
         double m_ringPhase[ 2 ] = { 0.0, 0.0 };
         float m_ringShelfState[ 2 ] = { 0.0f, 0.0f };

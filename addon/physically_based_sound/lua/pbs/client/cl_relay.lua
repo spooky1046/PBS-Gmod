@@ -104,7 +104,8 @@ local function PlayRelayed( e, name )
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
 	if ( PBS.Compat and ( e.level or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( e.pos ) end
-	local handle, why = PBS.Engine.Play( name, PBS.Engine.SourcePosition( ent, e.pos, e.chan ), vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent } )
+	local pos, attached = PBS.Engine.SourcePosition( ent, e.pos, e.chan )
+	local handle, why = PBS.Engine.Play( name, pos, vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent, attach = attached and vector_origin or nil } )
 
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
@@ -113,7 +114,7 @@ local function PlayRelayed( e, name )
 		Trace( "relayed", name, e.ent )
 		local ends, loops = SoundEnds( name, e.pitch )
 		if ( loops ) then ReportLoop( name ) end
-		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime() }
+		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime(), attached = attached }
 		stats.relayed = stats.relayed + 1
 	else
 		-- Not decoded yet: play this one vanilla, locally (plan A9).
@@ -229,17 +230,20 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	end
 
 	local ent = data.Entity
-	local pos, fixed = PBS.Engine.SourcePosition( ent, Rules.Position( data ) ), false
-	-- A bomb pack's blast reaching you (sh_compat.lua): from where the explosion was, not your head.
+	local pos, attached = PBS.Engine.SourcePosition( ent, Rules.Position( data ) )
+	local attach = attached and vector_origin or nil
+	-- A bomb pack's blast reaching you (sh_compat.lua): from where the explosion was, not your
+	-- head; attached to you, 60 units towards it, so it stays in that direction as you move.
 	if ( PBS.Compat and PBS.Compat.inBlast and ent == LocalPlayer() ) then
 		local eye = LocalPlayer():EyePos()
 		local dir = PBS.Compat.BlastDirection( eye )
-		if ( dir ) then pos, fixed = eye + dir * 60, true end
+		if ( dir ) then pos, attach = eye + dir * 60, dir * 60 end
 		Trace( dir and "blast_directed" or "blast_undirected", name, entIndex )
 	end
-	if ( PBS.Compat and ( data.SoundLevel or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( pos ) end
+	local fixed = attach != nil
+	if ( PBS.Compat and !fixed and ( data.SoundLevel or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( pos ) end
 	local handle, why = PBS.Engine.Play( name, pos, IsValid( ent ) and !fixed and ent:GetVelocity() or nil,
-		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent } )
+		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent, attach = attach } )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, entIndex )
@@ -251,7 +255,7 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	local old = locals[ key ]
 	if ( old and data.Channel != CHAN_STATIC ) then StopSoundRecord( old, 0.02 ) end
 	local ends = SoundEnds( name, data.Pitch )
-	locals[ key ] = { handle = handle, ent = ent, name = name, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime(), fixed = fixed }
+	locals[ key ] = { handle = handle, ent = ent, name = name, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime(), fixed = fixed, attached = fixed }
 	recentLocal[ key ] = SysTime()
 	stats.localTaken = stats.localTaken + 1
 	return false
@@ -291,6 +295,8 @@ hook.Add( "Think", "pbs_relay_update", function()
 		for k, s in pairs( tbl ) do
 			if ( now > s.ends ) then
 				tbl[ k ] = nil
+			elseif ( s.handle and IsValid( s.ent ) and s.attached ) then
+				PBS.Engine.Update( s.handle, vector_origin, vector_origin, s.vol, s.pitch )   -- volume and pitch only: it follows the listener
 			elseif ( s.handle and IsValid( s.ent ) and !s.fixed ) then
 				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ), s.ent:GetVelocity(), s.vol, s.pitch )
 			end
