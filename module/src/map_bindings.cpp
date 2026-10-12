@@ -686,6 +686,7 @@ namespace pbs
             s.radiusMetres = TableNumber( LUA, 1, "radius", s.radiusMetres );
             s.rateHz = TableNumber( LUA, 1, "rate", s.rateHz );
             TableBands( LUA, 1, "floor", s.floor );
+            s.bending = TableBool( LUA, 1, "bending", s.bending );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
         }

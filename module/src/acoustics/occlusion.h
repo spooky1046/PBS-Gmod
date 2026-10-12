@@ -8,7 +8,11 @@
 //  - occlusion: the fraction of rays from the listener to points on a small sphere around the
 //    sound that reach it (volumetric occlusion, a fixed sample pattern);
 //  - transmission: for each wall the direct line crosses, a per-band loss from its material
-//    and thickness (mass law: +6 dB per doubling of thickness), multiplied over the walls.
+//    and thickness (mass law: +6 dB per doubling of thickness), multiplied over the walls;
+//  - bending (diffraction, test drop 7): the shortest way around the obstacles, via one or two
+//    corners found by fanning rays out from the listener (and the sound), with the loss of
+//    bending around an edge growing with the detour and the frequency (Maekawa's barrier
+//    formula). No baking; the engine hears the bent part from the corner it comes round.
 //
 // A worker thread recomputes all playing sounds at a fixed rate. Play() also gets a one-ray
 // estimate on the game thread so a sound behind a wall never starts at full loudness.
@@ -46,16 +50,28 @@ namespace pbs
         int samples = 16;                // rays per sound (1 = a single line)
         float radiusMetres = 0.3f;       // size of the sound for volumetric occlusion
         float rateHz = 40.0f;
-        // The least a blocked sound keeps, per band. A stand-in for sound finding its way
-        // around obstacles until pathing exists (M5); 0 disables it.
+        // The least a blocked sound keeps, per band: energy that reaches you some other way
+        // (reflections, paths too long to find); 0 disables it.
         float floor[ 3 ] = { 0.18f, 0.08f, 0.03f };
+        bool bending = true;             // look for the way around corners
     };
 
     struct DirectPath
     {
         float occlusion = 1.0f;          // 1 = fully visible, 0 = fully blocked
         float transmission[ 3 ] = { 1.0f, 1.0f, 1.0f };
+        // The way around: per-band amplitude of bending round the edges (distance not included),
+        // the length of that path, and the corner it arrives from. bent is false when no way was
+        // found (or none was looked for).
+        bool bent = false;
+        float bend[ 3 ] = { 0.0f, 0.0f, 0.0f };
+        float bendLength = 0.0f;         // units
+        Vec3 bendFrom;
     };
+
+    // Loss in dB of bending round an edge with a detour of excessMetres, at a frequency
+    // (Maekawa 1968, thin barrier: 10 log10( 3 + 20 N ), N = 2 * detour / wavelength), at most 25 dB.
+    float EdgeLossDb( float excessMetres, float hz );
 
     struct OcclusionStats
     {
@@ -97,7 +113,7 @@ namespace pbs
         // A one-line estimate, safe on any thread (used when a sound starts).
         DirectPath Estimate( Vec3 listener, Vec3 source ) const;
         bool InWater( Vec3 p ) const;   // any thread
-        // Full computation for one source (tests and the worker).
+        // Full computation for one source, bending included (tests).
         DirectPath Compute( Vec3 listener, Vec3 source ) const;
 
         // Audio thread: the latest result for a voice, false when there is none for this
@@ -133,8 +149,14 @@ namespace pbs
             std::atomic<uint16_t> generation{ 0 };
             std::atomic<float> occlusion{ 1.0f };
             std::atomic<float> t0{ 1.0f }, t1{ 1.0f }, t2{ 1.0f };
+            std::atomic<bool> bent{ false };
+            std::atomic<float> b0{ 0.0f }, b1{ 0.0f }, b2{ 0.0f }, bendLength{ 0.0f };
+            std::atomic<float> fromX{ 0.0f }, fromY{ 0.0f }, fromZ{ 0.0f };
             std::atomic<bool> valid{ false };
         };
+
+        // Worker: the last bending result per slot, reused between searches.
+        struct BendCache { uint16_t generation = 0; bool has = false; DirectPath path; };
 
         struct SourceInput
         {
@@ -145,6 +167,11 @@ namespace pbs
 
         Snapshot Take() const;
         DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples ) const;
+        // Points the listener (or a sound) can see, fanned out up to 30 m, for the bending search.
+        void Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const;
+        // Fills r.bent/bend/bendLength/bendFrom with the best way round, via one corner from
+        // `near` (points the listener sees) or two (the second from a fan around the sound).
+        void Bend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, DirectPath& r ) const;
         float Visibility( const Snapshot& s, Vec3 a, Vec3 b ) const;      // 1 clear, 0 blocked
         void Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings ) const;
         void Worker();
@@ -160,6 +187,7 @@ namespace pbs
 
         std::vector<Slot> m_slots;
         std::vector<Vec3> m_pattern;         // unit-sphere sample directions
+        std::vector<BendCache> m_bendCache;  // worker
 
         std::thread m_thread;
         std::condition_variable m_cv;

@@ -78,6 +78,8 @@ namespace pbs
         Shelf toneLow, toneHigh;      // the sound's own tone (impacts), on the mono input
         Shelf tilt[ 2 ];              // above/below emphasis, per ear
         Shelf medium;                 // water and closed vehicles
+        Vec3 bendDir;                 // where the bent part comes from (unit, eased)
+        float bendWeight = 0.0f;      // how much of the sound comes that way (eased)
         bool inWater = false;
         float appliedEar[ 2 ] = { -1.0f, -1.0f };   // left/right emphasis gains at the end of the last block
 
@@ -624,6 +626,8 @@ namespace pbs
                 v.tilt[ 1 ].Reset();
                 v.appliedEar[ 0 ] = v.appliedEar[ 1 ] = -1.0f;
                 v.medium.Reset();
+                v.bendDir = Vec3{};
+                v.bendWeight = 0.0f;
                 v.inWater = c.inWater;
                 v.appliedPathGain = 0.0f;
                 if ( v.path ) iplPathEffectReset( v.path );
@@ -939,12 +943,32 @@ namespace pbs
         // Reverb send: every sound feeds the room around the listener. It falls off half as
         // fast with distance as the direct sound (a far sound still fills a hall), and a
         // blocked sound feeds it through the wall's transmission, less muffled than direct.
+        // What gets past the obstacles, per band: through the walls, plus round the corners
+        // (bending), the latter quieter by its longer way. Energies add. bendShare: how much of it
+        // comes round the corner.
+        float blocked[ 3 ];
+        float bendShare = 0.0f;
+        auto blockedPart = [ & ]( bool withBend )
+        {
+            float extra = 0.0f;
+            if ( withBend && v.pathApplied.bent && v.pathApplied.bendLength > 0.0f && distanceGain > 1e-6f )
+                extra = std::min( 1.0f, DistanceGain( UnitsToMetres( v.pathApplied.bendLength ), v.params.level, m_settings.distance ) / distanceGain );
+            bendShare = 0.0f;
+            for ( int k = 0; k < 3; k++ )
+            {
+                const float t = v.pathApplied.transmission[ k ], b = v.pathApplied.bend[ k ] * extra;
+                blocked[ k ] = std::min( 1.0f, std::sqrt( t * t + b * b ) );
+                if ( k == 1 && blocked[ 1 ] > 1e-6f ) bendShare = ( b * b ) / ( blocked[ 1 ] * blocked[ 1 ] );
+            }
+        };
+        blockedPart( true );
+
         if ( m_reflections && m_reflections->Active() && v.params.level > 0 && !( flags & SOUND_DRYMIX ) )
         {
             float through = 1.0f;
             if ( v.usePath )
             {
-                const float t = std::max( { v.pathApplied.transmission[ 0 ], v.pathApplied.transmission[ 1 ], v.pathApplied.transmission[ 2 ] } );
+                const float t = std::max( { blocked[ 0 ], blocked[ 1 ], blocked[ 2 ] } );
                 through = v.pathApplied.occlusion + ( 1.0f - v.pathApplied.occlusion ) * std::sqrt( std::max( 0.0f, t ) );
             }
             // Reverb spots (experimental): a sound starting near one feeds it instead, reverberated
@@ -998,13 +1022,25 @@ namespace pbs
             else if ( m_occlusion->Result( v.slot, v.generation, latest ) ) { v.pathTarget = latest; v.usePath = true; }
             const float a = 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
             v.pathApplied.occlusion += ( v.pathTarget.occlusion - v.pathApplied.occlusion ) * a;
-            for ( int k = 0; k < 3; k++ ) v.pathApplied.transmission[ k ] += ( v.pathTarget.transmission[ k ] - v.pathApplied.transmission[ k ] ) * a;
+            for ( int k = 0; k < 3; k++ )
+            {
+                v.pathApplied.transmission[ k ] += ( v.pathTarget.transmission[ k ] - v.pathApplied.transmission[ k ] ) * a;
+                v.pathApplied.bend[ k ] += ( ( v.pathTarget.bent ? v.pathTarget.bend[ k ] : 0.0f ) - v.pathApplied.bend[ k ] ) * a;
+            }
+            if ( v.pathTarget.bent )
+            {
+                v.pathApplied.bendLength = v.pathTarget.bendLength;
+                v.pathApplied.bendFrom = v.pathTarget.bendFrom;
+            }
+            v.pathApplied.bent = v.pathTarget.bent || v.pathApplied.bend[ 1 ] > 1e-3f;
+            // With baked pathing for this sound, the way round is its job (the path effect below).
+            blockedPart( !pathing );
             if ( v.usePath )
             {
                 direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION | IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION );
                 direct.transmissionType = IPL_TRANSMISSIONTYPE_FREQDEPENDENT;
                 direct.occlusion = std::clamp( v.pathApplied.occlusion, 0.0f, 1.0f );
-                for ( int k = 0; k < 3; k++ ) direct.transmission[ k ] = std::clamp( v.pathApplied.transmission[ k ], 0.0f, 1.0f );
+                for ( int k = 0; k < 3; k++ ) direct.transmission[ k ] = std::clamp( blocked[ k ], 0.0f, 1.0f );
             }
         }
         if ( v.primeDirect )
@@ -1032,10 +1068,32 @@ namespace pbs
         }
         else
         {
+            // Heard from where it comes: when most of a blocked sound comes round a corner, it is
+            // heard from the corner (eased, so it doesn't jump).
+            Vec3 heardAt = v.position;
+            const float bendTarget = v.usePath && !pathing && v.pathApplied.bent ? std::clamp( 1.0f - v.pathApplied.occlusion, 0.0f, 1.0f ) * bendShare : 0.0f;
+            v.bendWeight += ( bendTarget - v.bendWeight ) * 0.2f;
+            if ( v.pathApplied.bent && distUnits > 0.5f )
+            {
+                Vec3 to = v.pathApplied.bendFrom - m_listener.position;
+                const float len = std::sqrt( Dot( to, to ) );
+                if ( len > 1.0f )
+                {
+                    to = to * ( 1.0f / len );
+                    v.bendDir = Dot( v.bendDir, v.bendDir ) < 0.5f ? to : v.bendDir + ( to - v.bendDir ) * 0.2f;
+                }
+            }
+            if ( v.bendWeight > 0.01f && distUnits > 0.5f && Dot( v.bendDir, v.bendDir ) > 0.25f )
+            {
+                const Vec3 straight = toListener * ( -1.0f / distUnits );   // listener -> sound
+                Vec3 mixed = straight * ( 1.0f - v.bendWeight ) + v.bendDir * v.bendWeight;
+                const float ml = std::sqrt( Dot( mixed, mixed ) );
+                if ( ml > 1e-3f ) heardAt = m_listener.position + mixed * ( distUnits / ml );
+            }
             IPLVector3 direction{ 0.0f, 0.0f, -1.0f };
             if ( distUnits > 0.5f )
             {
-                direction = iplCalculateRelativeDirection( m_context, srcSA, lisSA,
+                direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( heardAt ), lisSA,
                     ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
             }
             IPLBinauralEffectParams binaural{};

@@ -41,7 +41,7 @@ end
 -- Everything "Reset to defaults" puts back (saved client settings only).
 local RESETTABLE = {
 	"pbs_enable", "pbs_volume", "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_speed_of_sound", "pbs_distance_scale",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_ear_ringing", "pbs_vehicle_muffle", "pbs_occlusion", "pbs_occlusion_thickness", "pbs_occlusion_samples", "pbs_occlusion_floor",
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_ear_ringing", "pbs_vehicle_muffle", "pbs_occlusion", "pbs_occlusion_thickness", "pbs_occlusion_bend", "pbs_occlusion_samples", "pbs_occlusion_floor",
 	"pbs_reverb", "pbs_reverb_level", "pbs_reverb_recorded", "pbs_reverb_rays", "pbs_reverb_bounces", "pbs_reverb_duration", "pbs_reverb_rate",
 	"pbs_pathing", "pbs_pathing_spacing", "pbs_props", "pbs_reverb_spots", "pbs_map_auto", "pbs_debug", "pbs_menu_key",
 }
@@ -155,6 +155,7 @@ function Settings.Open()
 	Check( p, "Speed of sound", "pbs_speed_of_sound", "A sound 343 m away arrives a second later, like real thunder or far gunfire." )
 	Check( p, "Walls block sound", "pbs_occlusion" )
 	Check( p, "Thicker walls block more", "pbs_occlusion_thickness" )
+	Check( p, "Sound bends around corners and through doorways", "pbs_occlusion_bend", "Found from the map as you play, no baking. Bass bends round more easily than treble." )
 	Check( p, "Reverb and outdoor echo", "pbs_reverb" )
 	Check( p, "Less reverb on sounds that have their own echo", "pbs_reverb_recorded", "Many weapon sounds have a room or a distant echo recorded in; PBS's echo backs off on those so the two don't stack." )
 	Check( p, "Physics impacts as loud as they hit", "pbs_impacts", "Heavy and fast hits carry further and sound heavier; metal rings.", true )

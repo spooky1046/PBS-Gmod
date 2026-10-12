@@ -15,6 +15,7 @@ local cv = {
 	thickness = CreateClientConVar( "pbs_occlusion_thickness", "1", true, false, "Thicker walls muffle more." ),
 	samples = CreateClientConVar( "pbs_occlusion_samples", "16", true, false, "Rays per sound for occlusion (1-64).", 1, 64 ),
 	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a blocked sound still comes through (1 = default, 0 = none).", 0, 4 ),
+	bend = CreateClientConVar( "pbs_occlusion_bend", "1", true, false, "Sound bends around corners and through doorways (no baking needed).", 0, 1 ),
 	reverb = CreateClientConVar( "pbs_reverb", "1", true, false, "Room reverb and outdoor echo from the map's geometry." ),
 	reverbLevel = CreateClientConVar( "pbs_reverb_level", "1", true, false, "Reverb strength (1 = default, 3 dB under physical; 0 = none).", 0, 4 ),
 	reverbRays = CreateClientConVar( "pbs_reverb_rays", "4096", true, false, "Rays per reverb simulation (more = smoother, costs more CPU).", 512, 16384 ),
@@ -48,6 +49,7 @@ end
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
 local PROP_BUDGET = 4                 -- prop models measured per frame
 local FLOOR = { 0.18, 0.08, 0.03 }    -- per band at pbs_occlusion_floor 1
+local FLOOR_BENDING = { 0.07, 0.03, 0.01 }   -- with bending on, the floor only stands for what it doesn't find
 
 Map.state = { phase = "idle", progress = 0, message = "", stats = nil, startTime = 0, seconds = 0 }
 local job       -- coroutine while reading and measuring
@@ -64,11 +66,14 @@ function Map.PushSettings()
 	-- paths do that, so only what really gets through the wall is left.
 	local pathing = cv.pathing:GetBool() or cv.pathingForce:GetBool()
 	local f = pathing and 0 or cv.floor:GetFloat()
+	local bending = cv.bend:GetBool()
+	local floor = bending and FLOOR_BENDING or FLOOR
 	PBS.module.SetOcclusionSettings( {
 		enabled = cv.occlusion:GetBool(),
 		thickness = cv.thickness:GetBool(),
 		samples = cv.samples:GetInt(),
-		floor = { math.min( 1, FLOOR[ 1 ] * f ), math.min( 1, FLOOR[ 2 ] * f ), math.min( 1, FLOOR[ 3 ] * f ) },
+		floor = { math.min( 1, floor[ 1 ] * f ), math.min( 1, floor[ 2 ] * f ), math.min( 1, floor[ 3 ] * f ) },
+		bending = bending,
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {

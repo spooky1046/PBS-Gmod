@@ -33,6 +33,10 @@ namespace pbs
 
         float Length( Vec3 v ) { return std::sqrt( Dot( v, v ) ); }
 
+        constexpr float kBendRange = 1200.0f;            // units (30 m) the fans reach
+        constexpr float kBendMaxDetour = 1000.0f;        // units: longer detours aren't looked for
+        constexpr float kBandHz[ 3 ] = { 400.0f, 2500.0f, 10000.0f };   // the bands' middles
+
         struct Interval
         {
             float t0, t1;
@@ -58,7 +62,13 @@ namespace pbs
         }
     }
 
-    Occlusion::Occlusion( int slots ) : m_inputs( size_t( slots ) ), m_slots( size_t( slots ) ), m_pattern( SamplePattern() ) {}
+    Occlusion::Occlusion( int slots ) : m_inputs( size_t( slots ) ), m_slots( size_t( slots ) ), m_pattern( SamplePattern() ), m_bendCache( size_t( slots ) ) {}
+
+    float EdgeLossDb( float excessMetres, float hz )
+    {
+        const float n = 2.0f * std::max( 0.0f, excessMetres ) * hz / 343.0f;
+        return std::clamp( 10.0f * std::log10( 3.0f + 20.0f * n ), 0.0f, 25.0f );
+    }
 
     Occlusion::~Occlusion()
     {
@@ -362,6 +372,164 @@ namespace pbs
         return r;
     }
 
+    void Occlusion::Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const
+    {
+        static const float kElev[] = { -0.25f, 0.0f, 0.45f };   // radians
+        static const float kSteps[] = { 48.0f, 128.0f, 256.0f, 512.0f, 1024.0f };
+        const int nElev = elevations ? 3 : 1;
+        for ( int a = 0; a < azimuths; a++ )
+        {
+            const float yaw = 6.2831853f * ( float( a ) + 0.5f ) / float( azimuths );
+            for ( int e = 0; e < nElev; e++ )
+            {
+                const float pitch = elevations ? kElev[ e ] : 0.0f;
+                const Vec3 dir{ std::cos( yaw ) * std::cos( pitch ), std::sin( yaw ) * std::cos( pitch ), std::sin( pitch ) };
+                const float free = s.world->FirstHit( origin, origin + dir * kBendRange ) * kBendRange - 24.0f;
+                for ( float d : kSteps )
+                    if ( d < free ) out.push_back( origin + dir * d );
+                if ( free > 48.0f ) out.push_back( origin + dir * free );   // up to the wall: corners and doorways are there
+            }
+        }
+    }
+
+    void Occlusion::Bend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, DirectPath& r ) const
+    {
+        r.bent = false;
+        const float direct = Length( source - listener );
+        auto clear = [ & ]( Vec3 a, Vec3 b ) { return Visibility( s, a, b ) > 0.5f; };
+
+        // One corner: the shortest listener -> point -> sound with both legs clear. Only points
+        // at least halfway to where the straight line is blocked can see round it, so the many
+        // points between the listener and the wall aren't tried.
+        const Vec3 along = ( source - listener ) * ( 1.0f / std::max( 1.0f, direct ) );
+        const float blockedAt = s.world->FirstHit( listener, source ) * direct;
+        struct Cand { float length; Vec3 p, q; };
+        std::vector<Cand> one;
+        one.reserve( near.size() );
+        for ( const Vec3& p : near )
+        {
+            if ( Dot( p - listener, along ) < 0.5f * blockedAt ) continue;
+            const float l = Length( p - listener ) + Length( source - p );
+            if ( l < direct + kBendMaxDetour ) one.push_back( { l, p, p } );
+        }
+        // And the edges of what blocks the straight line: the corners of each blocking brush
+        // (its vertical edges at the line's height, and over its top), just outside it. Doorways
+        // and corners far away fall between the fanned rays; these don't.
+        s.world->TraceSolids( listener, source, [ & ]( const geo::ConvexSolid& solid, float t0, float )
+        {
+            if ( solid.kind != geo::SolidKind::Block ) return;
+            const Vec3 at = listener + ( source - listener ) * t0;
+            const Vec3 mid = ( solid.mins + solid.maxs ) * 0.5f;
+            for ( float m : { 8.0f, 32.0f } )   // just outside, and a little further (thick walls)
+            {
+                const Vec3 corners[] = {
+                    { solid.mins.x - m, solid.mins.y - m, at.z }, { solid.maxs.x + m, solid.mins.y - m, at.z },
+                    { solid.mins.x - m, solid.maxs.y + m, at.z }, { solid.maxs.x + m, solid.maxs.y + m, at.z },
+                    { mid.x, solid.mins.y - m, at.z }, { mid.x, solid.maxs.y + m, at.z },
+                    { solid.mins.x - m, mid.y, at.z }, { solid.maxs.x + m, mid.y, at.z },
+                    { at.x, at.y, solid.maxs.z + m },
+                };
+                for ( const Vec3& c : corners )
+                {
+                    const float l = Length( c - listener ) + Length( source - c );
+                    if ( l < direct + kBendMaxDetour ) one.push_back( { l, c, c } );
+                }
+            }
+        } );
+        std::sort( one.begin(), one.end(), []( const Cand& a, const Cand& b ) { return a.length < b.length; } );
+        int checks = 0;
+        const Cand* found = nullptr;
+        for ( const Cand& c : one )
+        {
+            if ( ++checks > 64 ) break;
+            if ( clear( c.p, source ) && clear( listener, c.p ) ) { found = &c; break; }
+        }
+        Vec3 p, q;
+        bool two = false;
+        if ( found ) p = q = found->p;
+        else
+        {
+            // Two corners: a point the listener sees and one the sound sees, that see each other.
+            std::vector<Vec3> far;
+            Fan( s, source, 16, false, far );
+            std::vector<Cand> pairs;
+            const size_t nearCount = std::min<size_t>( one.size(), 48 );
+            for ( size_t i = 0; i < nearCount; i++ )
+                for ( const Vec3& f : far )
+                {
+                    const float l = Length( one[ i ].p - listener ) + Length( f - one[ i ].p ) + Length( source - f );
+                    if ( l < direct + kBendMaxDetour ) pairs.push_back( { l, one[ i ].p, f } );
+                }
+            const size_t keep = std::min<size_t>( pairs.size(), 64 );
+            std::partial_sort( pairs.begin(), pairs.begin() + std::ptrdiff_t( keep ), pairs.end(), []( const Cand& a, const Cand& b ) { return a.length < b.length; } );
+            for ( size_t i = 0; i < keep; i++ )
+            {
+                const Cand& c = pairs[ i ];
+                if ( clear( c.p, c.q ) && clear( listener, c.p ) && clear( c.q, source ) ) { p = c.p; q = c.q; two = true; found = &c; break; }
+            }
+            if ( !found ) return;
+        }
+
+        // Pull the corner towards the straight line while the way stays open: the fanned points
+        // sit out in the open, the real bend is at the edge (6 halvings, within ~2%).
+        auto tighten = [ & ]( Vec3 corner, Vec3 a, Vec3 b ) -> Vec3
+        {
+            const Vec3 ab = b - a;
+            const float t = std::clamp( Dot( corner - a, ab ) / std::max( 1.0f, Dot( ab, ab ) ), 0.0f, 1.0f );
+            const Vec3 line = a + ab * t;
+            float lo = 0.0f, hi = 1.0f;   // 0 = the found corner (open), 1 = on the line (blocked)
+            for ( int i = 0; i < 6; i++ )
+            {
+                const float mid = 0.5f * ( lo + hi );
+                const Vec3 c = corner + ( line - corner ) * mid;
+                if ( clear( a, c ) && clear( c, b ) ) lo = mid; else hi = mid;
+            }
+            return corner + ( line - corner ) * lo;
+        };
+        float excess[ 2 ] = { 0.0f, 0.0f };
+        if ( !two )
+        {
+            p = tighten( p, listener, source );
+            // Then find the edge itself, on one of the two legs: back along the listener's line
+            // of sight to where the sound just comes into view, or along the sound's side to where
+            // the listener just loses sight. The shorter way is the one round the edge.
+            float lo = 0.0f, hi = 1.0f;   // listener (blocked) .. point (clear)
+            for ( int i = 0; i < 6; i++ )
+            {
+                const float mid = 0.5f * ( lo + hi );
+                if ( clear( listener + ( p - listener ) * mid, source ) ) hi = mid; else lo = mid;
+            }
+            const Vec3 a = listener + ( p - listener ) * hi;
+            lo = 0.0f; hi = 1.0f;         // point (seen) .. sound (not seen)
+            for ( int i = 0; i < 6; i++ )
+            {
+                const float mid = 0.5f * ( lo + hi );
+                if ( clear( listener, p + ( source - p ) * mid ) ) lo = mid; else hi = mid;
+            }
+            const Vec3 b = p + ( source - p ) * lo;
+            const float la = Length( a - listener ) + Length( source - a ), lb = Length( b - listener ) + Length( source - b );
+            p = q = la <= lb ? a : b;
+            r.bendLength = Length( p - listener ) + Length( source - p );
+            excess[ 0 ] = r.bendLength - direct;
+        }
+        else
+        {
+            p = tighten( p, listener, q );
+            q = tighten( q, p, source );
+            r.bendLength = Length( p - listener ) + Length( q - p ) + Length( source - q );
+            excess[ 0 ] = Length( p - listener ) + Length( q - p ) - Length( q - listener );
+            excess[ 1 ] = Length( q - p ) + Length( source - q ) - Length( source - p );
+        }
+        for ( int k = 0; k < 3; k++ )
+        {
+            float db = EdgeLossDb( UnitsToMetres( excess[ 0 ] ), kBandHz[ k ] );
+            if ( two ) db = std::min( 40.0f, db + EdgeLossDb( UnitsToMetres( excess[ 1 ] ), kBandHz[ k ] ) );
+            r.bend[ k ] = std::pow( 10.0f, -db / 20.0f );
+        }
+        r.bendFrom = p;
+        r.bent = true;
+    }
+
     DirectPath Occlusion::Estimate( Vec3 listener, Vec3 source ) const
     {
         const Snapshot s = Take();
@@ -377,7 +545,14 @@ namespace pbs
     DirectPath Occlusion::Compute( Vec3 listener, Vec3 source ) const
     {
         const Snapshot s = Take();
-        return ComputeWith( s, listener, source, s.settings.samples );
+        DirectPath r = ComputeWith( s, listener, source, s.settings.samples );
+        if ( s.world && s.settings.bending && r.occlusion < 1.0f )
+        {
+            std::vector<Vec3> near;
+            Fan( s, listener, 24, true, near );
+            Bend( s, listener, source, near, r );
+        }
+        return r;
     }
 
     std::vector<Occlusion::Crossing> Occlusion::Crossings( Vec3 a, Vec3 b ) const
@@ -399,6 +574,12 @@ namespace pbs
         out.transmission[ 0 ] = s.t0.load( std::memory_order_relaxed );
         out.transmission[ 1 ] = s.t1.load( std::memory_order_relaxed );
         out.transmission[ 2 ] = s.t2.load( std::memory_order_relaxed );
+        out.bent = s.bent.load( std::memory_order_relaxed );
+        out.bend[ 0 ] = s.b0.load( std::memory_order_relaxed );
+        out.bend[ 1 ] = s.b1.load( std::memory_order_relaxed );
+        out.bend[ 2 ] = s.b2.load( std::memory_order_relaxed );
+        out.bendLength = s.bendLength.load( std::memory_order_relaxed );
+        out.bendFrom = { s.fromX.load( std::memory_order_relaxed ), s.fromY.load( std::memory_order_relaxed ), s.fromZ.load( std::memory_order_relaxed ) };
         return true;
     }
 
@@ -420,6 +601,10 @@ namespace pbs
     void Occlusion::Worker()
     {
         std::vector<SourceInput> inputs;
+        std::vector<Vec3> near;              // what the listener sees, for bending
+        Vec3 nearFrom{ 1e9f, 1e9f, 1e9f };
+        auto nearTime = std::chrono::steady_clock::now();
+        uint64_t pass = 0;
         for ( ;; )
         {
             Snapshot s;
@@ -436,13 +621,40 @@ namespace pbs
             if ( !s.world ) continue;
 
             const auto t0 = std::chrono::steady_clock::now();
+            pass++;
+            // The listener's fan: again when they moved 16 units or after a quarter second.
+            if ( s.settings.bending && ( Length( listener - nearFrom ) > 16.0f || t0 - nearTime > std::chrono::milliseconds( 250 ) ) )
+            {
+                near.clear();
+                Fan( s, listener, 24, true, near );
+                nearFrom = listener;
+                nearTime = t0;
+            }
             int active = 0;
             for ( size_t i = 0; i < inputs.size(); i++ )
             {
                 const SourceInput& in = inputs[ i ];
                 if ( !in.active ) continue;
                 active++;
-                const DirectPath r = ComputeWith( s, listener, in.position, s.settings.samples );
+                DirectPath r = ComputeWith( s, listener, in.position, s.settings.samples );
+                // Bending: searched for each sound about ten times a second (every fourth pass,
+                // spread over the sounds), the last result kept in between.
+                BendCache& cache = m_bendCache[ i ];
+                if ( cache.generation != in.generation ) cache = BendCache{ in.generation, false, {} };
+                if ( s.settings.bending && r.occlusion < 1.0f )
+                {
+                    if ( !cache.has || ( pass + i ) % 4 == 0 )
+                    {
+                        Bend( s, listener, in.position, near, r );
+                        cache.path = r;
+                        cache.has = true;
+                    }
+                    r.bent = cache.path.bent;
+                    std::copy( cache.path.bend, cache.path.bend + 3, r.bend );
+                    r.bendLength = cache.path.bendLength;
+                    r.bendFrom = cache.path.bendFrom;
+                }
+                else cache.has = false;
                 Slot& slot = m_slots[ i ];
                 slot.valid.store( false, std::memory_order_relaxed );
                 slot.generation.store( in.generation, std::memory_order_relaxed );
@@ -450,6 +662,14 @@ namespace pbs
                 slot.t0.store( r.transmission[ 0 ], std::memory_order_relaxed );
                 slot.t1.store( r.transmission[ 1 ], std::memory_order_relaxed );
                 slot.t2.store( r.transmission[ 2 ], std::memory_order_relaxed );
+                slot.bent.store( r.bent, std::memory_order_relaxed );
+                slot.b0.store( r.bend[ 0 ], std::memory_order_relaxed );
+                slot.b1.store( r.bend[ 1 ], std::memory_order_relaxed );
+                slot.b2.store( r.bend[ 2 ], std::memory_order_relaxed );
+                slot.bendLength.store( r.bendLength, std::memory_order_relaxed );
+                slot.fromX.store( r.bendFrom.x, std::memory_order_relaxed );
+                slot.fromY.store( r.bendFrom.y, std::memory_order_relaxed );
+                slot.fromZ.store( r.bendFrom.z, std::memory_order_relaxed );
                 slot.valid.store( true, std::memory_order_release );
                 m_updates++;
             }

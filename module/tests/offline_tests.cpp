@@ -1465,6 +1465,69 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     rig.Render( 12.0f );
 }
 
+// A wall at x 100..116 with a doorway at y -64..64 (2000 units tall, 8000 wide).
+static std::shared_ptr<geo::World> DoorwayWorld()
+{
+    auto w = std::make_shared<geo::World>();
+    w->surfaces = { "concrete" };
+    w->surfaceMaterial = { 0 };
+    geo::ConvexSolid a = Box( { 100, 64, -1000 }, { 116, 4000, 1000 } ), b = Box( { 100, -4000, -1000 }, { 116, -64, 1000 } );
+    a.surface = b.surface = 0;
+    w->solids = { a, b };
+    w->solidBvh.Build( { a.mins, b.mins }, { a.maxs, b.maxs } );
+    w->mins = { -10000, -10000, -10000 };
+    w->maxs = { 10000, 10000, 10000 };
+    return w;
+}
+
+static void TestBending( Rig& rig, SoundId noise )
+{
+    std::printf( "sound bending around corners\n" );
+    Occlusion occ( 4 );
+    occ.SetSettings( OcclusionSettings{} );
+    occ.SetWorld( DoorwayWorld(), { Concrete() } );
+    // Behind the wall, just past the doorway's edge: a short detour.
+    const DirectPath r = occ.Compute( { -200, 100, 0 }, { 300, 100, 0 } );
+    const double low = Db( r.bend[ 0 ] ), mid = Db( r.bend[ 1 ] ), high = Db( r.bend[ 2 ] );
+    const float edge = std::sqrt( ( r.bendFrom.x - 108 ) * ( r.bendFrom.x - 108 ) + ( r.bendFrom.y - 64 ) * ( r.bendFrom.y - 64 ) );
+    Check( r.occlusion < 0.2f && r.bent, "a sound behind the wall next to a doorway has a way round" );
+    Check( low > mid && mid > high && low > -14.0 && low < -6.0 && high > -26.0, Fmt( "bending round the edge costs %.1f / %.1f / %.1f dB (low / mid / high): bass bends more easily", low, mid, high ) );
+    Check( edge < 40.0f, Fmt( "it comes round the doorway's edge (%.0f units from it)", edge ) );
+    OcclusionSettings off;
+    off.bending = false;
+    occ.SetSettings( off );
+    Check( !occ.Compute( { -200, 100, 0 }, { 300, 100, 0 } ).bent, "with bending off, none is looked for" );
+
+    // In the engine: louder with bending, and heard from the doorway's side.
+    rig.Settings( []( EngineSettings& es ) { es.airAbsorption = false; } );
+    auto measure = [ & ]( bool bending, Vec3 listenerAt, Vec3 source )
+    {
+        OcclusionSettings os;
+        os.bending = bending;
+        rig.engine.GetOcclusion()->SetSettings( os );
+        rig.engine.GetOcclusion()->SetWorld( DoorwayWorld(), { Concrete() } );
+        ListenerState l;
+        l.position = listenerAt;
+        rig.engine.SetListener( l );
+        PlayParams p; p.sound = noise; p.position = source; p.loop = true; p.level = 75;
+        VoiceHandle h = rig.engine.Play( p );
+        for ( int i = 0; i < 20; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+        const auto out = rig.Render( 0.5f );
+        rig.engine.Stop( h, 0.0f );
+        rig.Render( 0.05f );
+        return std::pair<double, double>( Db( Rms( out, 0 ) ), Db( Rms( out, 1 ) ) );
+    };
+    const auto withBend = measure( true, { -200, 100, 0 }, { 300, 100, 0 } ), without = measure( false, { -200, 100, 0 }, { 300, 100, 0 } );
+    const double gain = ( withBend.first + withBend.second - without.first - without.second ) / 2;
+    Check( gain > 3.0, Fmt( "in the engine the sound round the corner is %.1f dB louder than through the wall alone", gain ) );
+    // The doorway off to the listener's right (facing +X, right is -Y): heard more from the right.
+    const auto sideBend = measure( true, { -200, 250, 0 }, { 300, 250, 0 } ), sideWall = measure( false, { -200, 250, 0 }, { 300, 250, 0 } );
+    const double lean = ( sideBend.second - sideBend.first ) - ( sideWall.second - sideWall.first );
+    Check( lean > 1.0, Fmt( "and it is heard from the doorway's side (%.1f dB more to the right)", lean ) );
+    rig.engine.GetOcclusion()->SetSettings( OcclusionSettings{} );
+    rig.engine.GetOcclusion()->ClearWorld();
+}
+
 static void TestCacheFiles()
 {
     std::printf( "cache files\n" );
@@ -1789,6 +1852,7 @@ int main( int argc, char** argv )
     TestToneAndEmphasis( rig, noise );
     TestBakedReverb( rig );
     TestAttached( rig, noise );
+    TestBending( rig, noise );
     TestWaterCabinRinging( rig, noise );
     TestScaleAndDistance( rig, noise );
     TestLimiter( rig, loud );
