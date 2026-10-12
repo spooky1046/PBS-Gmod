@@ -46,7 +46,8 @@ if (-not (Test-Path -LiteralPath $link)) {
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 $dll = Join-Path $repo "module\build\$Config\gmcl_pbs_win64.dll"
 $phonon = Join-Path $repo "module\third_party\steamaudio\lib\windows-x64\phonon.dll"
-foreach ($src in @($dll, $phonon)) {
+$baker = Join-Path $repo "module\build\$Config\pbs_baker.exe"
+foreach ($src in @($dll, $phonon, $baker)) {
     if (-not (Test-Path -LiteralPath $src)) { throw "Missing $src (build the module / run fetch-deps first)." }
     Copy-Item -LiteralPath $src -Destination $bin -Force
 }
