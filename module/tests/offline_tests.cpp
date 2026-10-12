@@ -802,6 +802,71 @@ static void TestReverbSabine( Rig& rig )
     }
 }
 
+// A moving object in the reverb scene: a closed room (as hull triangles, local space x 0..L,
+// y 0..W, z 0..H) turned by yaw 90 and placed so that it surrounds the listener. If the
+// transform were transposed or the translation in the wrong place, the listener would be
+// outside it and hear no reverb.
+static void TestReverbMovingObject( Rig& rig )
+{
+    std::printf( "moving objects in the reverb scene\n" );
+    Reflections refl;
+    std::string error;
+    if ( !refl.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false ) )
+    {
+        Check( false, "reflections start: " + error );
+        return;
+    }
+    ReflectionSettings s;
+    s.rays = 4096;
+    s.bounces = 64;
+    s.duration = 2.0f;
+    refl.SetSettings( s );
+    AcousticMaterial m;
+    m.name = "room";
+    for ( int b = 0; b < 3; b++ ) { m.absorption[ b ] = 0.1f; m.transmission[ b ] = 0.0f; }
+    m.scattering = 0.5f;
+
+    // The room as a triangle soup.
+    const auto room = BoxRoom( 10, 8, 4 );
+    std::vector<std::vector<Vec3>> hulls( 1 );
+    for ( const auto& t : room->mesh.triangles )
+        for ( int k = 0; k < 3; k++ ) hulls[ 0 ].push_back( room->mesh.vertices[ size_t( t[ size_t( k ) ] ) ] );
+
+    // Yaw 90 turns local +X into +Y: the room covers x -315..0, y 0..394 (units) around the
+    // origin it is placed at. The listener stands inside that.
+    const Vec3 at{ 5000, 5000, 0 };
+    const geo::Transform placed = geo::Transform::FromAngles( at, { 0, 90, 0 } );
+    ListenerState l;
+    l.position = { at.x - 140, at.y + 200, 70 };
+    refl.SetHullObject( 1, hulls, 0, placed );
+
+    auto empty = std::make_shared<geo::World>();
+    empty->mins = { -20000, -20000, -20000 };
+    empty->maxs = { 20000, 20000, 20000 };
+    float rt[ 3 ];
+    auto tail = [ & ]() -> float
+    {
+        float win[ 6 ] = {};
+        refl.RequestImpulse();
+        std::vector<float> silence( 256, 0.0f ), outL( 256 ), outR( 256 );
+        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) refl.Process( silence.data(), outL.data(), outR.data(), l );
+        return win[ 3 ];   // 0.5-1 s
+    };
+    const bool ok1 = refl.SimulateNow( empty, { m }, l, rt, error );
+    const float inside = tail();
+    Check( ok1 && refl.ObjectCount() == 1 && rt[ 1 ] > 0.8f, Fmt( "inside a turned, moved room object: RT60 %.2f s (Sabine 1.69 s)", rt[ 1 ] ) );
+
+    refl.MoveObject( 1, geo::Transform::FromAngles( { -9000, -9000, 0 }, { 0, 90, 0 } ) );
+    const bool ok2 = refl.SimulateNow( nullptr, { m }, l, rt, error );   // same scene: the transform update path
+    const float outside = tail();
+    Check( ok2 && inside - outside > 30.0f, Fmt( "moved away, the reverb is gone (%.0f dB less at 0.5-1 s)", inside - outside ) );
+
+    refl.RemoveObject( 1 );
+    refl.SimulateNow( nullptr, { m }, l, rt, error );
+    Check( refl.ObjectCount() == 0, "removed objects leave the scene" );
+    refl.Shutdown();
+}
+
 static void TestReverbInEngine( Rig& rig, SoundId click )
 {
     std::printf( "reverb in the engine\n" );
@@ -963,6 +1028,7 @@ int main( int argc, char** argv )
     TestOcclusionInEngine( rig, noise );
     TestReverbSabine( rig );
     TestReverbInEngine( rig, clickId );
+    TestReverbMovingObject( rig );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 
 namespace pbs
 {
@@ -48,8 +49,9 @@ namespace pbs
         m_sampleRate = sampleRate;
         m_frameSize = frameSize;
 
-        // Embree ray tracing when the Steam Audio build has it, Steam Audio's own otherwise.
-        if ( iplEmbreeDeviceCreate( m_context, nullptr, &m_embree ) == IPL_STATUS_SUCCESS ) m_sceneType = IPL_SCENETYPE_EMBREE;
+        // Embree ray tracing when the Steam Audio build has it (2.5x faster in the box-room
+        // test), Steam Audio's own otherwise. PBS_NO_EMBREE=1 forces the latter, for diagnosis.
+        if ( !std::getenv( "PBS_NO_EMBREE" ) && iplEmbreeDeviceCreate( m_context, nullptr, &m_embree ) == IPL_STATUS_SUCCESS ) m_sceneType = IPL_SCENETYPE_EMBREE;
         else
         {
             m_embree = nullptr;
@@ -149,8 +151,144 @@ namespace pbs
         m_embree = nullptr;
     }
 
+    namespace
+    {
+        void ReleaseObjectMesh( IPLScene scene, IPLStaticMesh& mesh )
+        {
+            if ( mesh && scene ) iplStaticMeshRemove( mesh, scene );
+            if ( mesh ) iplStaticMeshRelease( &mesh );
+            mesh = nullptr;
+        }
+    }
+
+    void Reflections::SetModelObject( int key, int model, const geo::Transform& transform )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        Object& o = m_objects[ key ];
+        if ( o.model != model || !o.hulls.empty() ) o.removed = true;   // a different object under this key: rebuild
+        o.model = model;
+        o.hulls.clear();
+        o.transform = transform;
+        o.moved = true;
+        m_cv.notify_all();
+    }
+
+    void Reflections::SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        Object& o = m_objects[ key ];
+        o.removed = true;   // rebuild with these hulls
+        o.model = -1;
+        o.hulls = hulls;
+        o.material = material;
+        o.transform = transform;
+        o.moved = true;
+        m_cv.notify_all();
+    }
+
+    void Reflections::MoveObject( int key, const geo::Transform& transform )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        const auto it = m_objects.find( key );
+        if ( it == m_objects.end() ) return;
+        it->second.transform = transform;
+        it->second.moved = true;
+    }
+
+    void Reflections::RemoveObject( int key )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        const auto it = m_objects.find( key );
+        if ( it == m_objects.end() ) return;
+        it->second.removed = true;
+        it->second.model = -2;   // gone for good once released
+    }
+
+    void Reflections::SaveObj( const std::string& path )
+    {
+        if ( m_scene ) iplSceneSaveOBJ( m_scene, path.c_str() );
+    }
+
+    int Reflections::ObjectCount() const
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        int n = 0;
+        for ( const auto& [ key, o ] : m_objects )
+            if ( o.mesh ) n++;
+        return n;
+    }
+
+    void Reflections::ApplyObjects()
+    {
+        if ( !m_scene ) return;
+        bool changed = false;
+        std::lock_guard<std::mutex> lock( m_mutex );
+        for ( auto it = m_objects.begin(); it != m_objects.end(); )
+        {
+            Object& o = it->second;
+            if ( o.removed )
+            {
+                if ( o.mesh ) changed = true;
+                ReleaseObjectMesh( m_scene, o.mesh );
+                o.removed = false;
+                if ( o.model == -2 ) { it = m_objects.erase( it ); continue; }
+                o.moved = true;
+            }
+            if ( !o.moved && o.mesh ) { ++it; continue; }
+
+            // The object's triangles in its own space, then placed where its entity is.
+            geo::TriangleMesh local;
+            if ( o.model > 0 && m_world && o.model < int( m_world->models.size() ) ) local = m_world->models[ size_t( o.model ) ].mesh;
+            else
+                for ( const auto& hull : o.hulls )
+                    for ( size_t v = 0; v + 2 < hull.size(); v += 3 ) local.AddPolygon( { hull[ v ], hull[ v + 1 ], hull[ v + 2 ] }, -1 );
+
+            ReleaseObjectMesh( m_scene, o.mesh );
+            o.moved = false;
+            changed = true;
+            if ( local.triangles.empty() ) { ++it; continue; }
+
+            std::vector<IPLVector3> vertices( local.vertices.size() );
+            for ( size_t i = 0; i < vertices.size(); i++ ) vertices[ i ] = ToSteamAudioPoint( o.transform.Apply( local.vertices[ i ] ) );
+            std::vector<IPLTriangle> triangles( local.triangles.size() );
+            std::vector<IPLint32> indices( local.triangles.size() );
+            std::vector<IPLMaterial> table;
+            for ( const AcousticMaterial& m : m_materials ) table.push_back( ToIpl( m ) );
+            if ( table.empty() ) table.push_back( ToIpl( AcousticMaterial{} ) );
+            for ( size_t i = 0; i < triangles.size(); i++ )
+            {
+                for ( int k = 0; k < 3; k++ ) triangles[ i ].indices[ k ] = local.triangles[ i ][ size_t( k ) ];
+                const int s = local.surfaces[ i ];
+                int m = o.material;
+                if ( s >= 0 && m_world && s < int( m_world->surfaceMaterial.size() ) ) m = m_world->surfaceMaterial[ size_t( s ) ];
+                indices[ i ] = ( m >= 0 && m < int( table.size() ) ) ? m : 0;
+            }
+            IPLStaticMeshSettings settings{};
+            settings.numVertices = int( vertices.size() );
+            settings.numTriangles = int( triangles.size() );
+            settings.numMaterials = int( table.size() );
+            settings.vertices = vertices.data();
+            settings.triangles = triangles.data();
+            settings.materialIndices = indices.data();
+            settings.materials = table.data();
+            if ( iplStaticMeshCreate( m_scene, &settings, &o.mesh ) == IPL_STATUS_SUCCESS ) iplStaticMeshAdd( o.mesh, m_scene );
+            else o.mesh = nullptr;
+            ++it;
+        }
+        if ( changed ) iplSceneCommit( m_scene );
+    }
+
     void Reflections::ReleaseScene()
     {
+        {
+            // Object meshes belong to the scene being released: drop them, keep the wanted state.
+            std::lock_guard<std::mutex> lock( m_mutex );
+            for ( auto& [ key, o ] : m_objects )
+            {
+                ReleaseObjectMesh( m_scene, o.mesh );
+                o.moved = true;
+            }
+        }
         if ( m_mesh && m_scene ) iplStaticMeshRemove( m_mesh, m_scene );
         if ( m_mesh ) iplStaticMeshRelease( &m_mesh );
         if ( m_scene ) iplSceneRelease( &m_scene );
@@ -211,6 +349,7 @@ namespace pbs
         ReleaseScene();
         m_scene = scene;
         m_mesh = staticMesh;
+        ApplyObjects();   // put the moving objects into the new scene
         m_sceneLoaded = true;
         m_lastBuildMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
         return true;
@@ -318,10 +457,13 @@ namespace pbs
             {
                 m_ready = false;
                 std::string error;
+                m_world = world;
+                m_materials = materials;
                 if ( !BuildScene( *world, materials, error ) ) continue;
                 m_resetEffect = true;
             }
             if ( !m_sceneLoaded || !settings.enabled ) continue;
+            ApplyObjects();
             RunOnce( listener, settings );
             m_ready.store( true, std::memory_order_release );
         }
@@ -335,7 +477,18 @@ namespace pbs
             error = "the worker is running";
             return false;
         }
-        if ( !BuildScene( *world, materials, error ) ) return false;
+        if ( world )
+        {
+            m_world = world;
+            m_materials = materials;
+            if ( !BuildScene( *world, materials, error ) ) return false;
+        }
+        else if ( !m_scene )
+        {
+            error = "no scene";
+            return false;
+        }
+        ApplyObjects();
         ReflectionSettings s;
         {
             std::lock_guard<std::mutex> lock( m_mutex );

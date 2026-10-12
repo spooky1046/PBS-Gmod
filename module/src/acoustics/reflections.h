@@ -29,6 +29,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace pbs
@@ -71,12 +72,22 @@ namespace pbs
         void SetSettings( const ReflectionSettings& settings );
         void Update();   // collect the latest results; game thread only
 
+        // Moving geometry, mirroring Occlusion: brush models of the map (doors, trains) and
+        // prop hulls, placed where their entities are and rebuilt when they move.
+        void SetModelObject( int key, int model, const geo::Transform& transform );
+        void SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform );
+        void MoveObject( int key, const geo::Transform& transform );
+        void RemoveObject( int key );
+        int ObjectCount() const;
+        void SaveObj( const std::string& path );   // the current scene, for diagnosis (worker not running)
+
         // Audio thread: convolve the reverb bus (mono) and add it to left/right.
         void Process( const float* send, float* left, float* right, const ListenerState& listener );
         bool Active() const { return m_ready.load( std::memory_order_acquire ) && m_enabled.load( std::memory_order_relaxed ); }
 
-        // Tests: build the scene and run one simulation now, on the calling thread (the worker
-        // must not be running). Returns the reverb times per band.
+        // Tests: build the scene (or keep the current one when world is null), apply moving
+        // objects and run one simulation now, on the calling thread (the worker must not be
+        // running). Returns the reverb times per band.
         bool SimulateNow( std::shared_ptr<const geo::World> world, const std::vector<AcousticMaterial>& materials,
                           const ListenerState& listener, float reverbTimes[ 3 ], std::string& error );
 
@@ -92,6 +103,7 @@ namespace pbs
     private:
         bool BuildScene( const geo::World& world, const std::vector<AcousticMaterial>& materials, std::string& error );
         void ReleaseScene();
+        void ApplyObjects();   // worker: place, move and remove object meshes, then commit
         void RunOnce( const ListenerState& listener, const ReflectionSettings& settings );
         void Worker();
 
@@ -112,8 +124,27 @@ namespace pbs
         static constexpr float kMaxDuration = 3.0f;
         static constexpr int kMaxRays = 16384;
 
+        struct Object
+        {
+            // Wanted state (game thread, under m_mutex).
+            int model = -1;
+            std::vector<std::vector<Vec3>> hulls;
+            int material = 0;
+            geo::Transform transform;
+            bool moved = true;
+            bool removed = false;
+            // Steam Audio object (worker only): the object's triangles placed in world space.
+            // Instanced meshes would avoid rebuilding on every move, but rotated instances
+            // reflect wrongly with Embree (moving-object test, 2026-10-12: RT60 0.28 s instead
+            // of 1.46 s; Steam Audio's own tracer gets it right but is 2.5x slower).
+            IPLStaticMesh mesh = nullptr;
+        };
+
         // Worker input (game thread -> worker).
         mutable std::mutex m_mutex;
+        std::unordered_map<int, Object> m_objects;   // guarded; Steam Audio handles touched by the worker only
+        std::shared_ptr<const geo::World> m_world;   // the world the scene was built from (worker)
+        std::vector<AcousticMaterial> m_materials;   // its materials (worker)
         std::condition_variable m_cv;
         std::shared_ptr<const geo::World> m_pendingWorld;
         std::vector<AcousticMaterial> m_pendingMaterials;

@@ -717,6 +717,7 @@ namespace pbs
             LUA->PushNumber( s.lastSimMs );            LUA->SetField( -2, "lastSimMs" );
             LUA->PushNumber( s.maxSimMs );             LUA->SetField( -2, "maxSimMs" );
             LUA->PushNumber( s.lastBuildMs );          LUA->SetField( -2, "buildMs" );
+            LUA->PushNumber( Refl()->ObjectCount() );  LUA->SetField( -2, "objects" );
             LUA->CreateTable();
             for ( int b = 0; b < 3; b++ )
             {
@@ -758,7 +759,10 @@ namespace pbs
         // pbs.ObjectModel( key, model, x, y, z, pitch, yaw, roll ): a moving brush model.
         LUA_FUNCTION( ObjectModel )
         {
-            if ( Occ() ) Occ()->SetModelObject( int( LUA->CheckNumber( 1 ) ), int( LUA->CheckNumber( 2 ) ), ArgTransform( LUA, 3 ) );
+            const int key = int( LUA->CheckNumber( 1 ) ), model = int( LUA->CheckNumber( 2 ) );
+            const geo::Transform t = ArgTransform( LUA, 3 );
+            if ( Occ() ) Occ()->SetModelObject( key, model, t );
+            if ( Refl() ) Refl()->SetModelObject( key, model, t );
             return 0;
         }
 
@@ -766,21 +770,30 @@ namespace pbs
         LUA_FUNCTION( ObjectHulls )
         {
             LUA->CheckType( 3, Type::Table );
-            if ( Occ() ) Occ()->SetHullObject( int( LUA->CheckNumber( 1 ) ), ReadHulls( LUA, 3 ), int( LUA->CheckNumber( 2 ) ) - 1, ArgTransform( LUA, 4 ) );
+            const int key = int( LUA->CheckNumber( 1 ) ), material = int( LUA->CheckNumber( 2 ) ) - 1;
+            const auto hulls = ReadHulls( LUA, 3 );
+            const geo::Transform t = ArgTransform( LUA, 4 );
+            if ( Occ() ) Occ()->SetHullObject( key, hulls, material, t );
+            if ( Refl() ) Refl()->SetHullObject( key, hulls, material, t );
             return 0;
         }
 
         // pbs.ObjectMove( key, x, y, z, pitch, yaw, roll )
         LUA_FUNCTION( ObjectMove )
         {
-            if ( Occ() ) Occ()->MoveObject( int( LUA->CheckNumber( 1 ) ), ArgTransform( LUA, 2 ) );
+            const int key = int( LUA->CheckNumber( 1 ) );
+            const geo::Transform t = ArgTransform( LUA, 2 );
+            if ( Occ() ) Occ()->MoveObject( key, t );
+            if ( Refl() ) Refl()->MoveObject( key, t );
             return 0;
         }
 
         // pbs.ObjectRemove( key )
         LUA_FUNCTION( ObjectRemove )
         {
-            if ( Occ() ) Occ()->RemoveObject( int( LUA->CheckNumber( 1 ) ) );
+            const int key = int( LUA->CheckNumber( 1 ) );
+            if ( Occ() ) Occ()->RemoveObject( key );
+            if ( Refl() ) Refl()->RemoveObject( key );
             return 0;
         }
     }
