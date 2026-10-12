@@ -42,9 +42,10 @@ namespace pbs
         Shutdown();
     }
 
-    bool Reflections::Init( IPLContext context, IPLHRTF hrtf, int sampleRate, int frameSize, std::string& error, bool startWorker )
+    bool Reflections::Init( IPLContext context, IPLHRTF hrtf, int sampleRate, int frameSize, std::string& error, bool startWorker, int slots )
     {
         m_context = context;
+        m_slots = std::max( 0, slots );
         m_hrtf = hrtf;
         m_sampleRate = sampleRate;
         m_frameSize = frameSize;
@@ -59,7 +60,7 @@ namespace pbs
         }
 
         IPLSimulationSettings sim{};
-        sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+        sim.flags = IPLSimulationFlags( IPL_SIMULATIONFLAGS_REFLECTIONS | IPL_SIMULATIONFLAGS_PATHING );
         sim.sceneType = m_sceneType;
         sim.reflectionType = IPL_REFLECTIONEFFECTTYPE_HYBRID;
         sim.maxNumOcclusionSamples = 1;
@@ -67,10 +68,10 @@ namespace pbs
         sim.numDiffuseSamples = 32;
         sim.maxDuration = kMaxDuration;
         sim.maxOrder = 1;
-        sim.maxNumSources = 2;
+        sim.maxNumSources = 2 + m_slots;
         sim.numThreads = 2;
         sim.rayBatchSize = 1;
-        sim.numVisSamples = 1;
+        sim.numVisSamples = 4;   // pathing validation
         sim.samplingRate = sampleRate;
         sim.frameSize = frameSize;
         if ( iplSimulatorCreate( m_context, &sim, &m_simulator ) != IPL_STATUS_SUCCESS )
@@ -90,6 +91,24 @@ namespace pbs
         }
         iplSourceAdd( m_source, m_simulator );
         iplSimulatorCommit( m_simulator );
+
+        // One pathing source per voice, added to the simulator only while its voice plays.
+        m_pathSlots = std::make_unique<PathSlot[]>( size_t( m_slots ) );
+        m_pathInputs.assign( size_t( m_slots ), PathInput{} );
+        m_pathAdded.assign( size_t( m_slots ), 0 );
+        m_callbackData.assign( size_t( m_slots ), PathCallbackData{} );
+        m_pathSources.assign( size_t( m_slots ), nullptr );
+        for ( int i = 0; i < m_slots; i++ )
+        {
+            IPLSourceSettings ps{};
+            ps.flags = IPL_SIMULATIONFLAGS_PATHING;
+            if ( iplSourceCreate( m_simulator, &ps, &m_pathSources[ size_t( i ) ] ) != IPL_STATUS_SUCCESS )
+            {
+                error = "iplSourceCreate (pathing) failed";
+                Shutdown();
+                return false;
+            }
+        }
 
         IPLAudioSettings audio{ sampleRate, frameSize };
         m_irSize = int( kMaxDuration * float( sampleRate ) );
@@ -129,6 +148,11 @@ namespace pbs
         m_cv.notify_all();
         if ( m_thread.joinable() ) m_thread.join();
         m_ready = false;
+        StopBake();
+        if ( m_simulator ) DropProbes();
+        for ( auto& src : m_pathSources )
+            if ( src ) iplSourceRelease( &src );
+        m_pathSources.clear();
 
         if ( m_in.data ) iplAudioBufferFree( m_context, &m_in );
         if ( m_ambi.data ) iplAudioBufferFree( m_context, &m_ambi );
@@ -220,7 +244,7 @@ namespace pbs
 
     void Reflections::ApplyObjects()
     {
-        if ( !m_scene ) return;
+        if ( !m_scene || m_baking ) return;   // the bake is reading the scene: no commits (A16 gate)
         bool changed = false;
         std::lock_guard<std::mutex> lock( m_mutex );
         for ( auto it = m_objects.begin(); it != m_objects.end(); )
@@ -423,6 +447,7 @@ namespace pbs
 
     void Reflections::Worker()
     {
+        bool pathingOn = false;
         for ( ;; )
         {
             std::shared_ptr<const geo::World> world;
@@ -430,10 +455,12 @@ namespace pbs
             bool rebuild = false, clear = false;
             ListenerState listener;
             ReflectionSettings settings;
+            PathingSettings pathing;
             {
                 std::unique_lock<std::mutex> lock( m_mutex );
-                m_cv.wait_for( lock, std::chrono::duration<double>( 1.0 / std::clamp( double( m_settings.rateHz ), 1.0, 30.0 ) ),
-                               [ this ] { return m_stop || m_worldChanged || m_clear; } );
+                double period = 1.0 / std::clamp( double( m_settings.rateHz ), 1.0, 30.0 );
+                if ( m_pathing.enabled && m_pathingReady ) period = std::min( period, 1.0 / std::clamp( double( m_pathing.rateHz ), 1.0, 60.0 ) );
+                m_cv.wait_for( lock, std::chrono::duration<double>( period ), [ this ] { return m_stop || m_worldChanged || m_clear; } );
                 if ( m_stop ) return;
                 if ( m_worldChanged )
                 {
@@ -446,26 +473,54 @@ namespace pbs
                 m_clear = false;
                 listener = m_listener;
                 settings = m_settings;
+                pathing = m_pathing;
             }
             if ( clear )
             {
+                StopBake();
+                DropProbes();
                 m_ready = false;
                 m_resetEffect = true;
                 continue;
             }
             if ( rebuild && world )
             {
+                // A new map: the old bake is useless and must stop reading the old scene first.
+                StopBake();
+                DropProbes();
                 m_ready = false;
                 std::string error;
                 m_world = world;
                 m_materials = materials;
                 if ( !BuildScene( *world, materials, error ) ) continue;
                 m_resetEffect = true;
+                pathingOn = false;
             }
-            if ( !m_sceneLoaded || !settings.enabled ) continue;
+            if ( !m_sceneLoaded ) continue;
+
+            // Pathing switched on or off.
+            if ( pathing.enabled != pathingOn )
+            {
+                pathingOn = pathing.enabled;
+                if ( pathingOn ) StartBake();
+                else
+                {
+                    StopBake();
+                    DropProbes();
+                }
+            }
+            AdoptProbes();
             ApplyObjects();
-            RunOnce( listener, settings );
-            m_ready.store( true, std::memory_order_release );
+
+            const auto now = std::chrono::steady_clock::now();
+            const double reflPeriod = 1.0 / std::clamp( double( settings.rateHz ), 1.0, 30.0 );
+            if ( settings.enabled && std::chrono::duration<double>( now - m_lastReflections ).count() >= reflPeriod * 0.9 )
+            {
+                RunOnce( listener, settings );
+                m_lastReflections = now;
+                m_ready.store( true, std::memory_order_release );
+            }
+            if ( m_pathingReady ) RunPathing();
         }
     }
 

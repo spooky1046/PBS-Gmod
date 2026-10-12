@@ -70,6 +70,13 @@ namespace pbs
         bool usePath = false;
         bool primeDirect = false;     // run the direct effect once on silence before the first block
         float appliedSend = -1.0f;    // reverb send at the end of the last block
+
+        // Pathing: the blocked part of the sound, heard along its path around obstacles.
+        IPLPathEffect path = nullptr;
+        IPLAudioBuffer pathIn{};      // mono
+        IPLAudioBuffer pathOut{};     // stereo
+        float pathSh[ 4 ] = { 0, 0, 0, 0 };
+        float appliedPathGain = 0.0f;
     };
 
     struct Engine::Device
@@ -148,13 +155,21 @@ namespace pbs
                  iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &v->binaural ) != IPL_STATUS_SUCCESS ||
                  iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->in ) != IPL_STATUS_SUCCESS ||
                  iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->directOut ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS )
+                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->pathIn ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS )
             {
                 m_voices.push_back( std::move( v ) );
                 error = "could not create voice effects";
                 Shutdown();
                 return false;
             }
+            IPLPathEffectSettings pathSettings{};
+            pathSettings.maxOrder = 1;
+            pathSettings.spatialize = IPL_TRUE;
+            pathSettings.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
+            pathSettings.hrtf = m_hrtf;
+            if ( iplPathEffectCreate( m_context, &audio, &pathSettings, &v->path ) != IPL_STATUS_SUCCESS ) v->path = nullptr;   // pathing just stays off for it
             m_voices.push_back( std::move( v ) );
         }
 
@@ -167,7 +182,8 @@ namespace pbs
             // Reverb is optional: without it PBS still plays (direct sound only).
             std::string reverbError;
             m_reflections = std::make_unique<Reflections>();
-            if ( !m_reflections->Init( m_context, m_hrtf, config.sampleRate, config.frameSize, reverbError ) ) m_reflections.reset();
+            if ( !m_reflections->Init( m_context, m_hrtf, config.sampleRate, config.frameSize, reverbError, true, slots ) ) m_reflections.reset();
+            else m_reflections->SetDistanceSettings( m_settings.distance );
         }
         m_commands = std::make_unique<SpscQueue<Command, 4096>>();
         m_freedSlots = std::make_unique<SpscQueue<uint32_t, 1024>>();
@@ -245,6 +261,9 @@ namespace pbs
             if ( v->directOut.data ) iplAudioBufferFree( m_context, &v->directOut );
             if ( v->out.data ) iplAudioBufferFree( m_context, &v->out );
             if ( v->direct ) iplDirectEffectRelease( &v->direct );
+            if ( v->pathIn.data ) iplAudioBufferFree( m_context, &v->pathIn );
+            if ( v->pathOut.data ) iplAudioBufferFree( m_context, &v->pathOut );
+            if ( v->path ) iplPathEffectRelease( &v->path );
             if ( v->binaural ) iplBinauralEffectRelease( &v->binaural );
         }
         m_voices.clear();
@@ -277,6 +296,7 @@ namespace pbs
             m_slots[ slot ].busy = false;
             m_slots[ slot ].stopping = false;
             if ( m_occlusion ) m_occlusion->ClearSource( slot );
+            if ( m_reflections ) m_reflections->ClearPathSource( slot );
         }
     }
 
@@ -378,6 +398,7 @@ namespace pbs
             return kNoVoice;
         }
         if ( m_occlusion ) m_occlusion->SetSource( slot, gen, params.position );
+        if ( m_reflections && params.level > 0 ) m_reflections->SetPathSource( slot, gen, params.position, params.level );
 
         if ( victim >= 0 )
         {
@@ -406,6 +427,7 @@ namespace pbs
             m_slots[ c.slot ].position = position;
             m_slots[ c.slot ].volume = volume;
             if ( m_occlusion ) m_occlusion->SetSource( c.slot, c.generation, position );
+            if ( m_reflections && m_slots[ c.slot ].level > 0 ) m_reflections->SetPathSource( c.slot, c.generation, position, m_slots[ c.slot ].level );
         }
         c.position = position;
         c.velocity = velocity;
@@ -457,6 +479,7 @@ namespace pbs
         c.type = CommandType::Settings;
         c.settings = settings;
         m_gameDistance = settings.distance;
+        if ( m_reflections ) m_reflections->SetDistanceSettings( settings.distance );
         PushCommand( c );
     }
 
@@ -536,6 +559,8 @@ namespace pbs
                 v.usePath = c.hasPath;
                 v.primeDirect = true;
                 v.appliedSend = -1.0f;
+                v.appliedPathGain = 0.0f;
+                if ( v.path ) iplPathEffectReset( v.path );
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -776,6 +801,20 @@ namespace pbs
             v.appliedSend = send;
         }
 
+        // Pathing: the blocked part of the sound (1 - occlusion) also arrives around the obstacle,
+        // along the shortest baked path, from the direction it arrives from. Its loudness over
+        // the path's length comes from the same distance model (a callback in the simulation).
+        PathResult pathResult;
+        const bool pathing = m_reflections && v.path && v.params.level > 0 && m_reflections->PathResultFor( v.slot, v.generation, pathResult );
+        const float pathGain = pathing ? v.volume * v.fadeGain * std::clamp( 1.0f - v.pathApplied.occlusion, 0.0f, 1.0f ) : 0.0f;
+        const bool renderPath = v.path && ( pathGain > 1e-5f || v.appliedPathGain > 1e-5f );
+        if ( renderPath )
+        {
+            const float pathStep = ( pathGain - v.appliedPathGain ) / float( block );
+            for ( int i = 0; i < block; i++ ) v.pathIn.data[ 0 ][ i ] = in[ i ] * ( v.appliedPathGain + pathStep * float( i + 1 ) );
+            if ( pathing ) std::copy( pathResult.sh, pathResult.sh + 4, v.pathSh );
+        }
+
         const float gain = distanceGain * v.volume * v.fadeGain;
         const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
         const float gainStep = ( gain - gainStart ) / float( block );
@@ -853,6 +892,30 @@ namespace pbs
                 left[ i ] += l[ i ];
                 right[ i ] += r[ i ];
             }
+        }
+
+        if ( renderPath )
+        {
+            IPLPathEffectParams pp{};
+            for ( int k = 0; k < 3; k++ ) pp.eqCoeffs[ k ] = pathing ? std::clamp( pathResult.eq[ k ], 0.0f, 1.0f ) : 1.0f;
+            pp.shCoeffs = v.pathSh;
+            pp.order = 1;
+            pp.binaural = IPL_TRUE;
+            pp.hrtf = m_hrtf;
+            IPLCoordinateSpace3 l{};
+            l.origin = lisSA;
+            l.ahead = ToSteamAudioDirection( m_listener.forward );
+            l.up = ToSteamAudioDirection( m_listener.up );
+            l.right = { l.ahead.y * l.up.z - l.ahead.z * l.up.y, l.ahead.z * l.up.x - l.ahead.x * l.up.z, l.ahead.x * l.up.y - l.ahead.y * l.up.x };
+            pp.listener = l;
+            pp.normalizeEQ = IPL_FALSE;
+            iplPathEffectApply( v.path, &pp, &v.pathIn, &v.pathOut );
+            for ( int i = 0; i < block; i++ )
+            {
+                left[ i ] += v.pathOut.data[ 0 ][ i ];
+                right[ i ] += v.pathOut.data[ 1 ][ i ];
+            }
+            v.appliedPathGain = pathGain;
         }
 
         // Fades and end of life.

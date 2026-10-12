@@ -872,6 +872,132 @@ static void TestReverbMovingObject( Rig& rig )
     refl.Shutdown();
 }
 
+// A closed box with outward-facing sides (a wall slab), lo/hi in metres.
+static void AddSlab( geo::TriangleMesh& mesh, Vec3 lo, Vec3 hi )
+{
+    const float s = 1.0f / kMetresPerUnit;
+    const float x0 = lo.x * s, y0 = lo.y * s, z0 = lo.z * s, x1 = hi.x * s, y1 = hi.y * s, z1 = hi.z * s;
+    const std::vector<std::vector<Vec3>> quads = {
+        { { x0, y0, z0 }, { x0, y1, z0 }, { x1, y1, z0 }, { x1, y0, z0 } },   // bottom, facing down
+        { { x0, y0, z1 }, { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z1 } },   // top, facing up
+        { { x0, y0, z0 }, { x0, y0, z1 }, { x0, y1, z1 }, { x0, y1, z0 } },   // x0, facing -x
+        { { x1, y0, z0 }, { x1, y1, z0 }, { x1, y1, z1 }, { x1, y0, z1 } },   // x1, facing +x
+        { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y0, z1 }, { x0, y0, z1 } },   // y0, facing -y
+        { { x0, y1, z0 }, { x0, y1, z1 }, { x1, y1, z1 }, { x1, y1, z0 } },   // y1, facing +y
+    };
+    for ( const auto& q : quads ) mesh.AddPolygon( q, 0 );
+}
+
+// Two rooms side by side (x 0..10 m and 10.2..20.2 m, 10 m deep, 4 m high), joined by a
+// 3 m doorway at the far end of the wall between them (y 7..10 m).
+static void TestPathing( Rig& rig )
+{
+    std::printf( "sound around corners (pathing)\n" );
+    Reflections refl;
+    std::string error;
+    if ( !refl.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false, 4 ) )
+    {
+        Check( false, "reflections start: " + error );
+        return;
+    }
+    auto world = BoxRoom( 20.2f, 10, 4 );
+    if ( std::getenv( "PBS_NO_CEILING" ) )
+    {
+        // Debug: drop the ceiling (the second quad: triangles 2 and 3).
+        world->mesh.triangles.erase( world->mesh.triangles.begin() + 2, world->mesh.triangles.begin() + 4 );
+        world->mesh.surfaces.erase( world->mesh.surfaces.begin() + 2, world->mesh.surfaces.begin() + 4 );
+    }
+    AddSlab( world->mesh, { 10.0f, 0.0f, 0.0f }, { 10.2f, 7.0f, 4.0f } );
+    AcousticMaterial m;
+    m.name = "room";
+    for ( int b = 0; b < 3; b++ ) { m.absorption[ b ] = 0.3f; m.transmission[ b ] = 0.0f; }
+
+    PathingSettings ps;
+    ps.enabled = true;
+    ps.spacing = 1.0f;
+    ps.height = 1.5f;
+    ps.visRange = 30.0f;
+    ps.pathRange = 60.0f;
+    refl.SetPathingSettings( ps );
+    refl.SetDistanceSettings( DistanceSettings{} );
+
+    const float s = 1.0f / kMetresPerUnit;
+    ListenerState l;
+    l.position = { 5 * s, 3 * s, 1.6f * s };
+    const Vec3 source{ 15 * s, 3 * s, 1.6f * s };
+    float rt[ 3 ];
+    refl.SimulateNow( world, { m }, l, rt, error );
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool baked = refl.BakeNow( error );
+    const double bakeMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+    const BakeStatus st = refl.GetBakeStatus();
+    Check( baked && st.probes > 50, Fmt( "probes placed and paths baked (%.0f probes, %.0f ms)", st.probes, bakeMs ) + ( baked ? "" : ": " + error ) );
+    std::printf( "    probes between (%.0f %.0f %.0f) and (%.0f %.0f %.0f) units; room is (0 0 0)-(%.0f %.0f %.0f)\n", st.probeMins.x, st.probeMins.y, st.probeMins.z,
+                 st.probeMaxs.x, st.probeMaxs.y, st.probeMaxs.z, 20.2f / kMetresPerUnit, 10.0f / kMetresPerUnit, 4.0f / kMetresPerUnit );
+    if ( !baked ) return;
+
+    refl.SetListener( l );
+    refl.SetPathSource( 0, 1, source, 75 );
+    refl.RunPathingNow();
+    PathResult r;
+    const bool got = refl.PathResultFor( 0, 1, r );
+    Check( got && r.sh[ 0 ] > 0.0f, Fmt( "a sound in the other room has a path to the listener (W %.3f)", got ? r.sh[ 0 ] : -1.0f ) );
+
+    // Arrival direction from the first-order sound field. ACN channels W, Y, Z, X are in the
+    // Ambisonics axes (X front, Y left, Z up of the world), which are Source's axes as well.
+    Vec3 dir{ r.sh[ 3 ], r.sh[ 1 ], r.sh[ 2 ] };
+    const float len = std::sqrt( Dot( dir, dir ) );
+    if ( len > 0 ) dir = dir * ( 1.0f / len );
+    Vec3 toDoor = Vec3{ 10.1f * s, 8.5f * s, 1.6f * s } - l.position;
+    toDoor = toDoor * ( 1.0f / std::sqrt( Dot( toDoor, toDoor ) ) );
+    Vec3 toSource = source - l.position;
+    toSource = toSource * ( 1.0f / std::sqrt( Dot( toSource, toSource ) ) );
+    Check( Dot( dir, toDoor ) > 0.8f, Fmt( "it arrives from the doorway (direction %.2f %.2f, towards the door %.2f, straight at the source %.2f)",
+                                             dir.x, dir.y, Dot( dir, toDoor ), Dot( dir, toSource ) ) );
+
+    // Loudness: our distance model over the path's length (about 14.9 m via the doorway).
+    const float pathMetres = 2.0f * std::sqrt( 5.1f * 5.1f + 5.5f * 5.5f );
+    const float expect = DistanceGain( pathMetres, 75, DistanceSettings{} );
+    const float straight = DistanceGain( 10.0f, 75, DistanceSettings{} );
+    std::printf( "    path W %.4f, eq %.2f %.2f %.2f; model gain at %.1f m path %.4f, at 10 m straight %.4f\n", r.sh[ 0 ], r.eq[ 0 ], r.eq[ 1 ], r.eq[ 2 ], pathMetres, expect, straight );
+    Check( r.eq[ 0 ] >= r.eq[ 2 ] && r.eq[ 2 ] > 0.0f, "bending around the door edge takes away highs, not lows" );
+    const float pathGain = r.sh[ 0 ] / 0.28209479f;   // W = gain * Y00
+    Check( std::fabs( pathGain - expect ) / expect < 0.3f, Fmt( "its loudness follows PBS's distance model over the path's length (%.3f, model %.3f)", pathGain, expect ) );
+
+    // A source the listener can see: the path is the straight line.
+    refl.SetPathSource( 1, 1, Vec3{ 5 * s, 8 * s, 1.6f * s }, 75 );
+    refl.RunPathingNow();
+    PathResult direct;
+    const bool gotDirect = refl.PathResultFor( 1, 1, direct );
+    Check( gotDirect && direct.sh[ 0 ] > r.sh[ 0 ], Fmt( "a sound in the same room, 5 m away, comes through louder than the one around the corner (W %.3f vs %.3f)", direct.sh[ 0 ], r.sh[ 0 ] ) );
+
+    // The cache: a second bake of the same world loads instead of baking.
+    refl.Shutdown();
+    wchar_t tempDir[ MAX_PATH ];
+    GetTempPathW( MAX_PATH, tempDir );
+    const std::wstring cachePath = std::wstring( tempDir ) + L"pbs_pathing_test.dat";
+    DeleteFileW( cachePath.c_str() );
+    double firstMs = 0, secondMs = 0;
+    bool firstFromCache = true, secondFromCache = false;
+    for ( int pass = 0; pass < 2; pass++ )
+    {
+        Reflections r2;
+        r2.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false, 4 );
+        r2.SetPathingSettings( ps );
+        r2.SetCache( cachePath, 0 );
+        r2.SimulateNow( world, { m }, l, rt, error );
+        const auto b0 = std::chrono::steady_clock::now();
+        r2.BakeNow( error );
+        const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - b0 ).count();
+        const BakeStatus bs = r2.GetBakeStatus();
+        if ( pass == 0 ) { firstMs = ms; firstFromCache = bs.fromCache; }
+        else { secondMs = ms; secondFromCache = bs.fromCache; }
+        r2.Shutdown();
+    }
+    Check( !firstFromCache && secondFromCache, Fmt( "the second time the bake comes from the cache (%.0f ms, first bake %.0f ms)", secondMs, firstMs ) );
+    DeleteFileW( cachePath.c_str() );
+}
+
 static void TestReverbInEngine( Rig& rig, SoundId click )
 {
     std::printf( "reverb in the engine\n" );
@@ -1101,6 +1227,7 @@ int main( int argc, char** argv )
     TestReverbSabine( rig );
     TestReverbInEngine( rig, clickId );
     TestReverbMovingObject( rig );
+    TestPathing( rig );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

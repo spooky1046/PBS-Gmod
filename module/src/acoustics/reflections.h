@@ -17,6 +17,7 @@
 //    allows one collecting thread only: collecting from two threads at once raced and left
 //    the audio with an empty response (M5 test, 2026-10-12).
 
+#include "../engine/distance.h"
 #include "../engine/types.h"
 #include "../geometry/world.h"
 #include "occlusion.h"
@@ -24,6 +25,7 @@
 #include <phonon.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -45,6 +47,49 @@ namespace pbs
         float level = 1.0f;              // reverb loudness
     };
 
+    // Sound finding its way around obstacles (plan A10 "Pathing", experimental in M5): Steam
+    // Audio's baked pathing. Probes sit at head height above every floor; the paths between
+    // them are baked once per map (and cached), and at run time each blocked sound is heard
+    // along its shortest path, from the direction it arrives from.
+    struct PathingSettings
+    {
+        bool enabled = false;            // experimental until it passes its own tests
+        float spacing = 3.0f;            // metres between probes
+        float height = 1.5f;             // metres above floors
+        float visRange = 50.0f;          // metres: probes further apart never see each other
+        float pathRange = 150.0f;        // metres: longer paths are dropped
+        float rateHz = 15.0f;            // pathing updates per second
+        bool validation = true;          // re-check baked paths against doors and moving objects
+    };
+
+    // First-order result for one sound: EQ of the bends along the path, and the arriving
+    // sound field (ACN order W, Y, Z, X; Ambisonics axes X front, Y left, Z up of the world,
+    // the same as Source's axes; verified by the pathing test's door direction).
+    struct PathResult
+    {
+        float eq[ 3 ] = { 1, 1, 1 };
+        float sh[ 4 ] = { 0, 0, 0, 0 };
+    };
+
+    struct BakeStatus
+    {
+        std::string phase = "idle";      // idle, loading, probes, baking, saving, ready, failed, cancelled
+        float progress = 0.0f;
+        int probes = 0;
+        double seconds = 0.0;
+        bool fromCache = false;
+        std::string error;
+        std::string cacheNote;           // why the cache wasn't used, if it wasn't
+        Vec3 probeMins, probeMaxs;       // where the probes ended up (Source units)
+    };
+
+    // What the pathing distance callback needs for one sound.
+    struct PathCallbackData
+    {
+        int level = 75;
+        const DistanceSettings* distance = nullptr;
+    };
+
     struct ReflectionStats
     {
         bool sceneLoaded = false;
@@ -62,7 +107,8 @@ namespace pbs
         Reflections();
         ~Reflections();
 
-        bool Init( IPLContext context, IPLHRTF hrtf, int sampleRate, int frameSize, std::string& error, bool startWorker = true );
+        // slots: one pathing source per engine voice (0: no pathing).
+        bool Init( IPLContext context, IPLHRTF hrtf, int sampleRate, int frameSize, std::string& error, bool startWorker = true, int slots = 0 );
         void Shutdown();
 
         // Game thread.
@@ -71,6 +117,20 @@ namespace pbs
         void SetListener( const ListenerState& listener );
         void SetSettings( const ReflectionSettings& settings );
         void Update();   // collect the latest results; game thread only
+
+        // Pathing (game thread unless noted).
+        void SetPathingSettings( const PathingSettings& settings );
+        void SetCache( const std::wstring& path, uint64_t mapChecksum );   // before SetWorld; empty = no cache
+        void SetDistanceSettings( const DistanceSettings& settings );
+        void SetPathSource( uint32_t slot, uint16_t generation, Vec3 position, int level );
+        void ClearPathSource( uint32_t slot );
+        bool PathResultFor( uint32_t slot, uint16_t generation, PathResult& out ) const;   // audio thread, lock-free
+        bool PathingReady() const { return m_pathingReady.load( std::memory_order_acquire ); }
+        BakeStatus GetBakeStatus() const;
+        void CancelBake();
+        // Tests (worker not running): bake for the current scene, then run pathing once.
+        bool BakeNow( std::string& error );
+        void RunPathingNow();
 
         // Moving geometry, mirroring Occlusion: brush models of the map (doors, trains) and
         // prop hulls, placed where their entities are and rebuilt when they move.
@@ -104,6 +164,12 @@ namespace pbs
         bool BuildScene( const geo::World& world, const std::vector<AcousticMaterial>& materials, std::string& error );
         void ReleaseScene();
         void ApplyObjects();   // worker: place, move and remove object meshes, then commit
+        void StartBake();      // worker, after a scene build
+        void StopBake();       // cancel and join the bake, drop its results
+        void BakeJob( IPLScene scene, PathingSettings settings, std::wstring cachePath, uint64_t checksum, geo::World const* world );
+        void AdoptProbes();    // worker: take a finished bake into the simulator
+        void DropProbes();     // worker
+        void RunPathing();     // worker
         void RunOnce( const ListenerState& listener, const ReflectionSettings& settings );
         void Worker();
 
@@ -164,6 +230,44 @@ namespace pbs
         std::atomic<double> m_lastSimMs{ 0.0 }, m_maxSimMs{ 0.0 }, m_lastBuildMs{ 0.0 };
         std::atomic<float> m_rt0{ 0 }, m_rt1{ 0 }, m_rt2{ 0 };
         std::atomic<bool> m_sceneLoaded{ false };
+
+        // Pathing.
+        struct PathSlot
+        {
+            std::atomic<uint16_t> generation{ 0 };
+            std::atomic<bool> valid{ false };
+            std::atomic<float> eq[ 3 ];
+            std::atomic<float> sh[ 4 ];
+        };
+        struct PathInput
+        {
+            bool active = false;
+            uint16_t generation = 0;
+            Vec3 position;
+            int level = 75;
+        };
+        int m_slots = 0;
+        std::unique_ptr<PathSlot[]> m_pathSlots;          // results, audio thread reads
+        std::vector<PathInput> m_pathInputs;              // guarded by m_mutex
+        std::vector<IPLSource> m_pathSources;             // worker
+        std::vector<char> m_pathAdded;                    // worker
+        std::vector<PathCallbackData> m_callbackData;     // worker
+        DistanceSettings m_distance;                      // guarded
+        DistanceSettings m_workerDistance;                // worker copy, read by the callback
+        PathingSettings m_pathing;                        // guarded
+        std::wstring m_cachePath;                         // guarded
+        uint64_t m_mapChecksum = 0;                       // guarded
+        IPLProbeBatch m_probes = nullptr;                 // worker
+        std::atomic<bool> m_pathingReady{ false };
+        std::chrono::steady_clock::time_point m_lastReflections{};
+
+        // The bake runs on its own thread (A16); while it runs nobody commits the scene.
+        std::thread m_bakeThread;
+        std::atomic<bool> m_baking{ false };
+        std::atomic<bool> m_bakeCancel{ false };
+        mutable std::mutex m_bakeMutex;
+        BakeStatus m_bakeStatus;                          // guarded by m_bakeMutex
+        IPLProbeBatch m_bakedProbes = nullptr;            // guarded by m_bakeMutex: finished, not yet adopted
         float m_appliedLevel = -1.0f;            // audio thread
 
         // Results handed from the game thread to the audio thread.
