@@ -14,6 +14,11 @@
 #include "geometry/world.h"
 #include "acoustics/occlusion.h"
 #include "acoustics/reflections.h"
+#include "cache/cache_file.h"
+
+#include <windows.h>
+#undef near   // windef.h's legacy macros clash with variable names here
+#undef far
 
 #include <phonon.h>
 
@@ -899,6 +904,72 @@ static void TestReverbInEngine( Rig& rig, SoundId click )
     Check( PeakAbs( after ) < 1e-6, "with the room cleared the reverb stops" );
 }
 
+static void TestCacheFiles()
+{
+    std::printf( "cache files\n" );
+    wchar_t tempDir[ MAX_PATH ];
+    GetTempPathW( MAX_PATH, tempDir );
+    const std::wstring path = std::wstring( tempDir ) + L"pbs_cache_test.dat";
+    DeleteFileW( path.c_str() );
+    DeleteFileW( ( path + L".tmp" ).c_str() );
+
+    cache::Key key{ "pathing", 0x1234567890abcdefull, 7, 40801 };
+    std::vector<uint8_t> payload( 300000 );
+    for ( size_t i = 0; i < payload.size(); i++ ) payload[ i ] = uint8_t( ( i * 2654435761u ) >> 13 );
+    std::string error;
+    std::vector<uint8_t> back;
+    Check( cache::Write( path, key, payload, error ) && cache::Read( path, key, back, error ) && back == payload, "a written cache reads back identical" );
+
+    cache::Key otherMap = key;
+    otherMap.mapChecksum ^= 1;
+    bool refused = !cache::Read( path, otherMap, back, error );
+    Check( refused && error.find( "map" ) != std::string::npos, "a cache for another version of the map is refused (" + error + ")" );
+    cache::Key otherSettings = key;
+    otherSettings.settingsVersion++;
+    refused = !cache::Read( path, otherSettings, back, error );
+    Check( refused, "a cache made with other settings is refused (" + error + ")" );
+
+    // Interrupted write: the good file stays, the half-written temp file is left behind.
+    std::vector<uint8_t> newer( payload.rbegin(), payload.rend() );
+    Check( !cache::Write( path, key, newer, error, cache::Fault::Interrupt ), "an interrupted write reports failure" );
+    Check( cache::Read( path, key, back, error ) && back == payload, "after an interrupted write the previous cache is still intact" );
+    Check( GetFileAttributesW( ( path + L".tmp" ).c_str() ) != INVALID_FILE_ATTRIBUTES, "the half-written temp file never replaced it" );
+
+    // Disk full: same, and the temp file is cleaned up.
+    Check( !cache::Write( path, key, newer, error, cache::Fault::DiskFull ), "a write onto a full disk reports failure" );
+    Check( cache::Read( path, key, back, error ) && back == payload, "after a full disk the previous cache is still intact" );
+    Check( GetFileAttributesW( ( path + L".tmp" ).c_str() ) == INVALID_FILE_ATTRIBUTES, "and no temp file is left" );
+
+    // A later good write replaces it.
+    Check( cache::Write( path, key, newer, error ) && cache::Read( path, key, back, error ) && back == newer, "the next good write replaces the cache" );
+
+    // Corruption: one flipped byte, then a truncated file.
+    {
+        HANDLE h = CreateFileW( path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr );
+        SetFilePointer( h, 1000, nullptr, FILE_BEGIN );
+        uint8_t b = 0;
+        DWORD n = 0;
+        ReadFile( h, &b, 1, &n, nullptr );
+        b ^= 0x40;
+        SetFilePointer( h, 1000, nullptr, FILE_BEGIN );
+        WriteFile( h, &b, 1, &n, nullptr );
+        CloseHandle( h );
+    }
+    refused = !cache::Read( path, key, back, error );
+    Check( refused && error.find( "corrupt" ) != std::string::npos, "one flipped byte is caught (" + error + ")" );
+    {
+        HANDLE h = CreateFileW( path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr );
+        SetFilePointer( h, 5000, nullptr, FILE_BEGIN );
+        SetEndOfFile( h );
+        CloseHandle( h );
+    }
+    refused = !cache::Read( path, key, back, error );
+    Check( refused && error.find( "corrupt" ) != std::string::npos, "a truncated file is caught (" + error + ")" );
+    Check( !cache::Read( path + L".missing", key, back, error ) && error == "missing", "a missing file is reported as missing" );
+    DeleteFileW( path.c_str() );
+    DeleteFileW( ( path + L".tmp" ).c_str() );
+}
+
 // Runs on a real map when the GMod install is there (skipped otherwise).
 static void TestMapGeometry()
 {
@@ -1008,6 +1079,7 @@ int main( int argc, char** argv )
     TestGeometryBasics();
     TestMapGeometry();
     TestOcclusion();
+    TestCacheFiles();
     TestAirAbsorption();
 
     Rig rig;
