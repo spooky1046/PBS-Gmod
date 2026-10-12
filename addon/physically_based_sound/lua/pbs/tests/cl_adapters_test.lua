@@ -62,6 +62,28 @@ local function Run()
 	PBS.Relay.trace = nil
 	Write( { kind = "mwbase_client", traced = traced } )
 
+	-- GWater2.
+	net.Start( "pbs_adapters" ) net.WriteString( "gwater" ) net.SendToServer()
+	local g = WaitReply( { "gwater_added", "gwater_none" }, 20 )
+	if ( g == "gwater_added" ) then
+		local maxInside, maxPBS, samples = false, false, {}
+		for i = 1, 30 do
+			Wait( 0.1 )
+			local inside = PBS.Engine.InGWater( EyePos() )
+			local pbs = PBS.module.Stats().listenerInWater
+			maxInside = maxInside or inside
+			maxPBS = maxPBS or pbs
+			if ( i % 5 == 0 ) then
+				local n = gwater2 and gwater2.solver and gwater2.solver:GetParticlesInRadius( EyePos(), gwater2.solver:GetParameter( "fluid_rest_distance" ) * 2 ) or -1
+				samples[ #samples + 1 ] = { t = i / 10, near = n, inside = inside, pbs = pbs }
+			end
+		end
+		Wait( 6 )
+		Write( { kind = "gwater_client", everInside = maxInside, everPBS = maxPBS, samples = samples, afterwards = PBS.module.Stats().listenerInWater } )
+	else
+		Write( { kind = "gwater_client", available = false } )
+	end
+
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/adapters_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
 end

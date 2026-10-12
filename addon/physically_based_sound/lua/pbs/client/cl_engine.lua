@@ -18,6 +18,7 @@ local cv = {
 	distanceScale = CreateClientConVar( "pbs_distance_scale", "1", true, false, "Make everything carry further (>1) or less far (<1).", 0.1, 10 ),
 	ab = CreateClientConVar( "pbs_ab", "0", false, false, "A/B: 0 = PBS, 1 = vanilla (for comparing).", 0, 1 ),
 	width = CreateClientConVar( "pbs_emphasis_side", "0", true, false, "Stronger left/right: a sound to the side gets quieter in the far ear (0 = natural, 1 = up to 9 dB).", 0, 1 ),
+	gwater = CreateClientConVar( "pbs_compat_gwater2", "1", true, false, "With your head in GWater2's water, hear as under water.", 0, 1 ),
 	vehicle = CreateClientConVar( "pbs_vehicle_muffle", "0.7", true, false, "Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest).", 0, 1 ),
 	ringing = CreateClientConVar( "pbs_ear_ringing", "1", true, true, "Ear ringing after explosions, in PBS instead of the game's (0 = off, 1 = full).", 0, 1 ),
 	recorded = CreateClientConVar( "pbs_reverb_recorded", "1", true, false, "Less PBS reverb on sounds that already have echo recorded into them, so the two don't stack.", 0, 1 ),
@@ -150,6 +151,17 @@ hook.Add( "Think", "pbs_engine_state", function()
 		lastGain = gain
 	end
 
+	-- GWater2's water (compatibility, plan A18): it isn't map water, so PBS asks GWater2 whether
+	-- your head is in its fluid (enough particles within two particle spacings of your eyes).
+	if ( PBS.module.SetSubmerged and SysTime() > ( Engine.nextWaterCheck or 0 ) ) then
+		Engine.nextWaterCheck = SysTime() + 0.1
+		local submerged = Engine.InGWater( EyePos() )
+		if ( submerged != Engine.submerged ) then
+			Engine.submerged = submerged
+			PBS.module.SetSubmerged( submerged )
+		end
+	end
+
 	-- Closed vehicles.
 	local cabin = Engine.CabinMuffle( LocalPlayer() )
 	if ( cabin != Engine.cabin ) then
@@ -210,6 +222,16 @@ function Engine.CabinMuffle( ply )
 		if ( string.find( text, word, 1, true ) ) then return 0 end
 	end
 	return cv.vehicle:GetFloat()
+end
+
+function Engine.InGWater( eye )
+	local g = gwater2
+	if ( !cv.gwater:GetBool() or !istable( g ) or !g.solver ) then return false end
+	local ok, n = pcall( function()
+		if ( g.solver:GetActiveParticles() <= 0 ) then return 0 end
+		return g.solver:GetParticlesInRadius( eye, g.solver:GetParameter( "fluid_rest_distance" ) * 2 )
+	end )
+	return ok and isnumber( n ) and n >= 12
 end
 
 -- Sounds of the vehicle you sit in (its engine, horn, other seats) are inside the cabin.

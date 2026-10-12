@@ -28,7 +28,7 @@ AddCSLuaFile( "pbs/tests/cl_removal_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_adapters_test.lua" )
 
 PBS = PBS or {}
-PBS.VERSION = "0.6.0-m6"
+PBS.VERSION = "0.6.1-m6"
 
 include( "pbs/sh_rules.lua" )
 include( "pbs/sh_protocol.lua" )

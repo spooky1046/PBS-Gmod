@@ -263,6 +263,13 @@ LUA_FUNCTION( EarRing )
     return 0;
 }
 
+// pbs.SetSubmerged( bool ): the listener is in water the map doesn't have (GWater2)
+LUA_FUNCTION( SetSubmerged )
+{
+    if ( g_engine ) g_engine->SetSubmerged( LUA->IsType( 1, Type::Bool ) && LUA->GetBool( 1 ) );
+    return 0;
+}
+
 // pbs.Stop( handle, [fadeSeconds] )
 LUA_FUNCTION( Stop )
 {
@@ -492,7 +499,7 @@ GMOD_MODULE_OPEN()
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
         { "LoadSound", LoadSound }, { "LoadSoundNow", LoadSoundNow }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
-        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing },
+        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "SetSubmerged", SetSubmerged },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },

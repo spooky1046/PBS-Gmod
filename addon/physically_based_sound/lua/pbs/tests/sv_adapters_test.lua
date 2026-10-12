@@ -50,6 +50,12 @@ net.Receive( "pbs_adapters", function( _, ply )
 			bomb.Exploded = true
 			bomb:Explode()
 		end )
+	elseif ( cmd == "gwater" ) then
+		-- A block of GWater2 water around the player's head.
+		if ( !istable( gwater2 ) or !isfunction( gwater2.AddCube ) ) then Write( { kind = "gwater", found = false } ) Reply( ply, "gwater_none" ) return end
+		local ok, err = pcall( function() gwater2.AddCube( gwater2.quick_matrix( ply:EyePos() - Vector( 0, 0, 60 ) ), Vector( 24, 24, 24 ), {} ) end )
+		Write( { kind = "gwater", found = true, ok = ok, err = err and tostring( err ) } )
+		Reply( ply, "gwater_added" )
 	elseif ( cmd == "mwbase" ) then
 		local class
 		for _, w in ipairs( weapons.GetList() ) do

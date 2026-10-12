@@ -131,6 +131,9 @@ namespace pbs
         // Ear ringing after an explosion (plan A12): everything muffled and a high tone that
         // fades over 2 to 7 s. intensity 0..1.
         void EarRing( float intensity );
+        // The listener is in water the map doesn't know about (GWater2's fluid): heard as under
+        // water, like map water. Game thread.
+        void SetSubmerged( bool submerged ) { m_submerged = submerged; }
 
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );
@@ -188,6 +191,7 @@ namespace pbs
         uint64_t m_playOrder = 0;
         ListenerState m_gameListener;
         DistanceSettings m_gameDistance;
+        bool m_submerged = false;
 
         std::unique_ptr<SpscQueue<Command, 4096>> m_commands;
         std::unique_ptr<SpscQueue<uint32_t, 1024>> m_freedSlots;

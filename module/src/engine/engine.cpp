@@ -476,7 +476,7 @@ namespace pbs
         Command c;
         c.type = CommandType::Listener;
         c.listener = listener;
-        c.inWater = m_occlusion && m_occlusion->InWater( listener.position );
+        c.inWater = m_submerged || ( m_occlusion && m_occlusion->InWater( listener.position ) );
         m_listenerInWaterShared = c.inWater;
         m_gameListener = listener;
         if ( m_occlusion ) m_occlusion->SetListener( listener.position );
