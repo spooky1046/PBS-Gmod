@@ -68,7 +68,7 @@ namespace pbs
         sim.numDiffuseSamples = 32;
         sim.maxDuration = kMaxDuration;
         sim.maxOrder = 1;
-        sim.maxNumSources = 2 + m_slots;
+        sim.maxNumSources = 1 + kSpots + m_slots;
         sim.numThreads = 2;
         sim.rayBatchSize = 1;
         sim.numVisSamples = 4;   // pathing validation
@@ -133,6 +133,21 @@ namespace pbs
             return false;
         }
 
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            IPLSourceSettings ss{};
+            ss.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+            if ( iplSourceCreate( m_simulator, &ss, &m_spotSource[ k ] ) != IPL_STATUS_SUCCESS ||
+                 iplReflectionEffectCreate( m_context, &audio, &effect, &m_spotEffect[ k ] ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, frameSize, &m_spotIn[ k ] ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 4, frameSize, &m_spotAmbi[ k ] ) != IPL_STATUS_SUCCESS )
+            {
+                error = "could not create the reverb spots";
+                Shutdown();
+                return false;
+            }
+        }
+
         if ( startWorker )
         {
             m_stop = false;
@@ -160,6 +175,22 @@ namespace pbs
         if ( m_ambi.data ) iplAudioBufferFree( m_context, &m_ambi );
         if ( m_out.data ) iplAudioBufferFree( m_context, &m_out );
         m_in = m_ambi = m_out = IPLAudioBuffer{};
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            if ( m_spotIn[ k ].data ) iplAudioBufferFree( m_context, &m_spotIn[ k ] );
+            if ( m_spotAmbi[ k ].data ) iplAudioBufferFree( m_context, &m_spotAmbi[ k ] );
+            m_spotIn[ k ] = m_spotAmbi[ k ] = IPLAudioBuffer{};
+            if ( m_spotEffect[ k ] ) iplReflectionEffectRelease( &m_spotEffect[ k ] );
+            if ( m_spotSource[ k ] )
+            {
+                if ( m_spotAdded[ k ] && m_simulator ) iplSourceRemove( m_spotSource[ k ], m_simulator );
+                iplSourceRelease( &m_spotSource[ k ] );
+            }
+            m_spotAdded[ k ] = false;
+            m_spotEffect[ k ] = nullptr;
+            m_spotSource[ k ] = nullptr;
+            m_spots[ k ] = SpotState{};
+        }
         if ( m_effect ) iplReflectionEffectRelease( &m_effect );
         if ( m_decode ) iplAmbisonicsDecodeEffectRelease( &m_decode );
         if ( m_source )
@@ -381,6 +412,101 @@ namespace pbs
         return true;
     }
 
+    void Reflections::UpdateSpots( const ListenerState& listener, const ReflectionSettings& settings )
+    {
+        const auto now = std::chrono::steady_clock::now();
+        std::vector<PathInput> inputs;
+        if ( settings.perSource )
+        {
+            std::lock_guard<std::mutex> lock( m_mutex );
+            inputs = m_pathInputs;
+        }
+        const float r2 = kSpotRadius * kSpotRadius, near2 = kSpotMinDistance * kSpotMinDistance;
+        auto dist2 = []( Vec3 a, Vec3 b ) { const Vec3 d = a - b; return Dot( d, d ); };
+
+        for ( const PathInput& in : inputs )
+        {
+            if ( !in.active || dist2( in.position, listener.position ) < near2 ) continue;
+            // Any sound near a spot keeps it (it may be using it); a loud one moves it there.
+            int nearest = -1;
+            float best = r2;
+            for ( int k = 0; k < kSpots; k++ )
+            {
+                const float d = m_spots[ k ].active ? dist2( m_spots[ k ].position, in.position ) : r2 * 4.0f;
+                if ( d <= best ) { best = d; nearest = k; }
+            }
+            if ( nearest >= 0 )
+            {
+                m_spots[ nearest ].used = now;
+                if ( in.level >= kSpotLevel ) m_spots[ nearest ].position = in.position;
+                continue;
+            }
+            if ( in.level < kSpotLevel ) continue;
+            // A new place: a free spot, or the one unused the longest (if idle for a second).
+            int pick = -1;
+            for ( int k = 0; k < kSpots && pick < 0; k++ )
+                if ( !m_spots[ k ].active ) pick = k;
+            if ( pick < 0 )
+            {
+                for ( int k = 0; k < kSpots; k++ )
+                    if ( now - m_spots[ k ].used > std::chrono::seconds( 1 ) && ( pick < 0 || m_spots[ k ].used < m_spots[ pick ].used ) ) pick = k;
+            }
+            if ( pick >= 0 ) m_spots[ pick ] = { true, in.position, now };
+        }
+
+        // Spots end when nothing has played near them for a while, or the listener walked up
+        // to them (the shared reverb is the same then), or the feature is off.
+        bool changed = false;
+        int count = 0;
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            SpotState& sp = m_spots[ k ];
+            if ( sp.active && ( !settings.perSource || now - sp.used > std::chrono::seconds( 4 ) || dist2( sp.position, listener.position ) < near2 * 0.5f ) ) sp.active = false;
+            if ( sp.active && !m_spotAdded[ k ] ) { iplSourceAdd( m_spotSource[ k ], m_simulator ); m_spotAdded[ k ] = true; changed = true; }
+            if ( !sp.active && m_spotAdded[ k ] ) { iplSourceRemove( m_spotSource[ k ], m_simulator ); m_spotAdded[ k ] = false; changed = true; }
+            if ( sp.active ) count++;
+        }
+        if ( changed ) iplSimulatorCommit( m_simulator );
+        m_spotCount = count;
+    }
+
+    void Reflections::BeginBlock()
+    {
+        // Never wait on the game thread: if it's writing right now, keep the last copy.
+        if ( !m_paramsMutex.try_lock() ) return;
+        m_audioParams = m_params;
+        m_audioHasParams = m_hasParams;
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            if ( m_spotPublished[ k ].active && m_spotParams[ k ].ir )
+            {
+                m_spotAudioParams[ k ] = m_spotParams[ k ];
+                m_spotAudio[ k ] = m_spotPublished[ k ];
+            }
+            else if ( m_spotAudio[ k ].active )
+            {
+                // Ended: let what's still ringing in it ring out (no new sounds use it).
+                m_spotAudio[ k ].active = false;
+                m_spotTail[ k ] = m_irSize + m_frameSize;
+            }
+        }
+        m_paramsMutex.unlock();
+    }
+
+    int Reflections::SpotFor( Vec3 position ) const
+    {
+        int best = -1;
+        float bestDist = kSpotRadius * kSpotRadius;
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            if ( !m_spotAudio[ k ].active ) continue;
+            const Vec3 d = m_spotAudio[ k ].position - position;
+            const float dd = Dot( d, d );
+            if ( dd <= bestDist ) { bestDist = dd; best = k; }
+        }
+        return best;
+    }
+
     void Reflections::RunOnce( const ListenerState& listener, const ReflectionSettings& s )
     {
         const auto t0 = std::chrono::steady_clock::now();
@@ -405,9 +531,23 @@ namespace pbs
         in.hybridReverbOverlapPercent = 0.25f;
         in.baked = IPL_FALSE;
         iplSourceSetInputs( m_source, IPL_SIMULATIONFLAGS_REFLECTIONS, &in );
+        UpdateSpots( listener, s );
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            if ( !m_spots[ k ].active ) continue;
+            IPLSimulationInputs si = in;   // same model as the shared reverb, from the spot
+            si.source = Space( listener );
+            si.source.origin = ToSteamAudioPoint( m_spots[ k ].position );
+            iplSourceSetInputs( m_spotSource[ k ], IPL_SIMULATIONFLAGS_REFLECTIONS, &si );
+        }
 
         iplSimulatorRunReflections( m_simulator );
         m_simulations++;
+        {
+            std::lock_guard<std::mutex> lock( m_paramsMutex );
+            for ( int k = 0; k < kSpots; k++ ) m_spotSimulated[ k ] = { m_spots[ k ].active, m_spots[ k ].position };
+            m_spotSequence++;
+        }
         const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
         m_lastSimMs = ms;
         if ( ms > m_maxSimMs.load() ) m_maxSimMs = ms;
@@ -589,28 +729,53 @@ namespace pbs
         m_rt0 = p.reverbTimes[ 0 ];
         m_rt1 = p.reverbTimes[ 1 ];
         m_rt2 = p.reverbTimes[ 2 ];
+        Spot simulated[ kSpots ];
+        uint64_t sequence = 0;
+        {
+            std::lock_guard<std::mutex> lock( m_paramsMutex );
+            for ( int k = 0; k < kSpots; k++ ) simulated[ k ] = m_spotSimulated[ k ];
+            sequence = m_spotSequence;
+        }
+        IPLReflectionEffectParams spot[ kSpots ] = {};
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            if ( !simulated[ k ].active ) continue;
+            IPLSimulationOutputs so{};
+            iplSourceGetOutputs( m_spotSource[ k ], IPL_SIMULATIONFLAGS_REFLECTIONS, &so );
+            spot[ k ] = so.reflections;
+            spot[ k ].type = IPL_REFLECTIONEFFECTTYPE_HYBRID;
+            spot[ k ].numChannels = 4;
+            spot[ k ].irSize = m_irSize;
+            spot[ k ].tanDevice = nullptr;
+        }
         std::lock_guard<std::mutex> lock( m_paramsMutex );
         m_params = p;
         m_hasParams = p.ir != nullptr;
+        // A simulation that finished while collecting may be for other spots: next frame.
+        if ( sequence != m_spotSequence ) return;
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            m_spotParams[ k ] = simulated[ k ].active ? spot[ k ] : IPLReflectionEffectParams{};
+            m_spotPublished[ k ] = simulated[ k ];
+        }
     }
 
-    void Reflections::Process( const float* send, float* left, float* right, const ListenerState& listener )
+    void Reflections::Process( const float* send, const float* const* spotSends, float* left, float* right, const ListenerState& listener )
     {
         if ( m_resetEffect.exchange( false ) )
         {
             iplReflectionEffectReset( m_effect );
             iplAmbisonicsDecodeEffectReset( m_decode );
+            for ( int k = 0; k < kSpots; k++ )
+            {
+                iplReflectionEffectReset( m_spotEffect[ k ] );
+                m_spotAudio[ k ].active = false;
+                m_spotTail[ k ] = 0;
+            }
         }
         if ( !Active() || !m_effect ) return;
 
-        // Never wait on the game thread: if it's writing right now, use the last copy.
-        if ( m_paramsMutex.try_lock() )
-        {
-            m_audioParams = m_params;
-            m_audioHasParams = m_hasParams;
-            m_paramsMutex.unlock();
-        }
-        if ( !m_audioHasParams ) return;
+        if ( !m_audioHasParams ) return;   // BeginBlock() took over the latest results
 
         std::copy( send, send + m_frameSize, m_in.data[ 0 ] );
         if ( m_probeRequest.exchange( false ) )
@@ -622,6 +787,24 @@ namespace pbs
         }
         IPLReflectionEffectParams p = m_audioParams;
         iplReflectionEffectApply( m_effect, &p, &m_in, &m_ambi, nullptr );
+
+        // Reverb spots, summed in Ambisonics with the shared reverb and decoded with it.
+        for ( int k = 0; k < kSpots; k++ )
+        {
+            if ( !m_spotAudio[ k ].active && m_spotTail[ k ] <= 0 ) continue;
+            if ( !m_spotAudioParams[ k ].ir ) continue;
+            if ( spotSends && spotSends[ k ] ) std::copy( spotSends[ k ], spotSends[ k ] + m_frameSize, m_spotIn[ k ].data[ 0 ] );
+            else std::fill( m_spotIn[ k ].data[ 0 ], m_spotIn[ k ].data[ 0 ] + m_frameSize, 0.0f );
+            IPLReflectionEffectParams sp = m_spotAudioParams[ k ];
+            iplReflectionEffectApply( m_spotEffect[ k ], &sp, &m_spotIn[ k ], &m_spotAmbi[ k ], nullptr );
+            for ( int c = 0; c < 4; c++ )
+                for ( int i = 0; i < m_frameSize; i++ ) m_ambi.data[ c ][ i ] += m_spotAmbi[ k ].data[ c ][ i ];
+            if ( !m_spotAudio[ k ].active )
+            {
+                m_spotTail[ k ] -= m_frameSize;
+                if ( m_spotTail[ k ] <= 0 ) iplReflectionEffectReset( m_spotEffect[ k ] );
+            }
+        }
 
         IPLAmbisonicsDecodeEffectParams d{};
         d.order = 1;
@@ -677,6 +860,7 @@ namespace pbs
     ReflectionStats Reflections::Stats() const
     {
         ReflectionStats s;
+        s.spots = m_spotCount.load();
         s.sceneLoaded = m_sceneLoaded.load();
         s.embree = m_sceneType == IPL_SCENETYPE_EMBREE;
         s.simulations = m_simulations.load();

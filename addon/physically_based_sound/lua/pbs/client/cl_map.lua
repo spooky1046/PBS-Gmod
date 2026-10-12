@@ -25,6 +25,8 @@ local cv = {
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
 	pathingForce = CreateClientConVar( "pbs_pathing_force", "0", false, false, "Tests: pathing on for this session without changing the saved setting." ),
 	props = CreateClientConVar( "pbs_props", "0", true, false, "Experimental: physics props (crates, barrels, contraption parts) block and reflect sound." ),
+	reverbSpots = CreateClientConVar( "pbs_reverb_spots", "0", true, false, "Experimental: loud sounds (shots, explosions, hard impacts) get the reverb of where they are, not only of where you are." ),
+	reverbSpotsForce = CreateClientConVar( "pbs_reverb_spots_force", "0", false, false, "Tests: reverb spots on for this session without changing the saved setting." ),
 }
 
 -- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
@@ -69,6 +71,7 @@ function Map.PushSettings()
 			duration = cv.reverbDuration:GetFloat(),
 			transition = math.min( 1, cv.reverbDuration:GetFloat() ),
 			rate = cv.reverbRate:GetFloat(),
+			perSource = cv.reverbSpots:GetBool() or cv.reverbSpotsForce:GetBool(),
 		} )
 	end
 	if ( PBS.module.SetPathingSettings ) then

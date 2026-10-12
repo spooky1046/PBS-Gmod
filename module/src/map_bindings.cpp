@@ -705,7 +705,7 @@ namespace pbs
             return 1;
         }
 
-        // pbs.SetReverbSettings{ enabled, rays, bounces, duration, transition, rate, level }
+        // pbs.SetReverbSettings{ enabled, rays, bounces, duration, transition, rate, level, perSource }
         LUA_FUNCTION( SetReverbSettings )
         {
             LUA->CheckType( 1, Type::Table );
@@ -717,6 +717,7 @@ namespace pbs
             s.transition = TableNumber( LUA, 1, "transition", s.transition );
             s.rateHz = TableNumber( LUA, 1, "rate", s.rateHz );
             s.level = TableNumber( LUA, 1, "level", s.level );
+            s.perSource = TableBool( LUA, 1, "perSource", s.perSource );
             if ( Refl() ) Refl()->SetSettings( s );
             return 0;
         }
@@ -735,6 +736,7 @@ namespace pbs
             LUA->PushNumber( s.maxSimMs );             LUA->SetField( -2, "maxSimMs" );
             LUA->PushNumber( s.lastBuildMs );          LUA->SetField( -2, "buildMs" );
             LUA->PushNumber( Refl()->ObjectCount() );  LUA->SetField( -2, "objects" );
+            LUA->PushNumber( s.spots );                LUA->SetField( -2, "spots" );
             LUA->CreateTable();
             for ( int b = 0; b < 3; b++ )
             {

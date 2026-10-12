@@ -513,10 +513,10 @@ Drops stay small. Pathing, adapters for private addons and anything native-hook-
 - [x] Map processing UI: progress, cancel, rescan, delete.
 
 ### M5: Reverb, pathing, moving geometry, cache
-- [ ] Shared listener reverb: offline decay time for reference rooms is within ±25% of a Sabine estimate [H].
-- [ ] Per-source reverb, pathing, and props/contraptions behind "experimental" flags until they pass their own tests.
-- [ ] Doors as moving geometry.
-- [ ] Cache: the A15 tests pass, plus change map mid-bake, disconnect mid-bake, cancel a scan, and shut down with sounds playing.
+- [x] Shared listener reverb: offline decay time for reference rooms is within ±25% of a Sabine estimate [H]. (−7 % to −13 %, docs/M5_RESULTS.md)
+- [x] Per-source reverb, pathing, and props/contraptions behind "experimental" flags until they pass their own tests. (per-source reverb became reverb spots, see docs/M5_RESULTS.md)
+- [x] Doors as moving geometry.
+- [x] Cache: the A15 tests pass, plus change map mid-bake, disconnect mid-bake, cancel a scan, and shut down with sounds playing.
 
 ### M6: Compatibility and packaging
 - [ ] Per-addon compatibility report (A18).

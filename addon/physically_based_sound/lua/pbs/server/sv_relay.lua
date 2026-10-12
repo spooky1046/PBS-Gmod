@@ -87,7 +87,7 @@ end
 -- Who would hear the sound in vanilla: the explicit filter of the Lua call if there was one,
 -- otherwise the potentially-audible set within Source's attenuation range, as
 -- CPASAttenuationFilter does. The predicting player is left out (they heard their own copy).
-local function Audience( data, pos )
+local function Audience( data, pos, level )
 	local ctx = C.Context()
 	local list
 	if ( ctx and ctx.filter ) then
@@ -96,7 +96,7 @@ local function Audience( data, pos )
 		local rf = RecipientFilter()
 		rf:AddPAS( pos )
 		list = {}
-		local level = data.SoundLevel or 75
+		level = level or data.SoundLevel or 75
 		local maxDist = level > 0 and 2000 / ( level > 50 and 20 / ( level - 50 ) or 4 ) or math.huge
 		for _, ply in ipairs( rf:GetPlayers() ) do
 			if ( ply:EyePos():Distance( pos ) <= maxDist ) then list[ #list + 1 ] = ply end
@@ -112,9 +112,9 @@ local function Audience( data, pos )
 	return out
 end
 
-local function Priority( data, pos, ply )
+local function Priority( level, pos, ply )
 	local metres = math.max( 1, ply:EyePos():Distance( pos ) * 0.0254 )
-	return ( data.SoundLevel or 75 ) - 20 * math.log10( metres )
+	return ( level or 75 ) - 20 * math.log10( metres )
 end
 
 local function Reemit( data, pos, entIndex, players )
@@ -166,8 +166,13 @@ local function OnEmit( data )
 	if ( class != "take" and !speech ) then return end
 
 	local pos = Rules.Position( data )
+	-- Physics impacts are as loud as they were hard (sv_impacts.lua); vanilla copies stay vanilla.
+	local level, volume, impact = data.SoundLevel, data.Volume, nil
+	if ( !speech and PBS.Impacts and PBS.Impacts.IsImpact( data ) ) then level, volume, impact = PBS.Impacts.Adjust( data, pos ) end
+	if ( PBS.RelayObserver ) then PBS.RelayObserver( data, pos, level, volume, impact ) end
+
 	local pbsPlayers, vanillaPlayers = {}, {}
-	for _, ply in ipairs( Audience( data, pos ) ) do
+	for _, ply in ipairs( Audience( data, pos, level ) ) do
 		if ( ready[ ply ] ) then pbsPlayers[ #pbsPlayers + 1 ] = ply else vanillaPlayers[ #vanillaPlayers + 1 ] = ply end
 	end
 	if ( #pbsPlayers == 0 ) then return end
@@ -200,7 +205,7 @@ local function OnEmit( data )
 	local delayMs = ( data.SoundTime and data.SoundTime > CurTime() ) and ( data.SoundTime - CurTime() ) * 1000 or 0
 	local e = {
 		type = N.START, inst = inst.id, sound = soundId, ent = entIndex, pos = pos, chan = data.Channel,
-		level = data.SoundLevel, vol = data.Volume, pitch = data.Pitch, flags = flags, delayMs = delayMs, patch = patch != nil,
+		level = level, vol = volume, pitch = data.Pitch, flags = flags, delayMs = delayMs, patch = patch != nil,
 	}
 	local lifecycle = Lifecycle( inst ) or speech   -- speech goes on the reliable channel
 	for _, ply in ipairs( pbsPlayers ) do
@@ -210,7 +215,7 @@ local function OnEmit( data )
 		if ( lifecycle ) then
 			q.evr[ #q.evr + 1 ] = e
 		else
-			q.ev[ #q.ev + 1 ] = { e = e, prio = Priority( data, pos, ply ) }
+			q.ev[ #q.ev + 1 ] = { e = e, prio = Priority( level, pos, ply ) }
 		end
 	end
 

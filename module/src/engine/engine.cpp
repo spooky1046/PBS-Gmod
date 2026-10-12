@@ -70,6 +70,7 @@ namespace pbs
         bool usePath = false;
         bool primeDirect = false;     // run the direct effect once on silence before the first block
         float appliedSend = -1.0f;    // reverb send at the end of the last block
+        int reverbSpot = -2;          // reverb spot it feeds (-1: the shared reverb, -2: not chosen yet)
 
         // Pathing: the blocked part of the sound, heard along its path around obstacles.
         IPLPathEffect path = nullptr;
@@ -178,6 +179,7 @@ namespace pbs
         m_occlusion = std::make_unique<Occlusion>( slots );
         m_occlusion->Start();
         m_send.assign( size_t( config.frameSize ), 0.0f );
+        for ( auto& b : m_spotSend ) b.assign( size_t( config.frameSize ), 0.0f );
         {
             // Reverb is optional: without it PBS still plays (direct sound only).
             std::string reverbError;
@@ -559,6 +561,7 @@ namespace pbs
                 v.usePath = c.hasPath;
                 v.primeDirect = true;
                 v.appliedSend = -1.0f;
+                v.reverbSpot = -2;
                 v.appliedPathGain = 0.0f;
                 if ( v.path ) iplPathEffectReset( v.path );
                 v.delaySamples = 0;
@@ -664,10 +667,20 @@ namespace pbs
         if ( m_pauseGain == 0.0f && pauseTarget == 0.0f ) return;
 
         const bool reverb = m_reflections && m_reflections->Active();
-        if ( reverb ) std::fill( m_send.begin(), m_send.end(), 0.0f );
+        if ( reverb )
+        {
+            m_reflections->BeginBlock();
+            std::fill( m_send.begin(), m_send.end(), 0.0f );
+            for ( auto& b : m_spotSend ) std::fill( b.begin(), b.end(), 0.0f );
+        }
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
-        if ( reverb ) m_reflections->Process( m_send.data(), left, right, m_listener );
+        if ( reverb )
+        {
+            const float* spots[ Reflections::kSpots ];
+            for ( int k = 0; k < Reflections::kSpots; k++ ) spots[ k ] = m_spotSend[ k ].data();
+            m_reflections->Process( m_send.data(), spots, left, right, m_listener );
+        }
 
         // Every gain change is ramped across the block: a jump (volume change, A/B switch,
         // focus mute) would otherwise be an audible click.
@@ -794,10 +807,15 @@ namespace pbs
                 const float t = std::max( { v.pathApplied.transmission[ 0 ], v.pathApplied.transmission[ 1 ], v.pathApplied.transmission[ 2 ] } );
                 through = v.pathApplied.occlusion + ( 1.0f - v.pathApplied.occlusion ) * std::sqrt( std::max( 0.0f, t ) );
             }
-            const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * through;
+            // Reverb spots (experimental): a sound starting near one feeds it instead, reverberated
+            // from where it is; the walls between are in that simulation, so no transmission here.
+            if ( v.reverbSpot == -2 ) v.reverbSpot = m_reflections->SpotFor( v.position );
+            if ( v.reverbSpot >= 0 && !m_reflections->SpotLive( v.reverbSpot ) ) v.reverbSpot = -1;
+            float* bus = v.reverbSpot >= 0 ? m_spotSend[ size_t( v.reverbSpot ) ].data() : m_send.data();
+            const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * ( v.reverbSpot >= 0 ? 1.0f : through );
             const float sendStart = v.appliedSend < 0.0f ? send : v.appliedSend;
             const float sendStep = ( send - sendStart ) / float( block );
-            for ( int i = 0; i < block; i++ ) m_send[ size_t( i ) ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
+            for ( int i = 0; i < block; i++ ) bus[ i ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
             v.appliedSend = send;
         }
 

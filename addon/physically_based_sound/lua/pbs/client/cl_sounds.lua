@@ -51,6 +51,7 @@ end
 
 local cache = {}       -- path -> { id = number|nil, state = "reading"|"queued"|"ready"|"failed", err }
 local readQueue = {}   -- paths waiting to be read
+local reading          -- the file being read a chunk at a time: { path, file, parts, size, done }
 
 -- Small WAVs are read and decoded on the spot, so a sound's first play isn't a miss.
 -- Larger files and other formats (OGG, MP3 take longer to decode) go through the queue.
@@ -89,6 +90,11 @@ function Sounds.Get( path, now )
 		readQueue[ #readQueue + 1 ] = path
 		return nil
 	end
+	-- Preloaded but still waiting in the queue (a relayed sound arrives with its registration,
+	-- which preloads it): decode it now instead of missing this play (impact test, 2026-10-12).
+	if ( entry.state == "reading" and now and PBS.module and !( reading and reading.path == path ) and LoadNow( path, entry ) ) then
+		table.RemoveByValue( readQueue, path )
+	end
 	if ( entry.state == "queued" and PBS.module ) then
 		local state, err = PBS.module.SoundState( entry.id )
 		if ( state == 1 ) then entry.state = "ready"
@@ -108,7 +114,6 @@ function Sounds.Reset()
 end
 
 -- Read queued files a chunk at a time.
-local reading   -- { path, file, parts, size, done }
 
 hook.Add( "Think", "pbs_sound_reader", function()
 	if ( !PBS.module ) then return end

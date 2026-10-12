@@ -800,7 +800,7 @@ static void TestReverbSabine( Rig& rig )
         float win[ 6 ] = {};
         refl.RequestImpulse();
         std::vector<float> silence( 256, 0.0f ), outL( 256 ), outR( 256 );
-        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) refl.Process( silence.data(), outL.data(), outR.data(), l );
+        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) { refl.BeginBlock(); refl.Process( silence.data(), nullptr, outL.data(), outR.data(), l ); }
         if ( refl.ImpulseResult( win ) )
             std::printf( "    click energy by window (dB): %.1f %.1f %.1f %.1f %.1f %.1f\n", win[ 0 ], win[ 1 ], win[ 2 ], win[ 3 ], win[ 4 ], win[ 5 ] );
         Check( ok && std::fabs( err ) <= 0.25,
@@ -856,7 +856,7 @@ static void TestReverbMovingObject( Rig& rig )
         float win[ 6 ] = {};
         refl.RequestImpulse();
         std::vector<float> silence( 256, 0.0f ), outL( 256 ), outR( 256 );
-        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) refl.Process( silence.data(), outL.data(), outR.data(), l );
+        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) { refl.BeginBlock(); refl.Process( silence.data(), nullptr, outL.data(), outR.data(), l ); }
         return win[ 3 ];   // 0.5-1 s
     };
     const bool ok1 = refl.SimulateNow( empty, { m }, l, rt, error );
@@ -1038,6 +1038,213 @@ static void TestReverbInEngine( Rig& rig, SoundId click )
     rig.Render( 0.2f );
     const auto after = rig.Render( 0.5f );
     Check( PeakAbs( after ) < 1e-6, "with the room cleared the reverb stops" );
+}
+
+// A dead room (x 0..8 m) next to a hard hall (x 8.2..38.2 m), 12 m deep and 10 m high, joined
+// by a 3 m doorway at the far end of the wall between them (y 9..12 m). Surface 0 is the hall,
+// surface 1 the dead room's lining.
+static std::shared_ptr<geo::World> HallAndDeadRoom()
+{
+    const float s = 1.0f / kMetresPerUnit;
+    auto w = std::make_shared<geo::World>();
+    w->surfaces = { "hall", "dead" };
+    w->surfaceMaterial = { 0, 1 };
+    auto quad = [ & ]( Vec3 a, Vec3 b, Vec3 c, Vec3 d, int surface ) { w->mesh.AddPolygon( { a * s, b * s, c * s, d * s }, surface ); };
+    const float L = 38.2f, W = 12.0f, H = 10.0f, e = 0.02f, x0 = 8.0f, x1 = 8.2f, door = 9.0f;
+    // The whole box, hard.
+    quad( { 0, 0, 0 }, { L, 0, 0 }, { L, W, 0 }, { 0, W, 0 }, 0 );
+    quad( { 0, 0, H }, { 0, W, H }, { L, W, H }, { L, 0, H }, 0 );
+    quad( { 0, 0, 0 }, { 0, W, 0 }, { 0, W, H }, { 0, 0, H }, 0 );
+    quad( { L, 0, 0 }, { L, 0, H }, { L, W, H }, { L, W, 0 }, 0 );
+    quad( { 0, 0, 0 }, { 0, 0, H }, { L, 0, H }, { L, 0, 0 }, 0 );
+    quad( { 0, W, 0 }, { L, W, 0 }, { L, W, H }, { 0, W, H }, 0 );
+    // The wall between, with the doorway beside it: dead on the room's side.
+    quad( { x0, 0, 0 }, { x0, 0, H }, { x0, door, H }, { x0, door, 0 }, 1 );
+    quad( { x1, 0, 0 }, { x1, door, 0 }, { x1, door, H }, { x1, 0, H }, 0 );
+    quad( { x0, door, 0 }, { x0, door, H }, { x1, door, H }, { x1, door, 0 }, 0 );
+    // The dead room's lining, just inside the box.
+    quad( { 0, 0, e }, { x0, 0, e }, { x0, W, e }, { 0, W, e }, 1 );
+    quad( { 0, 0, H - e }, { 0, W, H - e }, { x0, W, H - e }, { x0, 0, H - e }, 1 );
+    quad( { e, 0, 0 }, { e, W, 0 }, { e, W, H }, { e, 0, H }, 1 );
+    quad( { 0, e, 0 }, { 0, e, H }, { x0, e, H }, { x0, e, 0 }, 1 );
+    quad( { 0, W - e, 0 }, { x0, W - e, 0 }, { x0, W - e, H }, { 0, W - e, H }, 1 );
+    w->mins = { 0, 0, 0 };
+    w->maxs = { L * s, W * s, H * s };
+    return w;
+}
+
+// Energy of a stereo signal in [from, to) seconds, in dB.
+static double WindowDb( const std::vector<float>& stereo, int rate, double from, double to )
+{
+    double e = 0.0;
+    const size_t a = size_t( from * rate ) * 2, b = std::min( stereo.size(), size_t( to * rate ) * 2 );
+    for ( size_t i = a; i < b; i++ ) e += double( stereo[ i ] ) * stereo[ i ];
+    return 10.0 * std::log10( std::max( 1e-20, e ) );
+}
+
+static void TestReverbSpots( Rig& rig, SoundId noise, SoundId click )
+{
+    std::printf( "reverb spots (experimental)\n" );
+    const float s = 1.0f / kMetresPerUnit;
+    AcousticMaterial hall, dead;
+    hall.name = "hall";
+    dead.name = "dead";
+    for ( int b = 0; b < 3; b++ )
+    {
+        hall.absorption[ b ] = 0.08f; hall.transmission[ b ] = 0.0f;
+        dead.absorption[ b ] = 0.6f; dead.transmission[ b ] = 0.0f;
+    }
+    hall.scattering = dead.scattering = 0.5f;
+    const std::vector<AcousticMaterial> materials{ hall, dead };
+    auto world = HallAndDeadRoom();
+    ListenerState l;
+    l.position = { 4 * s, 4 * s, 1.7f * s };
+    const Vec3 shot{ 25 * s, 6 * s, 1.7f * s };
+
+    // 1. The spots themselves, on the calling thread.
+    {
+        Reflections refl;
+        std::string error;
+        if ( !refl.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false, 4 ) )
+        {
+            Check( false, "reflections start: " + error );
+            return;
+        }
+        ReflectionSettings rs;
+        rs.perSource = true;
+        refl.SetSettings( rs );
+        refl.SetPathSource( 0, 1, shot, 140 );                              // a shot in the hall
+        refl.SetPathSource( 1, 1, Vec3{ 32 * s, 2 * s, 1.7f * s }, 75 );   // a quiet sound elsewhere in it
+        refl.SetPathSource( 2, 1, Vec3{ 6 * s, 6 * s, 1.7f * s }, 140 );   // a shot next to the listener
+        float rt[ 3 ];
+        refl.SimulateNow( world, materials, l, rt, error );
+        refl.BeginBlock();
+        const double withSpotMs = refl.Stats().lastSimMs;
+        Check( refl.Stats().spots == 1, Fmt( "one spot: for the shot in the hall, not the quiet sound or the shot next to you (%.0f)", double( refl.Stats().spots ) ) );
+        Check( refl.SpotFor( shot + Vec3{ 60, 0, 0 } ) >= 0, "a sound starting near the shot uses the spot" );
+        Check( refl.SpotFor( Vec3{ 32 * s, 2 * s, 1.7f * s } ) < 0 && refl.SpotFor( l.position ) < 0, "sounds elsewhere use the shared reverb" );
+
+        // The same click through the spot and through the shared reverb.
+        const int blocks = int( 2.2 * rig.rate / 256 );
+        auto respond = [ & ]( bool viaSpot, const ListenerState& at )
+        {
+            std::vector<float> zero( 256, 0.0f ), clickBlock( 256, 0.0f ), left( 256 ), right( 256 ), out;
+            clickBlock[ 0 ] = 1.0f;
+            for ( int b = 0; b < int( 3.5 * rig.rate / 256 ); b++ )   // let earlier tails ring out
+            {
+                const float* none[ Reflections::kSpots ] = { zero.data(), zero.data() };
+                refl.BeginBlock();
+                refl.Process( zero.data(), none, left.data(), right.data(), at );
+            }
+            for ( int b = 0; b < blocks; b++ )
+            {
+                std::fill( left.begin(), left.end(), 0.0f );
+                std::fill( right.begin(), right.end(), 0.0f );
+                const float* spots[ Reflections::kSpots ] = { zero.data(), zero.data() };
+                if ( viaSpot && b == 0 ) spots[ 0 ] = clickBlock.data();
+                refl.BeginBlock();
+                refl.Process( !viaSpot && b == 0 ? clickBlock.data() : zero.data(), spots, left.data(), right.data(), at );
+                for ( int i = 0; i < 256; i++ ) { out.push_back( left[ i ] ); out.push_back( right[ i ] ); }
+            }
+            return out;
+        };
+        const auto viaSpot = respond( true, l ), shared = respond( false, l );
+        const double spotLate = WindowDb( viaSpot, rig.rate, 0.3, 1.0 ), sharedLate = WindowDb( shared, rig.rate, 0.3, 1.0 );
+        std::printf( "    listener in the dead room: spot %.1f / %.1f / %.1f dB, shared %.1f / %.1f / %.1f dB (0-50 ms, 50-300 ms, 0.3-1 s)\n",
+                     WindowDb( viaSpot, rig.rate, 0, 0.05 ), WindowDb( viaSpot, rig.rate, 0.05, 0.3 ), spotLate,
+                     WindowDb( shared, rig.rate, 0, 0.05 ), WindowDb( shared, rig.rate, 0.05, 0.3 ), sharedLate );
+        Check( spotLate > sharedLate + 6.0, Fmt( "from the dead room, a shot in the hall rings on with the hall: %.1f dB more late reverb than the dead room's own", spotLate - sharedLate ) );
+
+        // In the hall with the shot, the spot and the shared reverb describe the same room.
+        ListenerState inHall = l;
+        inHall.position = { 14 * s, 4 * s, 1.7f * s };
+        refl.SimulateNow( nullptr, materials, inHall, rt, error );
+        refl.BeginBlock();
+        const auto spotHall = respond( true, inHall ), sharedHall = respond( false, inHall );
+        const double a = WindowDb( spotHall, rig.rate, 0.3, 1.0 ), b2 = WindowDb( sharedHall, rig.rate, 0.3, 1.0 );
+        std::printf( "    listener in the hall: spot %.1f / %.1f / %.1f dB, shared %.1f / %.1f / %.1f dB\n",
+                     WindowDb( spotHall, rig.rate, 0, 0.05 ), WindowDb( spotHall, rig.rate, 0.05, 0.3 ), a,
+                     WindowDb( sharedHall, rig.rate, 0, 0.05 ), WindowDb( sharedHall, rig.rate, 0.05, 0.3 ), b2 );
+        Check( std::fabs( a - b2 ) < 6.0, Fmt( "in the same hall the spot's late reverb matches the shared one within 6 dB (%.1f dB apart): no jump between them", a - b2 ) );
+
+        if ( std::getenv( "PBS_SPOTS_DEBUG" ) )
+        {
+            const float spotsAt[][ 2 ] = { { 4, 4 }, { 4, 10.5f }, { 7, 10.5f }, { 9, 10.5f }, { 9, 4 }, { 14, 4 } };
+            for ( const auto& at : spotsAt )
+            {
+                ListenerState d = l;
+                d.position = { at[ 0 ] * s, at[ 1 ] * s, 1.7f * s };
+                refl.SimulateNow( nullptr, materials, d, rt, error );
+                refl.BeginBlock();
+                const auto v = respond( true, d ), sh = respond( false, d );
+                std::printf( "    debug listener at %.1f %.1f: spot %.1f / %.1f / %.1f, shared %.1f / %.1f / %.1f\n", at[ 0 ], at[ 1 ],
+                             WindowDb( v, rig.rate, 0, 0.05 ), WindowDb( v, rig.rate, 0.05, 0.3 ), WindowDb( v, rig.rate, 0.3, 1.0 ),
+                             WindowDb( sh, rig.rate, 0, 0.05 ), WindowDb( sh, rig.rate, 0.05, 0.3 ), WindowDb( sh, rig.rate, 0.3, 1.0 ) );
+            }
+        }
+
+        rs.perSource = false;
+        refl.SetSettings( rs );
+        refl.SimulateNow( nullptr, materials, l, rt, error );
+        refl.BeginBlock();
+        Check( refl.Stats().spots == 0 && refl.SpotFor( shot ) < 0 && !refl.SpotLive( 0 ), "switched off, the spots end" );
+        std::printf( "    simulation with the spot %.1f ms, without %.1f ms\n", withSpotMs, refl.Stats().lastSimMs );
+    }
+
+    // 2. In the engine: a loud sound in the hall makes a spot; a click there then rings with the hall.
+    Reflections* refl = rig.engine.GetReflections();
+    if ( !refl ) { Check( false, "the engine has reflections" ); return; }
+    rig.Settings( []( EngineSettings& es ) { es.hrtf = true; es.airAbsorption = true; } );
+    rig.engine.SetListener( l );
+    refl->SetWorld( world, materials );
+    for ( int i = 0; i < 300 && !refl->Active(); i++ ) std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
+    auto run = [ & ]( float seconds )
+    {
+        std::vector<float> out;
+        for ( int i = 0; i < int( seconds / 0.02f ); i++ )
+        {
+            const auto part = rig.Render( 0.02f );
+            out.insert( out.end(), part.begin(), part.end() );
+            rig.engine.SetListener( l );   // the game thread collects the results once a frame
+            std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+        }
+        return out;
+    };
+    auto clickLate = [ & ]()
+    {
+        PlayParams c;
+        c.sound = click;
+        c.position = shot;
+        c.level = 140;
+        rig.engine.Play( c );
+        const auto out = run( 1.2f );
+        std::printf( "    engine click: %.1f / %.1f / %.1f dB (0-50 ms, 50-300 ms, 0.3-1 s)\n", WindowDb( out, rig.rate, 0, 0.05 ), WindowDb( out, rig.rate, 0.05, 0.3 ), WindowDb( out, rig.rate, 0.3, 1.0 ) );
+        return WindowDb( out, rig.rate, 0.3, 1.0 );
+    };
+    ReflectionSettings rs;
+    rs.perSource = true;
+    refl->SetSettings( rs );
+    PlayParams loud;
+    loud.sound = noise;
+    loud.position = shot;
+    loud.level = 140;
+    loud.loop = true;
+    const VoiceHandle h = rig.engine.Play( loud );
+    run( 0.8f );
+    rig.engine.Stop( h, 0.0f );
+    run( 2.6f );   // the noise's reverb rings out (the spot stays for 4 s)
+    const int spots = refl->Stats().spots;
+    Check( spots == 1, Fmt( "a loud sound in the hall made a spot (%.0f)", double( spots ) ) );
+    const double on = clickLate();
+    rs.perSource = false;
+    refl->SetSettings( rs );
+    run( 0.6f );
+    run( 3.0f );   // the spot's tail rings out
+    const double off = clickLate();
+    std::printf( "    click in the hall heard from the dead room, 0.3-1 s: %.1f dB with spots, %.1f dB without\n", on, off );
+    Check( on > off + 6.0, Fmt( "in the engine, the click rings with the hall's reverb (%.1f dB more late energy)", on - off ) );
+    refl->ClearWorld();
+    run( 0.3f );
 }
 
 static void TestCacheFiles()
@@ -1370,6 +1577,7 @@ int main( int argc, char** argv )
     TestReverbInEngine( rig, clickId );
     TestReverbMovingObject( rig );
     TestPathing( rig );
+    TestReverbSpots( rig, noise, clickId );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

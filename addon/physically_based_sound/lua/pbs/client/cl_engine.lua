@@ -209,9 +209,22 @@ function Engine.Info( name )
 	return id and PBS.module.SoundInfo( id ) or nil
 end
 
--- Where a sound attached to `ent` should come from. Sounds of the local player and their
--- own weapons are placed at the eyes in first person, so they are centred instead of
--- swinging around with the weapon model.
+-- What the local player holds: themselves, their weapons, view models and hands. Things they
+-- own but let go of (a thrown grenade, a rocket, a placed SLAM) are not held: those were
+-- placed at the player's head too, so a grenade's beep sounded right next to them.
+local function Held( ent, ply )
+	if ( ent == ply ) then return true end
+	if ( ent:GetOwner() != ply ) then return false end
+	if ( ent:IsWeapon() or ent == ply:GetHands() ) then return true end
+	for i = 0, 2 do
+		if ( ent == ply:GetViewModel( i ) ) then return true end
+	end
+	return false
+end
+
+-- Where a sound attached to `ent` should come from. Sounds of what the local player holds
+-- are placed at the eyes in first person, so they are centred instead of swinging around
+-- with the weapon model.
 function Engine.SourcePosition( ent, fallback, channel )
 	if ( !IsValid( ent ) ) then return fallback end
 	-- Voice comes from the mouth, as in the Source SDK (C_BaseFlex::GetSoundSpatialization).
@@ -221,7 +234,7 @@ function Engine.SourcePosition( ent, fallback, channel )
 		if ( att ) then return att.Pos end
 	end
 	local ply = LocalPlayer()
-	if ( IsValid( ply ) and ( ent == ply or ent:GetOwner() == ply ) and !ply:ShouldDrawLocalPlayer() ) then
+	if ( IsValid( ply ) and Held( ent, ply ) and !ply:ShouldDrawLocalPlayer() ) then
 		return ply:EyePos()
 	end
 	return ent:GetPos()

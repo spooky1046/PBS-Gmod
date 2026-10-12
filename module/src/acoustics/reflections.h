@@ -45,6 +45,11 @@ namespace pbs
         float transition = 1.0f;         // hybrid: convolution up to here, parametric after
         float rateHz = 8.0f;             // simulations per second
         float level = 1.0f;              // reverb loudness
+        // Experimental: reverb spots. Where loud sounds play (shots, explosions, hard impacts),
+        // the reflections are also simulated from there, so a shot in a hall carries the hall's
+        // reverb even when you're outside it. Sounds starting near a spot use its reverb instead
+        // of the shared one around you.
+        bool perSource = false;
     };
 
     // Sound finding its way around obstacles (plan A10 "Pathing", experimental in M5): Steam
@@ -100,6 +105,7 @@ namespace pbs
 
     struct ReflectionStats
     {
+        int spots = 0;                   // reverb spots in use
         bool sceneLoaded = false;
         bool embree = false;
         uint64_t simulations = 0;
@@ -112,6 +118,10 @@ namespace pbs
     class Reflections
     {
     public:
+        static constexpr int kSpots = 2;
+        static constexpr float kSpotRadius = 160.0f;        // units (~4 m): sounds starting this close use a spot
+        static constexpr float kSpotMinDistance = 320.0f;   // units (~8 m): nearer the listener, the shared reverb is the spot
+        static constexpr int kSpotLevel = 80;               // sounds this loud make spots
         Reflections();
         ~Reflections();
 
@@ -149,8 +159,15 @@ namespace pbs
         int ObjectCount() const;
         void SaveObj( const std::string& path );   // the current scene, for diagnosis (worker not running)
 
-        // Audio thread: convolve the reverb bus (mono) and add it to left/right.
-        void Process( const float* send, float* left, float* right, const ListenerState& listener );
+        // Audio thread, at the start of each block: take over the latest results.
+        void BeginBlock();
+        // Audio thread: the reverb spot for a sound starting at `position` (-1: the shared reverb),
+        // and whether a spot still runs.
+        int SpotFor( Vec3 position ) const;
+        bool SpotLive( int spot ) const { return spot >= 0 && spot < kSpots && m_spotAudio[ spot ].active; }
+        // Audio thread: convolve the shared reverb bus and the spot buses (mono; spotSends may be
+        // null), decode once and add to left/right.
+        void Process( const float* send, const float* const* spotSends, float* left, float* right, const ListenerState& listener );
         bool Active() const { return m_ready.load( std::memory_order_acquire ) && m_enabled.load( std::memory_order_relaxed ); }
 
         // Tests: build the scene (or keep the current one when world is null), apply moving
@@ -180,6 +197,7 @@ namespace pbs
         void AdoptProbes();    // worker: take a finished bake into the simulator
         void DropProbes();     // worker
         void RunPathing();     // worker
+        void UpdateSpots( const ListenerState& listener, const ReflectionSettings& settings );   // worker, before a simulation
         static std::wstring BakerPath();
         void RunOnce( const ListenerState& listener, const ReflectionSettings& settings );
         void Worker();
@@ -241,6 +259,25 @@ namespace pbs
         std::atomic<double> m_lastSimMs{ 0.0 }, m_maxSimMs{ 0.0 }, m_lastBuildMs{ 0.0 };
         std::atomic<float> m_rt0{ 0 }, m_rt1{ 0 }, m_rt2{ 0 };
         std::atomic<bool> m_sceneLoaded{ false };
+
+        // Reverb spots (experimental). The worker places them and simulates them with the shared
+        // reverb; the game thread collects their results with the shared one (one collecting
+        // thread, see the top of this file); the audio thread applies them.
+        struct Spot { bool active = false; Vec3 position; };
+        struct SpotState { bool active = false; Vec3 position; std::chrono::steady_clock::time_point used{}; };
+        SpotState m_spots[ kSpots ];                                  // worker
+        IPLSource m_spotSource[ kSpots ] = {};
+        bool m_spotAdded[ kSpots ] = {};                              // worker
+        IPLReflectionEffect m_spotEffect[ kSpots ] = {};
+        IPLAudioBuffer m_spotIn[ kSpots ] = {}, m_spotAmbi[ kSpots ] = {};
+        Spot m_spotSimulated[ kSpots ];                               // guarded by m_paramsMutex: what the last simulation was for
+        uint64_t m_spotSequence = 0;                                  // guarded: simulations finished
+        IPLReflectionEffectParams m_spotParams[ kSpots ] = {};        // guarded, collected by Update()
+        Spot m_spotPublished[ kSpots ];                               // guarded
+        IPLReflectionEffectParams m_spotAudioParams[ kSpots ] = {};   // audio thread
+        Spot m_spotAudio[ kSpots ];                                   // audio thread
+        int m_spotTail[ kSpots ] = {};                                // audio thread: samples of reverb tail left after a spot ends
+        std::atomic<int> m_spotCount{ 0 };
 
         // Pathing.
         struct PathSlot

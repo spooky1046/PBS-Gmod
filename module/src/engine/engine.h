@@ -198,5 +198,6 @@ namespace pbs
         std::unique_ptr<Occlusion> m_occlusion;
         std::unique_ptr<Reflections> m_reflections;
         std::vector<float> m_send;    // reverb bus (mono), audio thread
+        std::vector<float> m_spotSend[ Reflections::kSpots ];   // reverb spot buses (experimental)
     };
 }
