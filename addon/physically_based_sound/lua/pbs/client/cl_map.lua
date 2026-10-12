@@ -23,6 +23,7 @@ local cv = {
 	reverbRate = CreateClientConVar( "pbs_reverb_rate", "6", true, false, "Reverb updates per second.", 1, 30 ),
 	pathing = CreateClientConVar( "pbs_pathing", "0", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
+	pathingForce = CreateClientConVar( "pbs_pathing_force", "0", false, false, "Tests: pathing on for this session without changing the saved setting." ),
 }
 
 -- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
@@ -50,7 +51,8 @@ function Map.PushSettings()
 	if ( !PBS.module or !PBS.module.SetOcclusionSettings ) then return end
 	-- The floor stands in for sound finding its way around obstacles; with pathing on, the
 	-- paths do that, so only what really gets through the wall is left.
-	local f = cv.pathing:GetBool() and 0 or cv.floor:GetFloat()
+	local pathing = cv.pathing:GetBool() or cv.pathingForce:GetBool()
+	local f = pathing and 0 or cv.floor:GetFloat()
 	PBS.module.SetOcclusionSettings( {
 		enabled = cv.occlusion:GetBool(),
 		thickness = cv.thickness:GetBool(),
@@ -69,7 +71,7 @@ function Map.PushSettings()
 		} )
 	end
 	if ( PBS.module.SetPathingSettings ) then
-		PBS.module.SetPathingSettings( { enabled = cv.pathing:GetBool(), spacing = cv.pathingSpacing:GetFloat() } )
+		PBS.module.SetPathingSettings( { enabled = pathing, spacing = cv.pathingSpacing:GetFloat() } )
 	end
 end
 for name, c in pairs( cv ) do

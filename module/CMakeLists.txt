@@ -46,6 +46,8 @@ add_library(pbs_engine STATIC
     src/acoustics/reflections_pathing.cpp
     src/cache/cache_file.h
     src/cache/cache_file.cpp
+    src/acoustics/bake_job.h
+    src/acoustics/bake_job.cpp
 )
 target_include_directories(pbs_engine PUBLIC src ${STEAMAUDIO_DIR}/include ${THIRD_PARTY}/miniaudio)
 target_compile_definitions(pbs_engine PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -71,6 +73,14 @@ target_link_options(pbs PRIVATE /DELAYLOAD:phonon.dll)
 
 set_gmod_suffix_prefix(pbs)
 set_target_properties(pbs PROPERTIES PREFIX "gmcl_")   # client module, not gmsv_
+
+# The pathing baker: bakes run in their own process (src/acoustics/bake_job.h).
+add_executable(pbs_baker src/baker/baker_main.cpp)
+target_link_libraries(pbs_baker PRIVATE pbs_engine ${PHONON_LIB})
+target_compile_options(pbs_baker PRIVATE /W4 /permissive- /utf-8)
+target_link_options(pbs_baker PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup)
+add_custom_command(TARGET pbs_baker POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_baker>)
 
 # Offline tests (plan A19).
 add_executable(pbs_tests tests/offline_tests.cpp)

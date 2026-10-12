@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   - Links addon/physically_based_sound into garrysmod/addons (directory junction, no copy).
-  - Copies gmcl_pbs_win64.dll and Steam Audio's phonon.dll into garrysmod/lua/bin
+  - Copies gmcl_pbs_win64.dll, Steam Audio's phonon.dll and pbs_baker.exe into garrysmod/lua/bin
     (GMod only loads binary modules from there).
   -Uninstall removes both. GMod must be closed, since it locks loaded DLLs.
 #>
@@ -21,7 +21,7 @@ $gmod = Join-Path $GModRoot "garrysmod"
 $bin = Join-Path $gmod "lua\bin"
 $link = Join-Path $gmod "addons\physically_based_sound"
 $addonSource = Join-Path $repo "addon\physically_based_sound"
-$files = @("gmcl_pbs_win64.dll", "phonon.dll")
+$files = @("gmcl_pbs_win64.dll", "phonon.dll", "pbs_baker.exe")
 
 # Chromium helper processes (gmod.exe --type=...) can outlive a game that was ended; they do
 # not hold the DLLs, so end them instead of refusing to install.

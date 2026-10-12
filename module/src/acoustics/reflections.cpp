@@ -246,7 +246,7 @@ namespace pbs
 
     void Reflections::ApplyObjects()
     {
-        if ( !m_scene || m_baking ) return;   // the bake is reading the scene: no commits (A16 gate)
+        if ( !m_scene ) return;
         bool changed = false;
         std::lock_guard<std::mutex> lock( m_mutex );
         for ( auto it = m_objects.begin(); it != m_objects.end(); )

@@ -65,7 +65,7 @@ namespace pbs
         // process). Moving on bakes the next tile in the background; tiles are cached.
         float tileSize = 160.0f;         // metres, square
         float tileHeight = 100.0f;       // metres, centred on the listener's height (skyboxes, roofs far above don't count)
-        int maxProbes = 12000;           // a bake needing more is refused, never attempted
+        int maxProbes = 8000;            // a tile needing more gets a wider spacing (up to 4 tries), never a bake that big
     };
 
     // First-order result for one sound: EQ of the bends along the path, and the arriving
@@ -88,6 +88,7 @@ namespace pbs
         std::string cacheNote;           // why the cache wasn't used, if it wasn't
         int tileX = 0, tileY = 0, tileZ = 0;   // which tile (grid of half tiles around the origin)
         Vec3 probeMins, probeMaxs;       // where the probes ended up (Source units)
+        float spacing = 0.0f;            // the spacing actually used (wider than asked when the tile was crowded)
     };
 
     // What the pathing distance callback needs for one sound.
@@ -179,6 +180,7 @@ namespace pbs
         void AdoptProbes();    // worker: take a finished bake into the simulator
         void DropProbes();     // worker
         void RunPathing();     // worker
+        static std::wstring BakerPath();
         void RunOnce( const ListenerState& listener, const ReflectionSettings& settings );
         void Worker();
 
@@ -281,7 +283,8 @@ namespace pbs
         std::atomic<bool> m_pathingReady{ false };
         std::chrono::steady_clock::time_point m_lastReflections{};
 
-        // The bake runs on its own thread (A16); while it runs nobody commits the scene.
+        // The bake thread (A16) runs pbs_baker.exe and waits for it; the bake itself happens
+        // in that process, on its own copy of the scene (see bake_job.h).
         std::thread m_bakeThread;
         std::atomic<bool> m_baking{ false };
         std::atomic<bool> m_bakeCancel{ false };

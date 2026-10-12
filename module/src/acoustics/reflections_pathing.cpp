@@ -5,6 +5,9 @@
 
 #include "../cache/cache_file.h"
 #include "../engine/coords.h"
+#include "bake_job.h"
+
+#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
@@ -32,11 +35,6 @@ namespace pbs
             const auto* d = static_cast<const PathCallbackData*>( userData );
             if ( !d || !d->distance ) return 1.0f;
             return DistanceGain( distance, d->level, *d->distance );
-        }
-
-        void IPLCALL BakeProgress( IPLfloat32 progress, void* userData )
-        {
-            static_cast<std::atomic<float>*>( userData )->store( progress );
         }
 
         uint32_t SettingsVersion( const PathingSettings& s )
@@ -108,16 +106,14 @@ namespace pbs
 
     void Reflections::CancelBake()
     {
-        if ( m_baking ) iplPathBakerCancelBake( m_context );
-        m_bakeCancel = true;
+        m_bakeCancel = true;   // the bake thread ends the baker process
     }
 
     void Reflections::StopBake()
     {
         if ( m_bakeThread.joinable() )
         {
-            m_bakeCancel = true;
-            iplPathBakerCancelBake( m_context );
+            m_bakeCancel = true;   // never iplPathBakerCancelBake: see bake_job.h
             m_bakeThread.join();
         }
         m_bakeCancel = false;
@@ -210,27 +206,34 @@ namespace pbs
         StartBake( x, y, z );
     }
 
+    std::wstring Reflections::BakerPath()
+    {
+        // pbs_baker.exe sits next to this module (garrysmod/lua/bin, or the test build folder).
+        HMODULE self = nullptr;
+        GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>( &PathDistance ), &self );
+        wchar_t path[ MAX_PATH ] = {};
+        GetModuleFileNameW( self, path, MAX_PATH );
+        std::wstring dir( path );
+        const size_t slash = dir.find_last_of( L"\\/" );
+        return ( slash == std::wstring::npos ? std::wstring() : dir.substr( 0, slash + 1 ) ) + L"pbs_baker.exe";
+    }
+
     void Reflections::BakeJob( IPLScene scene, PathingSettings settings, std::wstring cachePath, uint64_t checksum, geo::World const* world, Vec3 boxMins, Vec3 boxMaxs )
     {
+        iplSceneRelease( &scene );   // the baker builds its own scene from the job
         const auto t0 = std::chrono::steady_clock::now();
-        auto setPhase = [ & ]( const char* phase, const std::string& error = "" )
+        auto setPhase = [ & ]( const std::string& phase, const std::string& error = "" )
         {
             std::lock_guard<std::mutex> lock( m_bakeMutex );
             m_bakeStatus.phase = phase;
             if ( !error.empty() ) m_bakeStatus.error = error;
             m_bakeStatus.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
         };
-        std::atomic<float> progress{ 0.0f };
-        auto finish = [ & ]( IPLProbeBatch batch, int probes, bool fromCache )
+        auto fail = [ & ]( const std::string& phase, const std::string& error )
         {
-            std::lock_guard<std::mutex> lock( m_bakeMutex );
-            if ( m_bakedProbes ) iplProbeBatchRelease( &m_bakedProbes );
-            m_bakedProbes = batch;
-            m_bakeStatus.phase = "ready";
-            m_bakeStatus.probes = probes;
-            m_bakeStatus.fromCache = fromCache;
-            m_bakeStatus.progress = 1.0f;
-            m_bakeStatus.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
+            setPhase( phase, error );
+            m_baking = false;
         };
 
         cache::Key key;
@@ -239,156 +242,163 @@ namespace pbs
         key.settingsVersion = SettingsVersion( settings ) ^ uint32_t( cache::Hash( reinterpret_cast<const uint8_t*>( &boxMins ), sizeof( Vec3 ) ) );
         key.steamAudioVersion = STEAMAUDIO_VERSION;
 
+        // Loads a finished tile from a cache file into a probe batch.
+        auto load = [ & ]( const std::wstring& path, IPLProbeBatch& batch, std::string& why ) -> bool
+        {
+            std::vector<uint8_t> payload;
+            if ( !cache::Read( path, key, payload, why ) ) return false;
+            IPLSerializedObjectSettings so{ payload.data(), payload.size() };
+            IPLSerializedObject object = nullptr;
+            batch = nullptr;
+            const bool ok = iplSerializedObjectCreate( m_context, &so, &object ) == IPL_STATUS_SUCCESS &&
+                            iplProbeBatchLoad( m_context, object, &batch ) == IPL_STATUS_SUCCESS;
+            if ( object ) iplSerializedObjectRelease( &object );
+            if ( !ok ) { why = "Steam Audio couldn't load it"; return false; }
+            iplProbeBatchCommit( batch );
+            return true;
+        };
+        auto finish = [ & ]( IPLProbeBatch batch, bool fromCache, float spacing )
+        {
+            std::lock_guard<std::mutex> lock( m_bakeMutex );
+            if ( m_bakedProbes ) iplProbeBatchRelease( &m_bakedProbes );
+            m_bakedProbes = batch;
+            m_bakeStatus.phase = "ready";
+            m_bakeStatus.probes = iplProbeBatchGetNumProbes( batch );
+            m_bakeStatus.fromCache = fromCache;
+            if ( spacing > 0.0f ) m_bakeStatus.spacing = spacing;
+            m_bakeStatus.progress = 1.0f;
+            m_bakeStatus.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
+            m_baking = false;
+        };
+
         // 1. The cache.
         if ( !cachePath.empty() )
         {
-            std::vector<uint8_t> payload;
+            IPLProbeBatch batch = nullptr;
             std::string why;
-            if ( cache::Read( cachePath, key, payload, why ) )
+            if ( load( cachePath, batch, why ) )
             {
-                IPLSerializedObjectSettings so{ payload.data(), payload.size() };
-                IPLSerializedObject object = nullptr;
-                IPLProbeBatch batch = nullptr;
-                if ( iplSerializedObjectCreate( m_context, &so, &object ) == IPL_STATUS_SUCCESS &&
-                     iplProbeBatchLoad( m_context, object, &batch ) == IPL_STATUS_SUCCESS )
-                {
-                    iplProbeBatchCommit( batch );
-                    iplSerializedObjectRelease( &object );
-                    const int n = iplProbeBatchGetNumProbes( batch );
-                    finish( batch, n, true );
-                    m_baking = false;
-                    iplSceneRelease( &scene );
-                    return;
-                }
-                if ( object ) iplSerializedObjectRelease( &object );
-                why = "Steam Audio couldn't load it";
+                finish( batch, true, 0.0f );
+                return;
             }
             std::lock_guard<std::mutex> lock( m_bakeMutex );
             m_bakeStatus.cacheNote = why;
         }
 
-        // 2. Probes at head height over every floor, inside the map's bounds.
-        setPhase( "probes" );
-        IPLProbeArray array = nullptr;
-        IPLProbeBatch batch = nullptr;
-        if ( iplProbeArrayCreate( m_context, &array ) != IPL_STATUS_SUCCESS || iplProbeBatchCreate( m_context, &batch ) != IPL_STATUS_SUCCESS )
-        {
-            if ( array ) iplProbeArrayRelease( &array );
-            setPhase( "failed", "couldn't create probes" );
-            m_baking = false;
-            iplSceneRelease( &scene );
-            return;
-        }
+        // 2. The job for the baker: settings, the tile, and the scene's triangles (pathing only
+        //    needs to know what blocks, so one material for all).
+        bake::Job job;
+        job.spacing = settings.spacing;
+        job.height = settings.height;
+        job.visRange = settings.visRange;
+        job.pathRange = settings.pathRange;
+        job.maxProbes = settings.maxProbes;
+        job.threads = 2;
         const IPLVector3 a = ToSteamAudioPoint( boxMins ), b = ToSteamAudioPoint( boxMaxs );
-        const IPLVector3 lo{ std::min( a.x, b.x ), std::min( a.y, b.y ), std::min( a.z, b.z ) };
-        const IPLVector3 hi{ std::max( a.x, b.x ), std::max( a.y, b.y ), std::max( a.z, b.z ) };
-        IPLProbeGenerationParams gen{};
-        gen.type = IPL_PROBEGENERATIONTYPE_UNIFORMFLOOR;
-        gen.spacing = settings.spacing;
-        gen.height = settings.height;
-        // Unit cube -> the map's box. phonon.h describes the cube as (0,0,0)-(1,1,1), but Steam
-        // Audio centres it on the origin: placed by its corner, only the quarter of the floor
-        // beyond the centre got probes (pathing test, 2026-10-12). So: scale, then the centre.
-        gen.transform.elements[ 0 ][ 0 ] = hi.x - lo.x;
-        gen.transform.elements[ 1 ][ 1 ] = hi.y - lo.y;
-        gen.transform.elements[ 2 ][ 2 ] = hi.z - lo.z;
-        gen.transform.elements[ 0 ][ 3 ] = 0.5f * ( lo.x + hi.x );   // translation in the last column
-        gen.transform.elements[ 1 ][ 3 ] = 0.5f * ( lo.y + hi.y );
-        gen.transform.elements[ 2 ][ 3 ] = 0.5f * ( lo.z + hi.z );
-        gen.transform.elements[ 3 ][ 3 ] = 1.0f;
-        iplProbeArrayGenerateProbes( array, scene, &gen );
-        const int probes = iplProbeArrayGetNumProbes( array );
+        job.boxLo = { std::min( a.x, b.x ), std::min( a.y, b.y ), std::min( a.z, b.z ) };
+        job.boxHi = { std::max( a.x, b.x ), std::max( a.y, b.y ), std::max( a.z, b.z ) };
+        job.key = key;
+        job.vertices.resize( world->mesh.vertices.size() );
+        for ( size_t i = 0; i < job.vertices.size(); i++ ) job.vertices[ i ] = ToSteamAudioPoint( world->mesh.vertices[ i ] );
+        job.triangles.resize( world->mesh.triangles.size() );
+        for ( size_t i = 0; i < job.triangles.size(); i++ )
+            for ( int k = 0; k < 3; k++ ) job.triangles[ i ].indices[ k ] = world->mesh.triangles[ i ][ size_t( k ) ];
+        job.materialIndices.assign( job.triangles.size(), 0 );
+        IPLMaterial generic{};
+        generic.absorption[ 0 ] = 0.1f; generic.absorption[ 1 ] = 0.2f; generic.absorption[ 2 ] = 0.3f;
+        generic.scattering = 0.05f;
+        job.materials = { generic };
+
+        std::wstring outPath = cachePath;
+        if ( outPath.empty() )
         {
-            Vec3 pmin{ 1e30f, 1e30f, 1e30f }, pmax{ -1e30f, -1e30f, -1e30f };
-            for ( int i = 0; i < probes; i++ )
-            {
-                const IPLVector3 c = iplProbeArrayGetProbe( array, i ).center;
-                const Vec3 p{ -c.z / kMetresPerUnit, -c.x / kMetresPerUnit, c.y / kMetresPerUnit };
-                pmin = { std::min( pmin.x, p.x ), std::min( pmin.y, p.y ), std::min( pmin.z, p.z ) };
-                pmax = { std::max( pmax.x, p.x ), std::max( pmax.y, p.y ), std::max( pmax.z, p.z ) };
-            }
-            std::lock_guard<std::mutex> lock( m_bakeMutex );
-            m_bakeStatus.probeMins = pmin;
-            m_bakeStatus.probeMaxs = pmax;
+            wchar_t temp[ MAX_PATH ] = {};
+            GetTempPathW( MAX_PATH, temp );
+            outPath = std::wstring( temp ) + L"pbs_bake_" + std::to_wstring( GetCurrentProcessId() ) + L"_" + std::to_wstring( uintptr_t( this ) ) + L".dat";
         }
-        iplProbeBatchAddProbeArray( batch, array );
-        iplProbeBatchCommit( batch );
-        iplProbeArrayRelease( &array );
+        const std::wstring jobPath = outPath + L".job", statusPath = outPath + L".status";
+        auto cleanup = [ & ]()
         {
-            std::lock_guard<std::mutex> lock( m_bakeMutex );
-            m_bakeStatus.probes = probes;
-        }
-        if ( probes == 0 || probes > settings.maxProbes || m_bakeCancel )
+            DeleteFileW( jobPath.c_str() );
+            DeleteFileW( statusPath.c_str() );
+            if ( cachePath.empty() ) DeleteFileW( outPath.c_str() );
+        };
+        std::string error;
+        if ( !bake::WriteJob( jobPath, job, error ) ) { cleanup(); fail( "failed", error ); return; }
+        if ( m_bakeCancel ) { cleanup(); fail( "cancelled", "" ); return; }
+
+        // 3. The baker, in a job object so it ends with the game even if the game is killed.
+        const std::wstring exe = BakerPath();
+        if ( GetFileAttributesW( exe.c_str() ) == INVALID_FILE_ATTRIBUTES ) { cleanup(); fail( "failed", "pbs_baker.exe is missing" ); return; }
+        std::wstring cmd = L"\"" + exe + L"\" \"" + jobPath + L"\" \"" + outPath + L"\" \"" + statusPath + L"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof( si );
+        PROCESS_INFORMATION pi{};
+        if ( !CreateProcessW( exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi ) )
         {
-            iplProbeBatchRelease( &batch );
-            setPhase( m_bakeCancel ? "cancelled" : "failed", m_bakeCancel ? ""
-                      : probes == 0 ? "no floors found for probes"
-                      : "too many probes (" + std::to_string( probes ) + "); raise the probe spacing" );
-            m_baking = false;
-            iplSceneRelease( &scene );
+            cleanup();
+            fail( "failed", "couldn't start pbs_baker.exe (Windows error " + std::to_string( GetLastError() ) + ")" );
             return;
         }
-
-        // 3. The paths between every pair of probes that can see each other.
-        setPhase( "baking" );
-        IPLPathBakeParams bake{};
-        bake.scene = scene;
-        bake.probeBatch = batch;
-        bake.identifier.type = IPL_BAKEDDATATYPE_PATHING;
-        bake.identifier.variation = IPL_BAKEDDATAVARIATION_DYNAMIC;
-        bake.numSamples = 1;
-        bake.radius = 0.5f;
-        bake.threshold = 0.5f;
-        bake.visRange = settings.visRange;
-        bake.pathRange = settings.pathRange;
-        bake.numThreads = 2;
-        std::thread watcher( [ & ]()
+        HANDLE jobObject = CreateJobObjectW( nullptr, nullptr );
+        if ( jobObject )
         {
-            while ( m_baking && !m_bakeCancel )
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject( jobObject, JobObjectExtendedLimitInformation, &limits, sizeof( limits ) );
+            AssignProcessToJobObject( jobObject, pi.hProcess );
+        }
+        ResumeThread( pi.hThread );
+        CloseHandle( pi.hThread );
+
+        bool cancelled = false;
+        while ( WaitForSingleObject( pi.hProcess, 100 ) == WAIT_TIMEOUT )
+        {
+            if ( m_bakeCancel )
             {
-                {
-                    std::lock_guard<std::mutex> lock( m_bakeMutex );
-                    m_bakeStatus.progress = progress.load();
-                    m_bakeStatus.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
-                }
-                std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+                // Ending the process is the cancel: nothing inside the game is touched.
+                TerminateProcess( pi.hProcess, 1 );
+                WaitForSingleObject( pi.hProcess, 5000 );
+                cancelled = true;
+                break;
             }
-        } );
-        iplPathBakerBake( m_context, &bake, BakeProgress, &progress );
-        const bool cancelled = m_bakeCancel.load();
-        m_baking = false;   // the watcher stops; nothing below reads the scene
-        watcher.join();
+            bake::Status st;
+            if ( bake::ReadStatus( statusPath, st ) )
+            {
+                std::lock_guard<std::mutex> lock( m_bakeMutex );
+                if ( st.phase != "done" && st.phase != "failed" ) m_bakeStatus.phase = st.phase == "starting" ? "probes" : st.phase;
+                m_bakeStatus.progress = st.progress;
+                m_bakeStatus.probes = st.probes;
+                m_bakeStatus.spacing = st.spacing;
+                m_bakeStatus.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
+            }
+        }
+        DWORD exitCode = 1;
+        GetExitCodeProcess( pi.hProcess, &exitCode );
+        CloseHandle( pi.hProcess );
+        if ( jobObject ) CloseHandle( jobObject );
+        bake::Status last;
+        const bool haveStatus = bake::ReadStatus( statusPath, last );
         if ( cancelled )
         {
-            iplProbeBatchRelease( &batch );
-            setPhase( "cancelled" );
-            iplSceneRelease( &scene );
+            cleanup();
+            fail( "cancelled", "" );
+            return;
+        }
+        if ( exitCode != 0 )
+        {
+            cleanup();
+            fail( "failed", haveStatus && !last.message.empty() ? last.message : "pbs_baker.exe failed (exit " + std::to_string( exitCode ) + ")" );
             return;
         }
 
-        // 4. Save, then hand over.
-        if ( !cachePath.empty() )
-        {
-            setPhase( "saving" );
-            IPLSerializedObjectSettings so{ nullptr, 0 };
-            IPLSerializedObject object = nullptr;
-            if ( iplSerializedObjectCreate( m_context, &so, &object ) == IPL_STATUS_SUCCESS )
-            {
-                iplProbeBatchSave( batch, object );
-                const IPLbyte* data = iplSerializedObjectGetData( object );
-                const size_t size = size_t( iplSerializedObjectGetSize( object ) );
-                std::vector<uint8_t> payload( data, data + size );
-                std::string error;
-                if ( !cache::Write( cachePath, key, payload, error ) )
-                {
-                    std::lock_guard<std::mutex> lock( m_bakeMutex );
-                    m_bakeStatus.cacheNote = "couldn't save: " + error;
-                }
-                iplSerializedObjectRelease( &object );
-            }
-        }
-        finish( batch, probes, false );
-        iplSceneRelease( &scene );
+        // 4. Load what the baker wrote.
+        IPLProbeBatch batch = nullptr;
+        std::string why;
+        const bool loaded = load( outPath, batch, why );
+        cleanup();
+        if ( !loaded ) { fail( "failed", "the baked tile didn't load: " + why ); return; }
+        finish( batch, false, haveStatus ? last.spacing : 0.0f );
     }
 
     void Reflections::AdoptProbes()

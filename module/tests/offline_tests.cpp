@@ -17,6 +17,8 @@
 #include "cache/cache_file.h"
 
 #include <windows.h>
+#include <dbghelp.h>
+#pragma comment( lib, "dbghelp.lib" )
 #undef near   // windef.h's legacy macros clash with variable names here
 #undef far
 
@@ -933,8 +935,6 @@ static void TestPathing( Rig& rig )
     const double bakeMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
     const BakeStatus st = refl.GetBakeStatus();
     Check( baked && st.probes > 50, Fmt( "probes placed and paths baked (%.0f probes, %.0f ms)", st.probes, bakeMs ) + ( baked ? "" : ": " + error ) );
-    std::printf( "    probes between (%.0f %.0f %.0f) and (%.0f %.0f %.0f) units; room is (0 0 0)-(%.0f %.0f %.0f)\n", st.probeMins.x, st.probeMins.y, st.probeMins.z,
-                 st.probeMaxs.x, st.probeMaxs.y, st.probeMaxs.z, 20.2f / kMetresPerUnit, 10.0f / kMetresPerUnit, 4.0f / kMetresPerUnit );
     if ( !baked ) return;
 
     refl.SetListener( l );
@@ -1168,6 +1168,45 @@ static void TestMapGeometry()
     Check( us < 200.0, Fmt( "a random segment query takes %.1f us (budget 200 us)", us ) );
     std::printf( "    %d of 2000 random segments hit geometry\n", hits );
 
+    // Shutting down while a bake runs, at random moments (opt-in: PBS_TEST_MAP_SHUTDOWN=n).
+    if ( const char* rounds = std::getenv( "PBS_TEST_MAP_SHUTDOWN" ) )
+    {
+        auto shared = std::make_shared<geo::World>( world );
+        shared->surfaceMaterial.assign( shared->surfaces.size(), 0 );
+        std::mt19937 rr( 5 );
+        std::uniform_int_distribution<int> waitMs( 0, 3000 );
+        for ( int round = 0; round < std::atoi( rounds ); round++ )
+        {
+            Rig rig2;
+            if ( !rig2.Start() ) return;
+            Reflections* refl = rig2.engine.GetReflections();
+            PathingSettings ps;
+            ps.enabled = std::getenv( "PBS_SHUTDOWN_NOPATH" ) == nullptr;
+            refl->SetPathingSettings( ps );
+            ListenerState l;
+            l.position = { -1890, -1800, -80 };
+            rig2.engine.SetListener( l );
+            refl->SetWorld( shared, { AcousticMaterial{} } );
+            const char* fixed = std::getenv( "PBS_SHUTDOWN_MS" );
+            const int wait = fixed ? std::atoi( fixed ) : waitMs( rr );
+            std::this_thread::sleep_for( std::chrono::milliseconds( wait ) );
+            const BakeStatus bs = refl->GetBakeStatus();
+            std::fprintf( stderr, "    round %d: shutting down after %d ms during '%s'\n", round, wait, bs.phase.c_str() );
+            if ( std::getenv( "PBS_SHUTDOWN_CANCEL_FIRST" ) )
+            {
+                refl->CancelBake();
+                std::fprintf( stderr, "    cancelled; waiting 3 s\n" );
+                std::this_thread::sleep_for( std::chrono::milliseconds( 3000 ) );
+                std::fprintf( stderr, "    after cancel: '%s'\n", refl->GetBakeStatus().phase.c_str() );
+            }
+            const auto s0 = std::chrono::steady_clock::now();
+            rig2.engine.Shutdown();
+            std::printf( "    round %d: shut down after %d ms during '%s', took %.0f ms\n", round, wait, bs.phase.c_str(),
+                         std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - s0 ).count() );
+            std::fflush( stdout );
+        }
+    }
+
     // Pathing bake on the real map (opt-in: PBS_TEST_MAP_BAKE=1; can take long).
     if ( std::getenv( "PBS_TEST_MAP_BAKE" ) )
     {
@@ -1185,6 +1224,7 @@ static void TestMapGeometry()
         refl.SetPathingSettings( ps );
         ListenerState l;
         l.position = { -1890, -1800, -80 };   // gm_construct: inside the building near spawn (from the M5 spot search)
+        if ( const char* at = std::getenv( "PBS_TEST_MAP_BAKE_AT" ) ) std::sscanf( at, "%f %f %f", &l.position.x, &l.position.y, &l.position.z );
         float rt[ 3 ];
         refl.SimulateNow( shared, { AcousticMaterial{} }, l, rt, e2 );
         refl.SetListener( l );
@@ -1261,8 +1301,44 @@ static int LoopbackCheck()
     return ok ? 0 : 1;
 }
 
+// Crash reports for the tests: the faulting frame and a stack with file:line (dbghelp).
+static LONG WINAPI CrashHandler( EXCEPTION_POINTERS* ep )
+{
+    HANDLE process = GetCurrentProcess(), thread = GetCurrentThread();
+    SymSetOptions( SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS );
+    SymInitialize( process, nullptr, TRUE );
+    CONTEXT ctx = *ep->ContextRecord;
+    STACKFRAME64 frame{};
+    frame.AddrPC.Offset = ctx.Rip;   frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrFrame.Offset = ctx.Rbp; frame.AddrFrame.Mode = AddrModeFlat;
+    frame.AddrStack.Offset = ctx.Rsp; frame.AddrStack.Mode = AddrModeFlat;
+    std::fprintf( stderr, "CRASH: exception 0x%08lX at %p (thread %lu)\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress, GetCurrentThreadId() );
+    for ( int i = 0; i < 32 && StackWalk64( IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr ); i++ )
+    {
+        char buffer[ sizeof( SYMBOL_INFO ) + 256 ] = {};
+        auto* sym = reinterpret_cast<SYMBOL_INFO*>( buffer );
+        sym->SizeOfStruct = sizeof( SYMBOL_INFO );
+        sym->MaxNameLen = 255;
+        DWORD64 disp = 0;
+        IMAGEHLP_LINE64 line{};
+        line.SizeOfStruct = sizeof( line );
+        DWORD lineDisp = 0;
+        char module[ MAX_PATH ] = "?";
+        const DWORD64 base = SymGetModuleBase64( process, frame.AddrPC.Offset );
+        if ( base ) GetModuleFileNameA( HMODULE( base ), module, MAX_PATH );
+        const bool named = SymFromAddr( process, frame.AddrPC.Offset, &disp, sym );
+        const bool lined = SymGetLineFromAddr64( process, frame.AddrPC.Offset, &lineDisp, &line );
+        const char* slash = std::strrchr( module, '\\' );
+        std::fprintf( stderr, "  #%d %s!%s +0x%llx %s:%lu\n", i, slash ? slash + 1 : module,
+                      named ? sym->Name : "?", (unsigned long long)disp, lined ? line.FileName : "", lined ? line.LineNumber : 0 );
+    }
+    std::fflush( stderr );
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main( int argc, char** argv )
 {
+    SetUnhandledExceptionFilter( CrashHandler );
     if ( argc > 1 && std::string( argv[ 1 ] ) == "--loopback" ) return LoopbackCheck();
     if ( argc > 1 ) g_outDir = argv[ 1 ];
 
