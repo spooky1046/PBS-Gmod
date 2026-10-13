@@ -242,6 +242,8 @@ LUA_FUNCTION( Play )
     p.cabinExempt = LUA->IsType( 17, Type::Bool ) && LUA->GetBool( 17 );
     p.attached = LUA->IsType( 18, Type::Bool ) && LUA->GetBool( 18 );
     if ( p.attached ) p.attachOffset = { OptNumber( LUA, 19, 0.0f ), OptNumber( LUA, 20, 0.0f ), OptNumber( LUA, 21, 0.0f ) };
+    p.inWater = LUA->IsType( 22, Type::Bool ) && LUA->GetBool( 22 );
+    p.groundDipDb = std::clamp( OptNumber( LUA, 23, 0.0f ), -15.0f, 0.0f );
     pbs::PlayResult result;
     LUA->PushNumber( g_engine->Play( p, &result ) );
     static const char* const kResults[] = { "ok", "notready", "notloaded", "busy", "queuefull" };
@@ -254,15 +256,93 @@ LUA_FUNCTION( Update )
 {
     if ( !g_engine ) return 0;
     const auto handle = pbs::VoiceHandle( LUA->CheckNumber( 1 ) );
-    g_engine->Update( handle, CheckVec( LUA, 2 ), CheckVec( LUA, 5 ), OptNumber( LUA, 8, 1.0f ), OptNumber( LUA, 9, 1.0f ) );
+    g_engine->Update( handle, CheckVec( LUA, 2 ), CheckVec( LUA, 5 ), OptNumber( LUA, 8, 1.0f ), OptNumber( LUA, 9, 1.0f ), LUA->IsType( 10, Type::Bool ) && LUA->GetBool( 10 ) );
     return 0;
 }
 
-// pbs.EarRing( intensity 0..1 )
+// pbs.VoiceDirection( handle ) -> x, y, z (listener space: right, up, back), lx, ly, lz | nil
+LUA_FUNCTION( VoiceDirection )
+{
+    pbs::Vec3 d, l;
+    if ( !g_engine || !g_engine->VoiceDirection( pbs::VoiceHandle( LUA->CheckNumber( 1 ) ), d, l ) ) { LUA->PushNil(); return 1; }
+    LUA->PushNumber( d.x ); LUA->PushNumber( d.y ); LUA->PushNumber( d.z );
+    LUA->PushNumber( l.x ); LUA->PushNumber( l.y ); LUA->PushNumber( l.z );
+    return 6;
+}
+
+// pbs.VoiceEnergy( handle ) -> directLeft, directRight, pathLeft, pathRight (sums of squares
+// so far), occlusion (1 = clear), baked pathing in use | nil. Tests.
+LUA_FUNCTION( VoiceEnergy )
+{
+    double e[ 4 ] = {};
+    float occlusion = 1.0f;
+    bool pathing = false;
+    if ( !g_engine || !g_engine->VoiceEnergy( pbs::VoiceHandle( LUA->CheckNumber( 1 ) ), e, occlusion, pathing ) ) { LUA->PushNil(); return 1; }
+    for ( double x : e ) LUA->PushNumber( x );
+    LUA->PushNumber( occlusion );
+    LUA->PushBool( pathing );
+    return 6;
+}
+
+// pbs.VoiceAlive( handle ) -> bool: still playing. Tests.
+LUA_FUNCTION( VoiceAlive )
+{
+    LUA->PushBool( g_engine && g_engine->VoiceAlive( pbs::VoiceHandle( LUA->CheckNumber( 1 ) ) ) );
+    return 1;
+}
+
+// pbs.Meter() -> dryLeft, dryRight, wetLeft, wetRight (sums of squares so far), frames. Tests.
+LUA_FUNCTION( Meter )
+{
+    double m[ 5 ] = {};
+    if ( g_engine ) g_engine->Meter( m );
+    for ( double x : m ) LUA->PushNumber( x );
+    return 5;
+}
+
+// pbs.EarRing( intensity 0..1, [tone 0..1] )
 LUA_FUNCTION( EarRing )
 {
-    if ( g_engine ) g_engine->EarRing( std::clamp( OptNumber( LUA, 1, 0.5f ), 0.0f, 1.0f ) );
+    if ( g_engine ) g_engine->EarRing( std::clamp( OptNumber( LUA, 1, 0.5f ), 0.0f, 1.0f ), std::clamp( OptNumber( LUA, 2, 1.0f ), 0.0f, 1.0f ) );
     return 0;
+}
+
+// pbs.SetBodies( { x1, y1, z1, x2, y2, z2, radius, ... } ): people and NPCs near you, as capsules
+LUA_FUNCTION( SetBodies )
+{
+    if ( !g_engine ) return 0;
+    std::vector<pbs::Body> bodies;
+    if ( LUA->IsType( 1, Type::Table ) )
+    {
+        const int n = int( LUA->ObjLen( 1 ) );
+        for ( int i = 1; i + 6 <= n && bodies.size() < 24; i += 7 )
+        {
+            float v[ 7 ];
+            for ( int k = 0; k < 7; k++ )
+            {
+                LUA->PushNumber( double( i + k ) );
+                LUA->GetTable( 1 );
+                v[ k ] = LUA->IsType( -1, Type::Number ) ? float( LUA->GetNumber( -1 ) ) : 0.0f;
+                LUA->Pop();
+            }
+            bodies.push_back( { { v[ 0 ], v[ 1 ], v[ 2 ] }, { v[ 3 ], v[ 4 ], v[ 5 ] }, v[ 6 ] } );
+        }
+    }
+    g_engine->SetBodies( bodies );
+    return 0;
+}
+
+// pbs.MadeSound( "crack" ) -> sound id of a sound PBS makes itself (0 when unknown)
+LUA_FUNCTION( MadeSound )
+{
+    if ( !g_engine ) { LUA->PushNumber( 0 ); return 1; }
+    const std::string kind = LUA->CheckString( 1 );
+    pbs::SoundId id = 0;
+    if ( kind == "crack" ) id = g_engine->Sounds().AddMade( "pbs:crack", pbs::MakeBulletCrack( g_engine->SampleRate(), 7u ) );
+    else if ( kind == "thump" ) id = g_engine->Sounds().AddMade( "pbs:thump", pbs::MakeBlastThump( g_engine->SampleRate() ) );
+    else if ( kind == "noise" ) id = g_engine->Sounds().AddMade( "pbs:noise", pbs::MakeNoise( g_engine->SampleRate() ) );
+    LUA->PushNumber( id );
+    return 1;
 }
 
 // pbs.SetSubmerged( bool ): the listener is in water the map doesn't have (GWater2)
@@ -317,6 +397,8 @@ LUA_FUNCTION( SetSettings )
     s.heightBoost = std::clamp( FieldNumber( LUA, 1, "heightBoost", s.heightBoost ), 0.0f, 1.0f );
     s.cabinMuffle = std::clamp( FieldNumber( LUA, 1, "cabinMuffle", s.cabinMuffle ), 0.0f, 1.0f );
     s.ringToneLevel = std::clamp( FieldNumber( LUA, 1, "ringToneLevel", s.ringToneLevel ), 0.0f, 0.126f );
+    s.wind = std::clamp( FieldNumber( LUA, 1, "wind", s.wind ), 0.0f, 1.0f );
+    s.bodyBlock = std::clamp( FieldNumber( LUA, 1, "bodyBlock", s.bodyBlock ), 0.0f, 1.0f );
     s.distance.referenceMetres = std::clamp( FieldNumber( LUA, 1, "referenceMetres", s.distance.referenceMetres ), 0.1f, 50.0f );
     s.distance.levelCompression = std::clamp( FieldNumber( LUA, 1, "levelCompression", s.distance.levelCompression ), 0.0f, 1.0f );
     s.distance.rolloff = std::clamp( FieldNumber( LUA, 1, "rolloff", s.distance.rolloff ), 0.25f, 2.0f );
@@ -419,12 +501,14 @@ LUA_FUNCTION( LoopbackReset )
 // pbs.LoopbackRead() -> rmsDb, peakDb, seconds
 LUA_FUNCTION( LoopbackRead )
 {
-    double rms = -200.0, peak = -200.0, seconds = 0.0;
-    if ( g_loopback ) g_loopback->Read( rms, peak, seconds );
+    double rms = -200.0, peak = -200.0, seconds = 0.0, left = -200.0, right = -200.0;
+    if ( g_loopback ) { g_loopback->Read( rms, peak, seconds ); g_loopback->ReadChannels( left, right ); }
     LUA->PushNumber( rms );
     LUA->PushNumber( peak );
     LUA->PushNumber( seconds );
-    return 3;
+    LUA->PushNumber( left );
+    LUA->PushNumber( right );
+    return 5;
 }
 
 // pbs.LoopbackStop()
@@ -501,7 +585,7 @@ GMOD_MODULE_OPEN()
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
         { "LoadSound", LoadSound }, { "LoadSoundNow", LoadSoundNow }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
-        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "SetSubmerged", SetSubmerged },
+        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "SetBodies", SetBodies }, { "VoiceDirection", VoiceDirection }, { "VoiceEnergy", VoiceEnergy }, { "VoiceAlive", VoiceAlive }, { "Meter", Meter }, { "SetSubmerged", SetSubmerged }, { "MadeSound", MadeSound },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },

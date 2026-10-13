@@ -22,12 +22,14 @@ local cv = {
 	reverbBounces = CreateClientConVar( "pbs_reverb_bounces", "64", true, false, "Reflections followed per ray (fewer cuts the tail short).", 8, 64 ),
 	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "3", true, false, "Longest reverb tail in seconds (echoes up to half a second before it are exact).", 0.5, 3 ),
 	reverbRate = CreateClientConVar( "pbs_reverb_rate", "6", true, false, "Reverb updates per second.", 1, 30 ),
-	pathing = CreateClientConVar( "pbs_pathing", "0", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
+	pathing = CreateClientConVar( "pbs_pathing", "1", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
 	pathingForce = CreateClientConVar( "pbs_pathing_force", "0", false, false, "Tests: pathing on for this session without changing the saved setting." ),
 	props = CreateClientConVar( "pbs_props", "0", true, false, "Experimental: physics props (crates, barrels, contraption parts) block and reflect sound." ),
 	reverbSpots = CreateClientConVar( "pbs_reverb_spots", "0", true, false, "Experimental: loud sounds (shots, explosions, hard impacts) get the reverb of where they are, not only of where you are." ),
 	reverbSpotsForce = CreateClientConVar( "pbs_reverb_spots_force", "0", false, false, "Tests: reverb spots on for this session without changing the saved setting." ),
+	farEcho = CreateClientConVar( "pbs_far_echo", "1", true, false, "Gunfire and explosions echo back from distant buildings, cliffs and hills (0 = off, 1 = natural, 2 = strong).", 0, 2 ),
+	horizon = CreateClientConVar( "pbs_far_horizon", "1", true, false, "Where a map is open sky to its edge, a faint echo from the land beyond, like real tree lines and hills (0 = off, 1 = natural, 2 = strong).", 0, 2 ),
 }
 
 -- pbs_reverb_level 1 is 3 dB under the physical level since test drop 5 ("the echo might be
@@ -40,10 +42,14 @@ local version = GetConVar( "pbs_settings_version" )
 if ( version and version:GetInt() < 3 ) then
 	for _, c in pairs( cv ) do c:Revert() end
 	RunConsoleCommand( "pbs_settings_version", "3" )
-elseif ( version and version:GetInt() < 4 ) then
+else
 	-- Version 4: the reverb window went from 2 to 3 s (far echoes on big maps were cut off).
-	if ( cv.reverbDuration:GetFloat() == 2 ) then RunConsoleCommand( "pbs_reverb_duration", "3" ) end
-	RunConsoleCommand( "pbs_settings_version", "4" )
+	if ( version and version:GetInt() < 4 and cv.reverbDuration:GetFloat() == 2 ) then RunConsoleCommand( "pbs_reverb_duration", "3" ) end
+	-- Version 5: baked sound around corners is on by default (round 8 answer 3b).
+	if ( version and version:GetInt() < 5 ) then RunConsoleCommand( "pbs_pathing", "1" ) end
+	-- Version 6: speed of sound on for far loud sounds by default (round 8, answer 20b).
+	if ( version and version:GetInt() < 6 and GetConVar( "pbs_speed_of_sound" ) and GetConVar( "pbs_speed_of_sound" ):GetInt() == 0 ) then RunConsoleCommand( "pbs_speed_of_sound", "1" ) end
+	if ( version and version:GetInt() < 6 ) then RunConsoleCommand( "pbs_settings_version", "6" ) end
 end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
@@ -89,6 +95,8 @@ function Map.PushSettings()
 			transition = math.max( math.min( 1, cv.reverbDuration:GetFloat() ), cv.reverbDuration:GetFloat() - 0.5 ),
 			rate = cv.reverbRate:GetFloat(),
 			perSource = cv.reverbSpots:GetBool() or cv.reverbSpotsForce:GetBool(),
+			farEcho = cv.farEcho:GetFloat(),
+			horizon = cv.horizon:GetFloat(),
 		} )
 	end
 	if ( PBS.module.SetPathingSettings ) then

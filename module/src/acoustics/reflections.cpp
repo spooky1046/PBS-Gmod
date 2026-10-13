@@ -148,6 +148,9 @@ namespace pbs
             }
         }
 
+        // Far echo: without it the reverb still works.
+        m_farReady = m_farEcho.Init( m_context, m_hrtf, sampleRate, frameSize );
+
         if ( startWorker )
         {
             m_stop = false;
@@ -171,6 +174,8 @@ namespace pbs
             if ( src ) iplSourceRelease( &src );
         m_pathSources.clear();
 
+        m_farEcho.Shutdown();
+        m_farReady = false;
         if ( m_in.data ) iplAudioBufferFree( m_context, &m_in );
         if ( m_ambi.data ) iplAudioBufferFree( m_context, &m_ambi );
         if ( m_out.data ) iplAudioBufferFree( m_context, &m_out );
@@ -585,6 +590,7 @@ namespace pbs
         m_settings = settings;
         m_enabled = settings.enabled;
         m_level = std::max( 0.0f, settings.level );
+        m_farEcho.SetSettings( { settings.farEcho, settings.horizon } );
     }
 
     void Reflections::Worker()
@@ -619,6 +625,7 @@ namespace pbs
             }
             if ( clear )
             {
+                m_farEcho.Clear();
                 StopBake();
                 DropProbes();
                 m_ready = false;
@@ -678,6 +685,7 @@ namespace pbs
                 m_lastReflections = now;
                 m_ready.store( true, std::memory_order_release );
             }
+            if ( m_farReady && settings.enabled && settings.farEcho > 0.0f && m_world ) m_farEcho.Update( *m_world, m_materials, listener.position, rebuild );
             if ( m_pathingReady ) RunPathing();
         }
     }
@@ -708,6 +716,7 @@ namespace pbs
             s = m_settings;
         }
         RunOnce( listener, s );
+        if ( m_farReady && m_world ) m_farEcho.Update( *m_world, m_materials, listener.position, true );
         m_ready = true;
         Update();
         reverbTimes[ 0 ] = m_rt0;
@@ -760,7 +769,7 @@ namespace pbs
         }
     }
 
-    void Reflections::Process( const float* send, const float* const* spotSends, float* left, float* right, const ListenerState& listener )
+    void Reflections::Process( const float* send, const float* const* spotSends, const float* farSend, float* left, float* right, const ListenerState& listener )
     {
         if ( m_resetEffect.exchange( false ) )
         {
@@ -812,6 +821,8 @@ namespace pbs
         d.orientation = Space( listener );
         d.binaural = IPL_TRUE;
         iplAmbisonicsDecodeEffectApply( m_decode, &d, &m_ambi, &m_out );
+        // Far echo, with the reverb (and its level).
+        if ( m_farReady && farSend ) m_farEcho.Process( farSend, listener, m_out.data[ 0 ], m_out.data[ 1 ] );
 
         if ( m_probeActive )
         {
@@ -870,6 +881,12 @@ namespace pbs
         s.reverbTimes[ 0 ] = m_rt0.load();
         s.reverbTimes[ 1 ] = m_rt1.load();
         s.reverbTimes[ 2 ] = m_rt2.load();
+        const std::vector<FarTap> taps = m_farEcho.Taps();
+        s.farTaps = int( taps.size() );
+        double energy = 0.0;
+        for ( const FarTap& t : taps ) energy += double( t.gain ) * t.gain;
+        s.farFirst = taps.empty() ? 0.0f : taps.front().delay;
+        s.farDb = float( 10.0 * std::log10( std::max( 1e-12, energy ) ) );
         return s;
     }
 }

@@ -661,6 +661,25 @@ namespace pbs
             return 4;
         }
 
+        // pbs.HearThrough( lx, ly, lz, sx, sy, sz ) -> how much of a sound at s reaches an ear at l,
+        // 0..1 (mid band, distance not included): straight, through walls and round corners.
+        // For voice chat, whose audio PBS can't touch.
+        LUA_FUNCTION( HearThrough )
+        {
+            if ( !Occ() || !Occ()->HasWorld() ) { LUA->PushNumber( 1.0 ); return 1; }
+            const Vec3 l = ArgVec( LUA, 1 ), src = ArgVec( LUA, 4 );
+            const DirectPath p = Occ()->Compute( l, src );
+            float t = p.transmission[ 1 ];
+            if ( p.bent && p.bendLength > 1.0f )
+            {
+                const Vec3 d = src - l;
+                const float b = p.bend[ 1 ] * std::min( 1.0f, std::sqrt( Dot( d, d ) ) / p.bendLength );
+                t = std::min( 1.0f, std::sqrt( t * t + b * b ) );
+            }
+            LUA->PushNumber( double( p.occlusion + ( 1.0f - p.occlusion ) * t ) );
+            return 1;
+        }
+
         // pbs.OcclusionOf( handle ) -> occlusion, tLow, tMid, tHigh | nil
         LUA_FUNCTION( OcclusionOf )
         {
@@ -719,6 +738,8 @@ namespace pbs
             s.rateHz = TableNumber( LUA, 1, "rate", s.rateHz );
             s.level = TableNumber( LUA, 1, "level", s.level );
             s.perSource = TableBool( LUA, 1, "perSource", s.perSource );
+            s.farEcho = TableNumber( LUA, 1, "farEcho", s.farEcho );
+            s.horizon = TableNumber( LUA, 1, "horizon", s.horizon );
             if ( Refl() ) Refl()->SetSettings( s );
             return 0;
         }
@@ -738,6 +759,9 @@ namespace pbs
             LUA->PushNumber( s.lastBuildMs );          LUA->SetField( -2, "buildMs" );
             LUA->PushNumber( Refl()->ObjectCount() );  LUA->SetField( -2, "objects" );
             LUA->PushNumber( s.spots );                LUA->SetField( -2, "spots" );
+            LUA->PushNumber( s.farTaps );              LUA->SetField( -2, "farTaps" );
+            LUA->PushNumber( s.farFirst );             LUA->SetField( -2, "farFirst" );
+            LUA->PushNumber( s.farDb );                LUA->SetField( -2, "farDb" );
             LUA->CreateTable();
             for ( int b = 0; b < 3; b++ )
             {
@@ -878,7 +902,7 @@ namespace pbs
             { "MapBuild", MapBuild }, { "MapStatus", MapStatus }, { "MapCancel", MapCancel }, { "MapClear", MapClear },
             { "MapStats", MapStats }, { "MapSurfaces", MapSurfaces }, { "MapActivate", MapActivate }, { "MapSaveOBJ", MapSaveOBJ },
             { "MapTrace", MapTrace }, { "MapTraceInfo", MapTraceInfo }, { "MapInside", MapInside }, { "MapCrossings", MapCrossings },
-            { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings },
+            { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings }, { "HearThrough", HearThrough },
             { "OcclusionStats", OcclusionStatsLua }, { "SetReverbSettings", SetReverbSettings }, { "ReverbStats", ReverbStats }, { "ReverbImpulse", ReverbImpulse }, { "ReverbImpulseResult", ReverbImpulseResult },
             { "SetPathingSettings", SetPathingSettings }, { "BakeStatus", BakeStatusLua }, { "PathOf", PathOf },
             { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },

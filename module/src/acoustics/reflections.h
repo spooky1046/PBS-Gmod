@@ -20,6 +20,7 @@
 #include "../engine/distance.h"
 #include "../engine/types.h"
 #include "../geometry/world.h"
+#include "far_echo.h"
 #include "occlusion.h"
 
 #include <phonon.h>
@@ -50,6 +51,10 @@ namespace pbs
         // reverb even when you're outside it. Sounds starting near a spot use its reverb instead
         // of the shared one around you.
         bool perSource = false;
+        // Far echo (far_echo.h): loud sounds come back from distant buildings, terrain and, where
+        // the map has only sky, the horizon. 0 = off.
+        float farEcho = 1.0f;
+        float horizon = 1.0f;
     };
 
     // Sound finding its way around obstacles (plan A10 "Pathing", experimental in M5): Steam
@@ -113,6 +118,9 @@ namespace pbs
         double maxSimMs = 0.0;
         double lastBuildMs = 0.0;
         float reverbTimes[ 3 ] = { 0, 0, 0 };   // latest RT60 estimate per band (s)
+        int farTaps = 0;                 // far echo arrivals around the listener
+        float farFirst = 0.0f;           // the first one's delay (s)
+        float farDb = -120.0f;           // all of them together, dB re the sound
     };
 
     class Reflections
@@ -167,7 +175,8 @@ namespace pbs
         bool SpotLive( int spot ) const { return spot >= 0 && spot < kSpots && m_spotAudio[ spot ].active; }
         // Audio thread: convolve the shared reverb bus and the spot buses (mono; spotSends may be
         // null), decode once and add to left/right.
-        void Process( const float* send, const float* const* spotSends, float* left, float* right, const ListenerState& listener );
+        void Process( const float* send, const float* const* spotSends, const float* farSend, float* left, float* right, const ListenerState& listener );
+        std::vector<FarTap> FarTaps() const { return m_farEcho.Taps(); }
         bool Active() const { return m_ready.load( std::memory_order_acquire ) && m_enabled.load( std::memory_order_relaxed ); }
 
         // Tests: build the scene (or keep the current one when world is null), apply moving
@@ -213,6 +222,8 @@ namespace pbs
         IPLReflectionEffect m_effect = nullptr;
         IPLAmbisonicsDecodeEffect m_decode = nullptr;
         IPLAudioBuffer m_in{}, m_ambi{}, m_out{};
+        FarEcho m_farEcho;
+        bool m_farReady = false;
         int m_sampleRate = 48000;
         int m_frameSize = 256;
         int m_irSize = 0;

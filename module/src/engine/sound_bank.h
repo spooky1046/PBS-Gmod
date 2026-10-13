@@ -31,6 +31,18 @@ namespace pbs
         bool Loops() const { return loopStart >= 0; }
     };
 
+    // A supersonic bullet's crack as it passes: the shock wave's N-wave (a sharp rise, a linear
+    // fall through zero, a sharp return; 0.5 ms for a rifle bullet at a few metres), then a
+    // short, bright decay. Mono, at sampleRate.
+    SoundData MakeBulletCrack( int sampleRate, unsigned seed );
+
+    // A big blast's pressure wave as it passes you: a sharp positive push, a longer pull, and the
+    // low thump that follows (40-70 Hz, half a second). Mono, at sampleRate.
+    SoundData MakeBlastThump( int sampleRate );
+
+    // Two seconds of white noise at -10 dBFS RMS (tests: every frequency, so direction shows).
+    SoundData MakeNoise( int sampleRate );
+
     // How much reverb a one-shot has recorded into it, 0 (dry) to 1, so PBS's own reverb doesn't
     // stack on it. It looks for one onset that decays like a room does: the loudest moment near
     // the start, a steady fall afterwards that never comes back up like a new sound would, and
@@ -66,6 +78,10 @@ namespace pbs
 
         // Finished data, or nullptr. The pointer stays valid until Stop().
         const SoundData* Get( SoundId id ) const;
+
+        // A sound made here rather than read from a file (the same name returns the existing
+        // id). Game thread.
+        SoundId AddMade( const std::string& name, SoundData data );
 
         size_t MemoryBytes() const { return m_memoryBytes.load(); }
 

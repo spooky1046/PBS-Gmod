@@ -10,6 +10,11 @@
 -- Bomb packs (HBOMBS, Garry's Bombs 4/5): the big blast is sent to each player when its
 -- shockwave reaches them and played on the player (LocalPlayer():EmitSound), so it has no
 -- direction. PBS plays it from the direction of the explosion instead (cl_relay.lua).
+--
+-- Enhanced Proximity Voice Chat: voices are the game's own 3D voice chat, which PBS can't touch;
+-- EPVC sets each talker's volume from distance and one trace (any wall: a fixed mute). With PBS,
+-- the wall part comes from PBS instead: through walls by material and thickness, round corners
+-- and doorways, under water and in closed vehicles. EPVC's range and on/off stay as they are.
 
 PBS.Compat = PBS.Compat or {}
 local Compat = PBS.Compat
@@ -23,10 +28,24 @@ local function IsMWBase( ent )
 	return IsValid( ent ) and ent:IsWeapon() and weapons.IsBasedOn( ent:GetClass(), "mg_base" )
 end
 
+local nearmiss = GetConVar( "pbs_nearmiss" )
+local m9kReplace = CLIENT and CreateClientConVar( "pbs_compat_m9k_nearmiss", "1", true, false, "M9K's own bullet whizz: 1 = replaced by PBS's crack and whizz (all guns match), 0 = keep M9K's and PBS adds nothing for M9K.", 0, 1 )
+
+-- True when M9K's own near-miss sounds stay (and PBS's are skipped for M9K bullets).
+function Compat.KeepM9KNearMiss()
+	return m9kReplace and !m9kReplace:GetBool() or false
+end
+
 -- True when PBS should not play this sound at all (an addon's stand-in for what PBS simulates).
 function Compat.DropForPBS( data )
+	-- M9K plays the game's near-miss sounds along each bullet itself (bobs_gun_base); with PBS's
+	-- own bullet sounds on, those would play twice.
+	if ( nearmiss and nearmiss:GetBool() and !Compat.KeepM9KNearMiss() and string.find( string.lower( data.SoundName or "" ), "weapons/fx/nearmiss/", 1, true ) and !IsValid( data.Entity ) ) then return true end
 	local mode = mwMode:GetInt()
 	if ( mode <= 0 ) then return false end
+	-- The reflection layer is MW Base's far echo; it only goes when PBS makes that echo itself.
+	local far = CLIENT and GetConVar( "pbs_far_echo" )
+	if ( far and far:GetFloat() <= 0 and mode == 1 ) then return false end
 	local wave = string.lower( data.SoundName or "" )
 	local layer = string.find( wave, "reflection", 1, true ) and 1 or ( string.find( wave, "atmo", 1, true ) and 2 or nil )
 	if ( !layer or layer > mode ) then return false end
@@ -84,4 +103,47 @@ if ( CLIENT ) then
 	end
 	hook.Add( "InitPostEntity", "pbs_compat_blasts", WrapReceivers )
 	timer.Simple( 0, WrapReceivers )
+end
+
+if ( CLIENT ) then
+	local epvcAdapter = CreateClientConVar( "pbs_compat_epvc", "1", true, false, "Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles the way PBS hears them.", 0, 1 )
+	local cache = setmetatable( {}, { __mode = "k" } )   -- talker -> { t, factor }
+
+	-- How much of a talker's voice gets to you through the world (0..1), from PBS.
+	function Compat.VoiceFactor( talker )
+		local me = LocalPlayer()
+		local now = CurTime()
+		local c = cache[ talker ]
+		if ( c and now - c.t < 0.2 ) then return c.factor end
+		local eye, mouth = me:EyePos(), talker:EyePos()
+		local f = PBS.module and PBS.module.HearThrough and PBS.module.HearThrough( eye.x, eye.y, eye.z, mouth.x, mouth.y, mouth.z ) or 1
+		local meUnder = PBS.module and PBS.module.Stats().listenerInWater
+		local themUnder = talker:WaterLevel() == 3
+		if ( meUnder != themUnder ) then f = f * 0.15 elseif ( meUnder ) then f = f * 0.5 end
+		local cabin = PBS.Engine and PBS.Engine.cabin or 0
+		if ( cabin > 0 and !PBS.Engine.PartOfMyVehicle( talker ) ) then f = f * ( 1 - 0.6 * cabin ) end
+		f = math.Clamp( f, 0.03, 1 )
+		cache[ talker ] = { t = now, factor = f }
+		return f
+	end
+
+	local function Wrap()
+		local radius, enabled = GetConVar( "proximity_radius" ), GetConVar( "proximity_enabled" )
+		if ( !radius or !enabled or Compat.epvcWrapped ) then return end
+		Compat.epvcWrapped = true
+		local PLAYER = FindMetaTable( "Player" )
+		local original = PLAYER.SetVoiceVolumeScale
+		PLAYER.SetVoiceVolumeScale = function( talker, volume, ... )
+			local me = LocalPlayer()
+			if ( epvcAdapter:GetBool() and enabled:GetBool() and PBS.Engine and PBS.Engine.Ready() and !PBS.Engine.UseVanilla()
+				and IsValid( me ) and talker != me and me:Alive() and talker:Alive() ) then
+				-- EPVC's own fall-off with distance, PBS's walls, water and vehicles.
+				local distance = me:GetPos():Distance( talker:GetPos() )
+				volume = math.Clamp( 1 - distance / math.max( 1, radius:GetFloat() ), 0, 1 ) * Compat.VoiceFactor( talker )
+			end
+			return original( talker, volume, ... )
+		end
+	end
+	hook.Add( "InitPostEntity", "pbs_compat_epvc", Wrap )
+	timer.Simple( 0, Wrap )
 end

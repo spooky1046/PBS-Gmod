@@ -93,23 +93,36 @@ namespace pbs
     void LoopbackMeter::Reset()
     {
         m_sumSquares = 0.0;
+        m_sumLeft = 0.0;
+        m_sumRight = 0.0;
         m_frames = 0;
         m_peak = 0.0f;
     }
 
     void LoopbackMeter::OnFrames( const float* in, unsigned frames )
     {
-        double sum = 0.0;
+        double sum = 0.0, left = 0.0, right = 0.0;
         float peak = 0.0f;
         for ( unsigned i = 0; i < frames * 2; i++ )
         {
-            sum += double( in[ i ] ) * double( in[ i ] );
+            const double sq = double( in[ i ] ) * double( in[ i ] );
+            sum += sq;
+            ( i % 2 == 0 ? left : right ) += sq;
             peak = std::max( peak, std::fabs( in[ i ] ) );
         }
         m_sumSquares.fetch_add( sum );
+        m_sumLeft.fetch_add( left );
+        m_sumRight.fetch_add( right );
         m_frames.fetch_add( frames );
         float prev = m_peak.load();
         while ( peak > prev && !m_peak.compare_exchange_weak( prev, peak ) ) {}
+    }
+
+    void LoopbackMeter::ReadChannels( double& leftDb, double& rightDb ) const
+    {
+        const unsigned long long frames = m_frames.load();
+        leftDb = 10.0 * std::log10( std::max( 1e-20, frames ? m_sumLeft.load() / double( frames ) : 0.0 ) );
+        rightDb = 10.0 * std::log10( std::max( 1e-20, frames ? m_sumRight.load() / double( frames ) : 0.0 ) );
     }
 
     void LoopbackMeter::Read( double& rmsDb, double& peakDb, double& seconds ) const

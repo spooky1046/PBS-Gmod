@@ -29,6 +29,8 @@ namespace pbs
         // Level of everything captured since the last Reset(): RMS over both channels and
         // sample peak, in dBFS, and the number of frames measured.
         void Read( double& rmsDb, double& peakDb, double& seconds ) const;
+        // RMS per channel since the last Reset(), in dBFS.
+        void ReadChannels( double& leftDb, double& rightDb ) const;
 
         void OnFrames( const float* interleavedStereo, unsigned frames );
 
@@ -36,6 +38,7 @@ namespace pbs
         struct Device;
         std::unique_ptr<Device> m_device;
         std::atomic<double> m_sumSquares{ 0.0 };
+        std::atomic<double> m_sumLeft{ 0.0 }, m_sumRight{ 0.0 };
         std::atomic<unsigned long long> m_frames{ 0 };
         std::atomic<float> m_peak{ 0.0f };
         unsigned m_sampleRate = 48000;

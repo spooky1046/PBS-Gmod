@@ -20,23 +20,25 @@ PBS.Materials = PBS.Materials or {}
 local M = PBS.Materials
 
 M.list = {
+	-- Scattering is higher than Steam Audio's presets (0.05): map rooms are emptier and smoother
+	-- than real ones, and mirror-like walls made hallways flutter (round 8 feedback).
 	--          absorption                 scat  transmission (energy)      reference m: why
-	{ name = "generic",  absorption = { 0.10, 0.20, 0.30 }, scattering = 0.05, transmission = { 0.100, 0.050, 0.030 }, reference = 0.10 },  -- Steam Audio preset; unknown surfaces
-	{ name = "brick",    absorption = { 0.03, 0.04, 0.07 }, scattering = 0.05, transmission = { 0.015, 0.015, 0.015 }, reference = 0.20 },  -- preset; a one-brick wall
-	{ name = "concrete", absorption = { 0.05, 0.07, 0.08 }, scattering = 0.05, transmission = { 0.015, 0.002, 0.001 }, reference = 0.20 },  -- preset; a 20 cm wall
-	{ name = "ceramic",  absorption = { 0.01, 0.02, 0.02 }, scattering = 0.05, transmission = { 0.060, 0.044, 0.011 }, reference = 0.01 },  -- preset; tiles (the wall behind is its own brush)
-	{ name = "gravel",   absorption = { 0.60, 0.70, 0.80 }, scattering = 0.05, transmission = { 0.031, 0.012, 0.008 }, reference = 0.20 },  -- preset; ground, dirt, sand
-	{ name = "carpet",   absorption = { 0.24, 0.69, 0.73 }, scattering = 0.05, transmission = { 0.020, 0.005, 0.003 }, reference = 0.01 },  -- preset; carpet, cloth
-	{ name = "glass",    absorption = { 0.06, 0.03, 0.02 }, scattering = 0.05, transmission = { 0.060, 0.044, 0.011 }, reference = 0.006 }, -- preset; a window pane
-	{ name = "plaster",  absorption = { 0.12, 0.06, 0.04 }, scattering = 0.05, transmission = { 0.056, 0.056, 0.004 }, reference = 0.015 }, -- preset; drywall / plaster board
-	{ name = "wood",     absorption = { 0.11, 0.07, 0.06 }, scattering = 0.05, transmission = { 0.070, 0.014, 0.005 }, reference = 0.04 },  -- preset; a door, planks
-	{ name = "metal",    absorption = { 0.20, 0.07, 0.06 }, scattering = 0.05, transmission = { 0.200, 0.025, 0.010 }, reference = 0.005 }, -- preset; sheet metal
-	{ name = "rock",     absorption = { 0.13, 0.20, 0.24 }, scattering = 0.05, transmission = { 0.015, 0.002, 0.001 }, reference = 0.30 },  -- preset; rock, cliffs
+	{ name = "generic",  absorption = { 0.10, 0.20, 0.30 }, scattering = 0.30, transmission = { 0.100, 0.050, 0.030 }, reference = 0.10 },  -- Steam Audio preset; unknown surfaces
+	{ name = "brick",    absorption = { 0.03, 0.04, 0.07 }, scattering = 0.30, transmission = { 0.015, 0.015, 0.015 }, reference = 0.20 },  -- preset; a one-brick wall
+	{ name = "concrete", absorption = { 0.05, 0.07, 0.08 }, scattering = 0.30, transmission = { 0.015, 0.002, 0.001 }, reference = 0.20 },  -- preset; a 20 cm wall
+	{ name = "ceramic",  absorption = { 0.01, 0.02, 0.02 }, scattering = 0.10, transmission = { 0.060, 0.044, 0.011 }, reference = 0.01 },  -- preset; tiles (the wall behind is its own brush)
+	{ name = "gravel",   absorption = { 0.60, 0.70, 0.80 }, scattering = 0.30, transmission = { 0.031, 0.012, 0.008 }, reference = 0.20 },  -- preset; ground, dirt, sand
+	{ name = "carpet",   absorption = { 0.24, 0.69, 0.73 }, scattering = 0.30, transmission = { 0.020, 0.005, 0.003 }, reference = 0.01 },  -- preset; carpet, cloth
+	{ name = "glass",    absorption = { 0.06, 0.03, 0.02 }, scattering = 0.10, transmission = { 0.060, 0.044, 0.011 }, reference = 0.006 }, -- preset; a window pane
+	{ name = "plaster",  absorption = { 0.12, 0.06, 0.04 }, scattering = 0.30, transmission = { 0.056, 0.056, 0.004 }, reference = 0.015 }, -- preset; drywall / plaster board
+	{ name = "wood",     absorption = { 0.11, 0.07, 0.06 }, scattering = 0.30, transmission = { 0.070, 0.014, 0.005 }, reference = 0.04 },  -- preset; a door, planks
+	{ name = "metal",    absorption = { 0.20, 0.07, 0.06 }, scattering = 0.30, transmission = { 0.200, 0.025, 0.010 }, reference = 0.005 }, -- preset; sheet metal
+	{ name = "rock",     absorption = { 0.13, 0.20, 0.24 }, scattering = 0.30, transmission = { 0.015, 0.002, 0.001 }, reference = 0.30 },  -- preset; rock, cliffs
 	{ name = "foliage",  absorption = { 0.10, 0.20, 0.40 }, scattering = 0.40, transmission = { 0.700, 0.500, 0.400 }, reference = 1.00, open = true }, -- PBS estimate: mostly air
 	{ name = "flesh",    absorption = { 0.20, 0.30, 0.40 }, scattering = 0.10, transmission = { 0.050, 0.020, 0.010 }, reference = 0.30 },  -- PBS estimate: water-like body
-	{ name = "plastic",  absorption = { 0.05, 0.05, 0.05 }, scattering = 0.05, transmission = { 0.100, 0.050, 0.030 }, reference = 0.005 }, -- PBS estimate: thin shells, like generic
+	{ name = "plastic",  absorption = { 0.05, 0.05, 0.05 }, scattering = 0.30, transmission = { 0.100, 0.050, 0.030 }, reference = 0.005 }, -- PBS estimate: thin shells, like generic
 	{ name = "sky",      absorption = { 1.00, 1.00, 1.00 }, scattering = 0.00, transmission = { 0.000, 0.000, 0.000 }, reference = 1.00 },  -- PBS: the sky swallows sound
-	{ name = "water",    absorption = { 0.01, 0.01, 0.02 }, scattering = 0.05, transmission = { 0.010, 0.005, 0.001 }, reference = 1.00 },  -- PBS estimate (M6: underwater)
+	{ name = "water",    absorption = { 0.01, 0.01, 0.02 }, scattering = 0.10, transmission = { 0.010, 0.005, 0.001 }, reference = 1.00 },  -- PBS estimate (M6: underwater)
 }
 
 M.index = {}

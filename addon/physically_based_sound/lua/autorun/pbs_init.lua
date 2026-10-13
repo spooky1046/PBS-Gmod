@@ -16,6 +16,7 @@ AddCSLuaFile( "pbs/client/cl_map.lua" )
 AddCSLuaFile( "pbs/client/cl_debug.lua" )
 AddCSLuaFile( "pbs/client/cl_settings.lua" )
 AddCSLuaFile( "pbs/client/cl_benchmark.lua" )
+AddCSLuaFile( "pbs/client/cl_nearmiss.lua" )
 AddCSLuaFile( "pbs/tests/cl_m1_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2ab_test.lua" )
@@ -28,9 +29,12 @@ AddCSLuaFile( "pbs/tests/cl_drop6_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_removal_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_adapters_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_partials_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_round8_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_strafe_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_echo_test.lua" )
 
 PBS = PBS or {}
-PBS.VERSION = "0.6.2-m6"
+PBS.VERSION = "0.7.0-m6"
 
 include( "pbs/sh_rules.lua" )
 include( "pbs/sh_protocol.lua" )
@@ -47,6 +51,7 @@ if ( CLIENT ) then
 	include( "pbs/client/cl_debug.lua" )
 	include( "pbs/client/cl_settings.lua" )
 	include( "pbs/client/cl_benchmark.lua" )
+	include( "pbs/client/cl_nearmiss.lua" )
 	include( "pbs/tests/cl_m1_test.lua" )
 	include( "pbs/tests/cl_m2_test.lua" )
 	include( "pbs/tests/cl_m2ab_test.lua" )
@@ -59,9 +64,13 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_removal_test.lua" )
 	include( "pbs/tests/cl_adapters_test.lua" )
 	include( "pbs/tests/cl_partials_test.lua" )
+	include( "pbs/tests/cl_round8_test.lua" )
+	include( "pbs/tests/cl_strafe_test.lua" )
+	include( "pbs/tests/cl_echo_test.lua" )
 else
 	include( "pbs/server/sv_impacts.lua" )
 	include( "pbs/server/sv_ringing.lua" )
+	include( "pbs/server/sv_nearmiss.lua" )
 	include( "pbs/server/sv_relay.lua" )
 	include( "pbs/tests/sv_m1_test.lua" )
 	include( "pbs/tests/sv_m2_test.lua" )
@@ -76,4 +85,7 @@ else
 	include( "pbs/tests/sv_removal_test.lua" )
 	include( "pbs/tests/sv_adapters_test.lua" )
 	include( "pbs/tests/sv_partials_test.lua" )
+	include( "pbs/tests/sv_round8_test.lua" )
+	include( "pbs/tests/sv_strafe_test.lua" )
+	include( "pbs/tests/sv_echo_test.lua" )
 end

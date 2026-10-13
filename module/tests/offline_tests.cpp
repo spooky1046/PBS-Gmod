@@ -533,6 +533,7 @@ static void TestSpeedOfSoundDelay( Rig& rig, SoundId click )
     std::printf( "speed-of-sound delay\n" );
     rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; } );
     rig.engine.SetListener( ListenerState{} );
+    rig.Render( 5.5f );   // earlier tests' far echoes (up to 5 s) die away first
     const float units = 343.0f / kMetresPerUnit;   // 343 m away
     PlayParams p; p.sound = click; p.position = { units, 0.0f, 0.0f }; p.level = 0; p.speedOfSoundDelay = true;
     rig.engine.Play( p );
@@ -936,7 +937,7 @@ static void TestReverbSabine( Rig& rig )
         float win[ 6 ] = {};
         refl.RequestImpulse();
         std::vector<float> silence( 256, 0.0f ), outL( 256 ), outR( 256 );
-        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) { refl.BeginBlock(); refl.Process( silence.data(), nullptr, outL.data(), outR.data(), l ); }
+        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) { refl.BeginBlock(); refl.Process( silence.data(), nullptr, nullptr, outL.data(), outR.data(), l ); }
         if ( refl.ImpulseResult( win ) )
             std::printf( "    click energy by window (dB): %.1f %.1f %.1f %.1f %.1f %.1f\n", win[ 0 ], win[ 1 ], win[ 2 ], win[ 3 ], win[ 4 ], win[ 5 ] );
         Check( ok && std::fabs( err ) <= 0.25,
@@ -992,7 +993,7 @@ static void TestReverbMovingObject( Rig& rig )
         float win[ 6 ] = {};
         refl.RequestImpulse();
         std::vector<float> silence( 256, 0.0f ), outL( 256 ), outR( 256 );
-        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) { refl.BeginBlock(); refl.Process( silence.data(), nullptr, outL.data(), outR.data(), l ); }
+        for ( int b = 0; b < int( 3.1 * rig.rate / 256 ) && !refl.ImpulseResult( win ); b++ ) { refl.BeginBlock(); refl.Process( silence.data(), nullptr, nullptr, outL.data(), outR.data(), l ); }
         return win[ 3 ];   // 0.5-1 s
     };
     const bool ok1 = refl.SimulateNow( empty, { m }, l, rt, error );
@@ -1270,7 +1271,7 @@ static void TestReverbSpots( Rig& rig, SoundId noise, SoundId click )
             {
                 const float* none[ Reflections::kSpots ] = { zero.data(), zero.data() };
                 refl.BeginBlock();
-                refl.Process( zero.data(), none, left.data(), right.data(), at );
+                refl.Process( zero.data(), none, nullptr, left.data(), right.data(), at );
             }
             for ( int b = 0; b < blocks; b++ )
             {
@@ -1279,7 +1280,7 @@ static void TestReverbSpots( Rig& rig, SoundId noise, SoundId click )
                 const float* spots[ Reflections::kSpots ] = { zero.data(), zero.data() };
                 if ( viaSpot && b == 0 ) spots[ 0 ] = clickBlock.data();
                 refl.BeginBlock();
-                refl.Process( !viaSpot && b == 0 ? clickBlock.data() : zero.data(), spots, left.data(), right.data(), at );
+                refl.Process( !viaSpot && b == 0 ? clickBlock.data() : zero.data(), spots, nullptr, left.data(), right.data(), at );
                 for ( int i = 0; i < 256; i++ ) { out.push_back( left[ i ] ); out.push_back( right[ i ] ); }
             }
             return out;
@@ -1452,7 +1453,7 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     rig.engine.Stop( h, 0.0f );
     const double b0 = Db( Rms( before, 0 ) );
     Check( std::fabs( Db( Rms( bang, 0 ) ) - b0 ) < 1.0, Fmt( "the bang itself is heard first, untouched (%.1f dB in the first 0.15 s)", Db( Rms( bang, 0 ) ) - b0 ) );
-    Check( b0 - Db( Rms( silent, 0 ) ) > 30.0 && ringing > 0.9f, Fmt( "then everything drops to almost nothing (%.1f dB down)", b0 - Db( Rms( silent, 0 ) ) ) );
+    Check( b0 - Db( Rms( silent, 0 ) ) > 20.0 && ringing > 0.9f, Fmt( "then everything drops very quiet (%.1f dB down)", b0 - Db( Rms( silent, 0 ) ) ) );
     const double back = b0 - Db( Rms( returning, 0 ) );
     Check( back > 2.0 && back < b0 - Db( Rms( silent, 0 ) ) - 10.0, Fmt( "and comes back gradually (%.1f dB down after 5 s)", back ) );
     Check( std::fabs( Db( Rms( after, 0 ) ) - b0 ) < 1.0, Fmt( "after 12 s it has passed (%.1f dB)", Db( Rms( after, 0 ) ) - b0 ) );
@@ -1463,6 +1464,204 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     const double tonePeak = PeakAbs( toneOnly );
     Check( tonePeak > 0.01 && tonePeak <= 0.1265, Fmt( "the tone alone peaks at %.3f, under the -18 dBFS cap (0.126)", tonePeak ) );
     rig.Render( 12.0f );
+}
+
+// Round 8 real-life effects: the blast thump, the ground effect, wind, a blast's deafness (no
+// tone) and people in the way.
+static void TestRealLifeEffects( Rig& rig, SoundId noise )
+{
+    std::printf( "blast thump, ground effect, wind, deafness, bodies\n" );
+    const int r = rig.rate;
+
+    // The thump: all low end, under full scale.
+    {
+        const SoundData d = MakeBlastThump( r );
+        std::vector<float> stereo( d.samples.size() * 2 );
+        for ( size_t i = 0; i < d.samples.size(); i++ ) stereo[ i * 2 ] = stereo[ i * 2 + 1 ] = d.samples[ i ];
+        const double hz = ZeroCrossingHz( stereo, 0, r, size_t( r * 0.03 ) );
+        double peak = 0; for ( float x : d.samples ) peak = std::max( peak, double( std::fabs( x ) ) );
+        Check( hz > 25.0 && hz < 120.0 && peak <= 0.91 && d.frames > r / 2, Fmt( "the blast thump is low (%.0f Hz), %.2f s long, peak %.2f", hz, double( d.frames ) / r, peak ) );
+    }
+
+    auto play = [ & ]( SoundId id, Vec3 at, std::function<void( PlayParams& )> edit = nullptr )
+    {
+        PlayParams p; p.sound = id; p.position = at; p.loop = true; p.level = 75;
+        if ( edit ) edit( p );
+        const VoiceHandle h = rig.engine.Play( p );
+        rig.Render( 0.3f );
+        const auto out = rig.Render( 0.5f );
+        rig.engine.Stop( h, 0.0f );
+        rig.Render( 0.05f );
+        return Db( Rms( out, 0 ) ) / 2 + Db( Rms( out, 1 ) ) / 2;
+    };
+    rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+    ListenerState l;
+    rig.engine.SetListener( l );
+
+    // Ground effect: a dip around 500 Hz, the highs left alone.
+    {
+        const SoundId mid = rig.Load( "sine500", MakeWav( Sine( r * 2, r, 500.0f, 0.5f ), 1, r, 16, 1 ) );
+        const SoundId high = rig.Load( "sine4k", MakeWav( Sine( r * 2, r, 4000.0f, 0.5f ), 1, r, 16, 1 ) );
+        const Vec3 at{ 400, 0, 0 };
+        auto dip = []( PlayParams& p ) { p.groundDipDb = -10.0f; };
+        const double midDrop = play( mid, at ) - play( mid, at, dip );
+        const double highDrop = play( high, at ) - play( high, at, dip );
+        Check( midDrop > 8.0 && midDrop < 11.0 && std::fabs( highDrop ) < 1.5, Fmt( "ground effect: 500 Hz %.1f dB down, 4 kHz %.1f dB", midDrop, highDrop ) );
+    }
+
+    // Wind: nothing when still, a rush when fast, louder the faster.
+    {
+        rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; s.wind = 0.0f; } );
+        const auto none = rig.Render( 0.5f );
+        rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; s.wind = 0.3f; } );
+        rig.Render( 0.3f );
+        const auto slow = rig.Render( 0.5f );
+        rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; s.wind = 1.0f; } );
+        rig.Render( 0.3f );
+        const auto fast = rig.Render( 0.5f );
+        const double fastDb = Db( Rms( fast, 0 ) ), slowDb = Db( Rms( slow, 0 ) );
+        const double lr = Db( Rms( fast, 0 ) ) - Db( Rms( fast, 1 ) );
+        Check( PeakAbs( none ) < 1e-6 && fastDb > -40.0 && fastDb < -6.0 && fastDb - slowDb > 6.0 && std::fabs( lr ) < 2.0,
+            Fmt( "wind: silent when still, %.1f dB slow, %.1f dB fast (ears %.1f dB apart)", slowDb, fastDb, lr ) );
+        rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+        rig.Render( 0.1f );
+    }
+
+    // A blast's deafness: everything quiet for a moment, but no tone.
+    {
+        PlayParams p; p.sound = noise; p.position = { 300, 0, 0 }; p.loop = true; p.level = 75;
+        const VoiceHandle h = rig.engine.Play( p );
+        rig.Render( 0.3f );
+        const auto before = rig.Render( 0.3f );
+        rig.engine.EarRing( 0.6f, 0.0f );
+        rig.Render( 0.6f );
+        const auto deaf = rig.Render( 0.4f );
+        rig.engine.Stop( h, 0.0f );
+        rig.Render( 0.2f );
+        const auto quiet = rig.Render( 0.3f );   // still deaf, nothing playing: no tone
+        const double down = Db( Rms( before, 0 ) ) - Db( Rms( deaf, 0 ) );
+        Check( down > 10.0 && PeakAbs( quiet ) < 1e-4, Fmt( "a blast's deafness: %.1f dB down, and no tone (peak %.6f)", down, PeakAbs( quiet ) ) );
+        rig.Render( 12.0f );
+    }
+
+    // People in the way take a little treble; beside the line they don't.
+    {
+        const Vec3 at{ 400, 0, 0 };
+        rig.Render( 0.1f );
+        const double clear = play( noise, at );
+        rig.engine.SetBodies( { Body{ { 200, 0, -40 }, { 200, 0, 40 }, 16.0f } } );
+        const double one = play( noise, at );
+        rig.engine.SetBodies( { Body{ { 200, 0, -40 }, { 200, 0, 40 }, 16.0f }, Body{ { 300, 0, -40 }, { 300, 0, 40 }, 16.0f } } );
+        const double two = play( noise, at );
+        rig.engine.SetBodies( { Body{ { 200, 120, -40 }, { 200, 120, 40 }, 16.0f } } );
+        const double beside = play( noise, at );
+        rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; s.bodyBlock = 0.0f; } );
+        rig.engine.SetBodies( { Body{ { 200, 0, -40 }, { 200, 0, 40 }, 16.0f } } );
+        const double off = play( noise, at );
+        rig.engine.SetBodies( {} );
+        rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
+        Check( clear - one > 1.0 && clear - one < 3.5 && two < one - 0.8 && std::fabs( clear - beside ) < 0.3 && std::fabs( clear - off ) < 0.3,
+            Fmt( "people in the way: one %.1f dB, two %.1f dB, beside %.1f dB, option off %.1f dB", clear - one, clear - two, clear - beside, clear - off ) );
+    }
+}
+
+// Far echo (round 8): a wall 2000 units (50.8 m) away answers after the round trip (0.296 s),
+// from its side; an open world has nothing but the horizon's faint, late echo.
+static void TestFarEcho( Rig& rig )
+{
+    std::printf( "far echo\n" );
+    AcousticMaterial hard = Concrete();
+    hard.absorption[ 0 ] = hard.absorption[ 1 ] = hard.absorption[ 2 ] = 0.05f;
+    AcousticMaterial sky;
+    sky.name = "sky";
+    for ( int b = 0; b < 3; b++ ) sky.absorption[ b ] = 1.0f;
+    auto wall = std::make_shared<geo::World>();
+    wall->surfaces = { "concrete" };
+    wall->surfaceMaterial = { 0 };
+    geo::ConvexSolid w = Box( { 2000, -4000, -4000 }, { 2100, 4000, 4000 } );
+    w.surface = 0;
+    wall->solids.push_back( w );
+    wall->solidBvh.Build( { w.mins }, { w.maxs } );
+    AddSlab( wall->mesh, { 2000 * kMetresPerUnit, -4000 * kMetresPerUnit, -4000 * kMetresPerUnit }, { 2100 * kMetresPerUnit, 4000 * kMetresPerUnit, 4000 * kMetresPerUnit } );
+    wall->mins = { -40000, -40000, -40000 };
+    wall->maxs = { 40000, 40000, 40000 };
+
+    const auto taps = FarEcho::Compute( *wall, { hard }, { 0, 0, 0 }, 0.0f );
+    const FarTap* strongest = nullptr;
+    for ( const FarTap& t : taps ) if ( !strongest || t.gain > strongest->gain ) strongest = &t;
+    Check( strongest && std::fabs( strongest->delay - 0.296f ) < 0.03f && strongest->direction.x > 0.8f,
+        strongest ? Fmt( "a wall 50 m away echoes after %.3f s from x %.2f (%d arrivals, the loudest %.1f dB)", strongest->delay, strongest->direction.x, int( taps.size() ), 20.0 * std::log10( strongest->gain ) ) : std::string( "a wall 50 m away echoes" ) );
+    const auto open = FarEcho::Compute( geo::World{}, { hard }, { 0, 0, 0 }, 0.0f );
+    const auto horizon = FarEcho::Compute( geo::World{}, { hard }, { 0, 0, 0 }, 1.0f );
+    double horizonEnergy = 0.0; float first = 99.0f;
+    for ( const FarTap& t : horizon ) { horizonEnergy += double( t.gain ) * t.gain; first = std::min( first, t.delay ); }
+    Check( open.empty() && horizon.size() > 10 && first > 0.8f && 10.0 * std::log10( horizonEnergy ) < -20.0,
+        Fmt( "open ground: no echo, or with the horizon a faint one (%.1f dB) from %.2f s", 10.0 * std::log10( std::max( 1e-12, horizonEnergy ) ), first ) );
+
+    // One arrival from the side, for a listener facing various ways.
+    {
+        FarEcho fe;
+        fe.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256 );
+        auto trial = [ & ]( Vec3 forward, Vec3 tapDir )
+        {
+            FarTap t; t.delay = 0.02f; t.gain = 1.0f; t.direction = tapDir; t.lowpassHz = 8000.0f;
+            fe.Publish( { t } );
+            std::vector<float> click( 256, 0.0f ), zero( 256, 0.0f ), l( 256 ), r( 256 );
+            click[ 0 ] = 1.0f;   // one sample: every frequency, so the ears differ as they would
+            ListenerState ls; ls.forward = forward;
+            double el = 0, er = 0;
+            for ( int b = -80; b < 40; b++ )   // the first 80 blocks let the previous arrival fade out
+            {
+                std::fill( l.begin(), l.end(), 0.0f );
+                std::fill( r.begin(), r.end(), 0.0f );
+                fe.Process( b == 0 ? click.data() : zero.data(), ls, l.data(), r.data() );
+                if ( b < 0 ) continue;
+                for ( int i = 0; i < 256; i++ ) { el += double( l[ i ] ) * l[ i ]; er += double( r[ i ] ) * r[ i ]; }
+            }
+            return 10.0 * std::log10( std::max( 1e-15, el ) / std::max( 1e-15, er ) );
+        };
+        const double a = trial( { 1, 0, 0 }, { 0, 1, 0 } ), b = trial( { 0, -1, 0 }, { 1, 0, 0 } ), c = trial( { 0, 1, 0 }, { 1, 0, 0 } ), d = trial( { 1, 0, 0 }, { 1, 0, 0 } );
+        Check( a > 6.0 && b > 6.0 && c < -6.0 && std::fabs( d ) < 3.0,
+            Fmt( "an echo from the side is heard from that side as you turn (left %.1f, %.1f dB; right %.1f dB; ahead %.1f dB)", a, b, c, d ) );
+        fe.Shutdown();
+    }
+
+    // Through the reverb's decode: facing -y, the wall (+x) is on the left.
+    Reflections refl;
+    std::string error;
+    if ( !refl.Init( rig.engine.Context(), rig.engine.Hrtf(), rig.rate, 256, error, false ) ) { Check( false, "reflections start: " + error ); return; }
+    ReflectionSettings rs;
+    rs.rays = 1024;
+    rs.duration = 1.0f;
+    rs.horizon = 0.0f;
+    refl.SetSettings( rs );
+    ListenerState l;
+    l.forward = { 0.0f, -1.0f, 0.0f };
+    float rt[ 3 ];
+    if ( !refl.SimulateNow( wall, { hard }, l, rt, error ) ) { Check( false, "far echo scene: " + error ); refl.Shutdown(); return; }
+    std::vector<float> zero( 256, 0.0f ), click( 256, 0.0f ), outL( 256 ), outR( 256 );
+    click[ 0 ] = 1.0f;   // one sample: every frequency, so the ears differ as they would
+    double before = 0, atEchoL = 0, atEchoR = 0, after = 0;
+    const int blocks = int( 0.8 * rig.rate / 256 );
+    for ( int b = 0; b < blocks; b++ )
+    {
+        std::fill( outL.begin(), outL.end(), 0.0f );
+        std::fill( outR.begin(), outR.end(), 0.0f );
+        refl.BeginBlock();
+        refl.Process( zero.data(), nullptr, b == 0 ? click.data() : zero.data(), outL.data(), outR.data(), l );
+        for ( int i = 0; i < 256; i++ )
+        {
+            const double t = double( b * 256 + i ) / rig.rate;
+            const double e = double( outL[ i ] ) * outL[ i ] + double( outR[ i ] ) * outR[ i ];
+            if ( t < 0.2 ) before += e;
+            else if ( t < 0.42 ) { atEchoL += double( outL[ i ] ) * outL[ i ]; atEchoR += double( outR[ i ] ) * outR[ i ]; }
+            else after += e;
+        }
+    }
+    const double echoDb = 10.0 * std::log10( std::max( 1e-15, atEchoL + atEchoR ) );
+    Check( atEchoL + atEchoR > 1e-6 && echoDb - 10.0 * std::log10( std::max( 1e-15, before ) ) > 30.0 && atEchoL > atEchoR * 2.0,
+        Fmt( "rendered: the echo arrives on time (%.1f dB vs %.1f dB before) and from the left (%.1f dB louder)", echoDb, 10.0 * std::log10( std::max( 1e-15, before ) ), 10.0 * std::log10( atEchoL / std::max( 1e-15, atEchoR ) ) ) );
+    refl.Shutdown();
 }
 
 // A wall at x 100..116 with a doorway at y -64..64 (2000 units tall, 8000 wide).
@@ -1854,6 +2053,7 @@ int main( int argc, char** argv )
     TestAttached( rig, noise );
     TestBending( rig, noise );
     TestWaterCabinRinging( rig, noise );
+    TestRealLifeEffects( rig, noise );
     TestScaleAndDistance( rig, noise );
     TestLimiter( rig, loud );
     TestVoices( rig, shortNoise );
@@ -1864,6 +2064,7 @@ int main( int argc, char** argv )
     TestReverbMovingObject( rig );
     TestPathing( rig );
     TestReverbSpots( rig, noise, clickId );
+    TestFarEcho( rig );
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );

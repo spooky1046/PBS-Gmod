@@ -44,6 +44,8 @@ add_library(pbs_engine STATIC
     src/acoustics/occlusion.cpp
     src/acoustics/reflections.h
     src/acoustics/reflections.cpp
+    src/acoustics/far_echo.h
+    src/acoustics/far_echo.cpp
     src/acoustics/reflections_pathing.cpp
     src/cache/cache_file.h
     src/cache/cache_file.cpp

@@ -103,9 +103,13 @@ local function PlayRelayed( e, name )
 
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
-	if ( PBS.Compat and ( e.level or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( e.pos ) end
+	local blast = ( e.level or 0 ) >= 120 and Relay.IsExplosion( name )
+	if ( blast ) then
+		if ( PBS.Compat ) then PBS.Compat.NoteBlast( e.pos ) end
+		PBS.Engine.Blast( e.pos, e.level )
+	end
 	local pos, attached = PBS.Engine.SourcePosition( ent, e.pos, e.chan )
-	local handle, why = PBS.Engine.Play( name, pos, vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent, attach = attached and vector_origin or nil } )
+	local handle, why = PBS.Engine.Play( name, pos, vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent, attach = attached and vector_origin or nil, blast = blast } )
 
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
@@ -241,9 +245,13 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 		Trace( dir and "blast_directed" or "blast_undirected", name, entIndex )
 	end
 	local fixed = attach != nil
-	if ( PBS.Compat and !fixed and ( data.SoundLevel or 0 ) >= 120 and Relay.IsExplosion( name ) ) then PBS.Compat.NoteBlast( pos ) end
+	local blast = ( data.SoundLevel or 0 ) >= 120 and Relay.IsExplosion( name )
+	if ( blast and !fixed ) then
+		if ( PBS.Compat ) then PBS.Compat.NoteBlast( pos ) end
+		PBS.Engine.Blast( pos, data.SoundLevel )
+	end
 	local handle, why = PBS.Engine.Play( name, pos, IsValid( ent ) and !fixed and ent:GetVelocity() or nil,
-		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent, attach = attach } )
+		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent, attach = attach, blast = blast or ( fixed and PBS.Compat and PBS.Compat.inBlast == true ) } )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, entIndex )

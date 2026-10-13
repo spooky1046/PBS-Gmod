@@ -60,6 +60,19 @@ namespace pbs
         // frame and swings to the side you move to (test drop 7 feedback).
         bool attached = false;
         Vec3 attachOffset;
+        // The game says the sound is in water (brush entities like func_water_analog, which the
+        // map geometry doesn't hold). Added to PBS's own check.
+        bool inWater = false;
+        // Over soft ground (grass, dirt) at a distance, the ground's reflection cancels the
+        // middle tones: a dip of this many dB around 500 Hz (0 = none; Lua works it out).
+        float groundDipDb = 0.0f;
+    };
+
+    // A person or NPC, as a capsule (Source units): they block a little of what passes them.
+    struct Body
+    {
+        Vec3 bottom, top;
+        float radius = 16.0f;
     };
 
     struct EngineSettings
@@ -79,6 +92,10 @@ namespace pbs
         // quieter (up to 8 dB) and muffled (up to 18 dB above 1.5 kHz).
         float cabinMuffle = 0.0f;
         float ringToneLevel = 0.126f;     // ear-ringing tone cap, -18 dBFS (plan A11)
+        // Air rushing past your ears when you move fast (0..1, Lua works it out from your speed).
+        float wind = 0.0f;
+        // People and NPCs between you and a sound take a little of its treble (0 = off, 1 = full).
+        float bodyBlock = 1.0f;
     };
 
     struct EngineStats
@@ -128,7 +145,7 @@ namespace pbs
         IPLHRTF Hrtf() const { return m_hrtf; }
 
         VoiceHandle Play( const PlayParams& requested, PlayResult* result = nullptr );
-        void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch );
+        void Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch, bool inWater = false );
         void Stop( VoiceHandle voice, float fadeSeconds );
         void StopAll();
         void SetListener( const ListenerState& listener );
@@ -136,7 +153,20 @@ namespace pbs
         void SetPaused( bool paused );
         // Ear ringing after an explosion (plan A12): everything muffled and a high tone that
         // fades over 2 to 7 s. intensity 0..1.
-        void EarRing( float intensity );
+        void EarRing( float intensity, float tone = 1.0f );
+        // People and NPCs near you, for bodyBlock. Game thread, once a frame.
+        void SetBodies( const std::vector<Body>& bodies );
+        // Diagnostics: the direction a voice was last heard from, in listener space (x right,
+        // y up, z back, as Steam Audio's), and where the listener was. False when not playing.
+        bool VoiceDirection( VoiceHandle voice, Vec3& direction, Vec3& listener ) const;
+        // Tests: everything this voice has put in each ear so far (sum of squares, direct and
+        // around-corner paths, before the master volume).
+        bool VoiceEnergy( VoiceHandle voice, double out[ 4 ], float& occlusion, bool& pathing ) const;   // direct L/R, path L/R
+        // Tests: PBS's own output so far, per ear: voices (dry) and reverb (wet) apart, as sums
+        // of squares before the master volume, and the frames rendered. Cumulative.
+        void Meter( double out[ 5 ] ) const;
+        // True while the voice is still playing (not ended, stopped or stolen). Game thread.
+        bool VoiceAlive( VoiceHandle voice );
         // The listener is in water the map doesn't know about (GWater2's fluid): heard as under
         // water, like map water. Game thread.
         void SetSubmerged( bool submerged ) { m_submerged = submerged; }
@@ -230,15 +260,34 @@ namespace pbs
         std::unique_ptr<Occlusion> m_occlusion;
         std::unique_ptr<Reflections> m_reflections;
         std::vector<float> m_send;    // reverb bus (mono), audio thread
+        std::vector<float> m_farSend; // far echo bus (mono): loud sounds only
         std::vector<float> m_spotSend[ Reflections::kSpots ];   // reverb spot buses (experimental)
 
         // Water and ear ringing (audio thread unless noted).
         bool m_listenerInWater = false;
         std::atomic<bool> m_listenerInWaterShared{ false };
         float m_ringIntensity = 0.0f;     // of the current ringing, 0..1
+        float m_ringTone = 1.0f;          // its tone, 0..1 (0: deafness only)
+        float m_windState[ 4 ] = {};      // wind noise filters, per ear
+        uint32_t m_windSeed = 12345u;
+        float m_windGust = 0.0f;
+        static constexpr int kMaxBodies = 24;
+        Body m_bodies[ kMaxBodies ];
+        int m_bodyCount = 0;              // audio thread
         double m_ringSeconds = 1e9;       // since it started
         float m_ringLevel = 0.0f;         // envelope now, 0..1
         std::atomic<float> m_ringShared{ 0.0f };
+        struct DirectionProbe
+        {
+            std::atomic<uint32_t> generation{ 0 };
+            std::atomic<float> x{ 0 }, y{ 0 }, z{ 0 }, lx{ 0 }, ly{ 0 }, lz{ 0 };
+            std::atomic<double> energyLeft{ 0 }, energyRight{ 0 }, pathLeft{ 0 }, pathRight{ 0 };
+            std::atomic<float> occlusion{ 1 };
+            std::atomic<bool> pathing{ false };
+        };
+        std::atomic<double> m_meter[ 5 ] = {};   // dry L, dry R, wet L, wet R, frames (audio thread writes)
+        std::vector<float> m_meterCopy[ 2 ];
+        std::unique_ptr<DirectionProbe[]> m_directions;   // per slot, audio thread writes
         double m_ringPhase[ 2 ] = { 0.0, 0.0 };
         float m_ringShelfState[ 2 ] = { 0.0f, 0.0f };
     };

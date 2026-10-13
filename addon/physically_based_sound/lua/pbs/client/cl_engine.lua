@@ -8,7 +8,7 @@ local cv = {
 	doppler = CreateClientConVar( "pbs_doppler", "1", true, false, "Doppler amount (0 = off).", 0, 2 ),
 	hrtf = CreateClientConVar( "pbs_hrtf", "1", true, false, "Headphone 3D audio (HRTF).", 0, 1 ),
 	air = CreateClientConVar( "pbs_air_absorption", "1", true, false, "Far sounds lose their high frequencies.", 0, 1 ),
-	speedOfSound = CreateClientConVar( "pbs_speed_of_sound", "0", true, false, "Delay sounds by distance / 343 m/s.", 0, 1 ),
+	speedOfSound = CreateClientConVar( "pbs_speed_of_sound", "1", true, false, "Sound arrives after distance / 343 m/s: 0 = off, 1 = loud sounds further than 20 m (gunfire, explosions), 2 = every sound.", 0, 2 ),
 	-- Distance model and loudness trim: "auto" uses the engine's built-in values, which were
 	-- fitted to vanilla. A number overrides them.
 	referenceMetres = CreateClientConVar( "pbs_reference_m", "auto", true, false, "Distance (m) up to which a level-75 sound plays at full volume (auto = fitted to vanilla)." ),
@@ -21,8 +21,17 @@ local cv = {
 	gwater = CreateClientConVar( "pbs_compat_gwater2", "1", true, false, "With your head in GWater2's water, hear as under water.", 0, 1 ),
 	vehicle = CreateClientConVar( "pbs_vehicle_muffle", "0.7", true, false, "Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest).", 0, 1 ),
 	ringing = CreateClientConVar( "pbs_ear_ringing", "1", true, true, "Ear ringing after explosions, in PBS instead of the game's (0 = off, 1 = full).", 0, 1 ),
+	loudReverb = CreateClientConVar( "pbs_reverb_loud", "0.6", true, false, "Reverb of very loud sounds (explosions, gunshots), relative to the rest: 1 = the same, less = drier.", 0, 1 ),
 	recorded = CreateClientConVar( "pbs_reverb_recorded", "1", true, false, "Less PBS reverb on sounds that already have echo recorded into them, so the two don't stack.", 0, 1 ),
 	height = CreateClientConVar( "pbs_emphasis_height", "0", true, false, "Stronger above/below: sounds above brighter, below duller (0 = natural, 1 = up to 6 dB).", 0, 1 ),
+	-- Round 8: real-life effects.
+	blastBass = CreateClientConVar( "pbs_blast_bass", "6", true, false, "Extra bass on explosions, in dB.", 0, 12 ),
+	thump = CreateClientConVar( "pbs_blast_thump", "1", true, false, "The pressure wave of an explosion: a low thump with the bang (0 = off, 1 = full).", 0, 1 ),
+	deafness = CreateClientConVar( "pbs_deafness", "1", true, false, "A blast close by leaves you briefly half deaf, without the ringing tone and without damage (0 = off, 1 = full).", 0, 1 ),
+	wind = CreateClientConVar( "pbs_wind", "1", true, false, "Air rushing past your ears when you move fast: falling, open vehicles, noclip (0 = off, 1 = full).", 0, 1 ),
+	bodyBlock = CreateClientConVar( "pbs_body_block", "1", true, false, "People and NPCs between you and a sound take a little of its treble (0 = off, 1 = full).", 0, 1 ),
+	ground = CreateClientConVar( "pbs_ground_effect", "1", true, false, "Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection (0 = off, 1 = full).", 0, 1 ),
+	muzzle = CreateClientConVar( "pbs_muzzle", "1", true, false, "Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full).", 0, 1 ),
 }
 PBS.cvars = cv
 
@@ -70,11 +79,12 @@ local function PushSettings()
 		calibrationGain = 10 ^ ( AutoNumber( cv.calibration, defaultCalibrationDb ) / 20 ),
 		widthBoost = cv.width:GetFloat(),
 		heightBoost = cv.height:GetFloat(),
+		bodyBlock = cv.bodyBlock:GetFloat(),
 	} )
 end
 
 for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db",
-	"pbs_emphasis_side", "pbs_emphasis_height" } ) do
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 
@@ -128,6 +138,7 @@ hook.Add( "RenderScene", "pbs_listener", function( origin, angles )
 	end
 	lastOrigin, lastTime = origin, now
 
+	Engine.listenerPos, Engine.listenerSpeed = origin, smoothedVelocity:Length()
 	local f, u = angles:Forward(), angles:Up()
 	local vel = smoothedVelocity
 	PBS.module.SetListener( origin.x, origin.y, origin.z, f.x, f.y, f.z, u.x, u.y, u.z, vel.x, vel.y, vel.z )
@@ -155,7 +166,10 @@ hook.Add( "Think", "pbs_engine_state", function()
 	-- your head is in its fluid (enough particles within two particle spacings of your eyes).
 	if ( PBS.module.SetSubmerged and SysTime() > ( Engine.nextWaterCheck or 0 ) ) then
 		Engine.nextWaterCheck = SysTime() + 0.1
-		local submerged = Engine.InGWater( EyePos() )
+		-- Your head under water: the game's own reckoning (any water, brush entities included),
+		-- or GWater2's fluid.
+		local eye = EyePos()
+		local submerged = bit.band( util.PointContents( eye ), CONTENTS_WATER ) != 0 or Engine.InGWater( eye )
 		if ( submerged != Engine.submerged ) then
 			Engine.submerged = submerged
 			PBS.module.SetSubmerged( submerged )
@@ -168,6 +182,19 @@ hook.Add( "Think", "pbs_engine_state", function()
 		Engine.cabin = cabin
 		PBS.module.SetSettings( { cabinMuffle = cabin } )
 	end
+
+	-- Wind in your ears when you move fast: from 450 units/s (a sprint is 400) up to full at
+	-- 2000 (a long fall, a fast car). Not under water or in a closed vehicle.
+	local wind = 0
+	if ( cv.wind:GetFloat() > 0 and !Engine.submerged and ( Engine.cabin or 0 ) < 0.3 ) then
+		wind = math.Clamp( ( ( Engine.listenerSpeed or 0 ) - 450 ) / 1550, 0, 1 ) * cv.wind:GetFloat()
+	end
+	if ( math.abs( wind - ( Engine.wind or 0 ) ) > 0.01 or ( wind == 0 and ( Engine.wind or 0 ) != 0 ) ) then
+		Engine.wind = wind
+		PBS.module.SetSettings( { wind = wind } )
+	end
+
+	Engine.UpdateBodies()
 
 	-- Singleplayer pauses while the menu is open; multiplayer never pauses.
 	local paused = game.SinglePlayer() and gui.IsGameUIVisible()
@@ -256,6 +283,116 @@ local function RecordedReverbFactor( path, opts )
 	return 1 - 0.85 * math.Clamp( ( b - 0.2 ) / 0.6, 0, 1 )
 end
 
+-- Where PBS hears from (the view, set every frame).
+function Engine.ListenerPos()
+	return Engine.listenerPos or EyePos()
+end
+
+-- Muzzle directivity: a gun is louder in front of its barrel than behind the shooter (measured
+-- muzzle blasts: several dB overall, more in the treble). Returns a volume factor and a treble
+-- change in dB for a weapon sound from `ent` heard at `listener`.
+function Engine.Muzzle( ent, listener )
+	local k = cv.muzzle:GetFloat()
+	if ( k <= 0 or !IsValid( ent ) ) then return 1, 0 end
+	local shooter = ent:IsWeapon() and ent:GetOwner() or ent
+	if ( !IsValid( shooter ) or shooter == LocalPlayer() or !( shooter:IsPlayer() or shooter:IsNPC() ) ) then return 1, 0 end
+	local aim = isfunction( shooter.GetAimVector ) and shooter:GetAimVector() or shooter:GetForward()
+	local to = listener - shooter:EyePos()
+	if ( to:LengthSqr() < 1 ) then return 1, 0 end
+	local behind = ( 1 - aim:Dot( to:GetNormalized() ) ) / 2   -- 0 in front .. 1 straight behind
+	return 10 ^ ( -5 * behind * k / 20 ), -6 * behind * k
+end
+
+-- Ground effect: over soft ground the reflection off the ground cancels the middle tones of a
+-- far sound, more when the sound and you are low (outdoor acoustics: a dip of 10 to 20 dB
+-- around a few hundred Hz over grass). Hard ground reflects in step and is left alone. One trace,
+-- when the sound starts. Returns the dip in dB (<= 0).
+local SOFT = { [ MAT_GRASS ] = 1, [ MAT_DIRT ] = 1, [ MAT_SNOW ] = 1, [ MAT_FOLIAGE ] = 1, [ MAT_SAND ] = 0.8, [ MAT_SLOSH ] = 0.5 }
+function Engine.GroundDip( pos, listener )
+	local k = cv.ground:GetFloat()
+	if ( k <= 0 ) then return 0 end
+	local d = pos:Distance( listener )
+	if ( d < 600 ) then return 0 end
+	local mid = ( pos + listener ) * 0.5
+	local tr = util.TraceLine( { start = mid, endpos = mid - Vector( 0, 0, 400 ), mask = MASK_SOLID_BRUSHONLY } )
+	if ( !tr.Hit or tr.StartSolid or tr.HitSky ) then return 0 end
+	local soft = SOFT[ tr.MatType ] or 0
+	if ( soft <= 0 ) then return 0 end
+	local low = math.Clamp( 1 - ( math.max( 0, pos.z - tr.HitPos.z ) + math.max( 0, listener.z - tr.HitPos.z ) ) / 600, 0, 1 )
+	local far = math.Clamp( ( d - 600 ) / 2000, 0, 1 )
+	return -12 * soft * low * far * k
+end
+
+-- People and NPCs near you, for the engine's body blocking: up to 24 nearest, ten times a second.
+local nextBodies, hadBodies = 0, false
+function Engine.UpdateBodies()
+	if ( SysTime() < nextBodies or !PBS.module.SetBodies ) then return end
+	nextBodies = SysTime() + 0.1
+	if ( cv.bodyBlock:GetFloat() <= 0 ) then
+		if ( hadBodies ) then PBS.module.SetBodies( {} ) hadBodies = false end
+		return
+	end
+	local me, from = LocalPlayer(), Engine.ListenerPos()
+	local near = {}
+	for _, ent in ipairs( ents.FindInSphere( from, 2500 ) ) do
+		if ( ent != me and !ent:GetNoDraw() and ( ( ent:IsPlayer() and ent:Alive() ) or ent:IsNPC() or ent:IsNextBot() ) ) then
+			near[ #near + 1 ] = { ent = ent, d = ent:GetPos():DistToSqr( from ) }
+		end
+	end
+	table.sort( near, function( a, b ) return a.d < b.d end )
+	local flat = {}
+	for i = 1, math.min( 24, #near ) do
+		local ent = near[ i ].ent
+		local p, mins, maxs = ent:GetPos(), ent:OBBMins(), ent:OBBMaxs()
+		local radius = math.Clamp( math.min( maxs.x - mins.x, maxs.y - mins.y ) * 0.4, 6, 40 )
+		local n = #flat
+		flat[ n + 1 ], flat[ n + 2 ], flat[ n + 3 ] = p.x, p.y, p.z + mins.z + radius
+		flat[ n + 4 ], flat[ n + 5 ], flat[ n + 6 ] = p.x, p.y, p.z + math.max( mins.z + radius, maxs.z - radius )
+		flat[ n + 7 ] = radius
+	end
+	if ( #flat > 0 or hadBodies ) then PBS.module.SetBodies( flat ) end
+	hadBodies = #flat > 0
+end
+
+-- An explosion went off at `pos` (cl_relay.lua): the pressure wave's thump with it, and if it
+-- was close and not behind walls, a moment of deafness (no tone; real damage still brings the
+-- ringing, sv_ringing.lua). Several sounds of one explosion count once.
+local thumpId, lastBlast = nil, nil
+hook.Add( "PBS_EngineStarted", "pbs_blast", function() thumpId = nil end )
+function Engine.Blast( pos, level )
+	if ( !Engine.Ready() or Engine.UseVanilla() ) then return end
+	if ( lastBlast and SysTime() - lastBlast.t < 0.3 and lastBlast.pos:DistToSqr( pos ) < 200 * 200 ) then return end
+	lastBlast = { t = SysTime(), pos = pos }
+	level = level or 140
+	local listener = Engine.ListenerPos()
+	local thump = cv.thump:GetFloat()
+	if ( thump > 0 and PBS.module.MadeSound ) then
+		thumpId = thumpId or PBS.module.MadeSound( "thump" ) or 0
+		if ( thumpId != 0 ) then
+			local delayed = cv.speedOfSound:GetInt() > 0 and pos:DistToSqr( listener ) > 1000 * 1000
+			local inWater = bit.band( util.PointContents( pos ), CONTENTS_WATER ) != 0
+			PBS.module.Play( thumpId, pos.x, pos.y, pos.z, 0, 0, 0, 0.9 * thump, math.Rand( 0.9, 1.1 ), level, 0, false, delayed,
+				0, 0, 0.4, false, false, 0, 0, 0, inWater, 0 )
+		end
+	end
+	local deaf = cv.deafness:GetFloat()
+	if ( deaf > 0 ) then
+		local near = math.Clamp( 1 - ( pos:Distance( listener ) - 100 ) / 700, 0, 1 )
+		local loud = math.Clamp( ( level - 110 ) / 30, 0, 1 )
+		if ( near > 0 and loud > 0 ) then
+			-- How much of it reaches you: the map's own estimate (walls, corners), else one line.
+			local through = 1
+			if ( PBS.module.HearThrough and PBS.Map and PBS.Map.state.phase == "active" ) then
+				through = PBS.module.HearThrough( listener.x, listener.y, listener.z, pos.x, pos.y, pos.z ) or 1
+			elseif ( util.TraceLine( { start = listener, endpos = pos, mask = MASK_SOLID_BRUSHONLY } ).Hit ) then
+				through = 0.3
+			end
+			local intensity = 0.6 * near * near * loud * math.Clamp( through, 0, 1 ) * deaf
+			if ( intensity > 0.05 ) then PBS.module.EarRing( intensity, 0 ) end
+		end
+	end
+end
+
 -- Play a Source sound name (soundscript or path, with sound characters) at a position.
 -- Returns a voice handle, or nil if the sound isn't loaded yet (caller falls back).
 -- Returns a handle, or nil and why: "busy" means every voice is louder than this sound, so
@@ -279,10 +416,30 @@ function Engine.Play( name, pos, vel, opts )
 		volume = math.min( 2, volume * gain )
 	end
 	send = send * RecordedReverbFactor( path, opts )
+	-- Very loud sounds fill a room less than their level says (round 8: explosions indoors had too
+	-- much echo): from level 100 down to pbs_reverb_loud at 140.
+	if ( level > 100 ) then send = send * ( 1 - ( 1 - cv.loudReverb:GetFloat() ) * math.Clamp( ( level - 100 ) / 40, 0, 1 ) ) end
+	-- In water by the game's own reckoning (water brush entities included).
+	local inWater = bit.band( util.PointContents( pos ), CONTENTS_WATER ) != 0
 	local attach = opts.attach   -- an offset from the listener (world axes), or nil
+	-- Explosions: more bass (round 8: they lacked weight).
+	if ( opts.blast ) then lowDb = lowDb + cv.blastBass:GetFloat() end
+	local listener = Engine.ListenerPos()
+	local dip = 0
+	if ( !attach ) then
+		-- A gun heard from behind the shooter is quieter and duller than from in front.
+		if ( opts.chan == CHAN_WEAPON and level >= 100 ) then
+			local gain, dull = Engine.Muzzle( opts.ent, listener )
+			volume, highDb = volume * gain, highDb + dull
+		end
+		dip = Engine.GroundDip( pos, listener )
+	end
+	-- Speed of sound: for loud sounds further than 20 m (1000 units), or for every sound.
+	local mode = cv.speedOfSound:GetInt()
+	local delayed = !attach and ( mode >= 2 or ( mode == 1 and level >= 100 and pos:DistToSqr( listener ) > 1000 * 1000 ) )
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
-		volume, pitch / 100, level, flags, opts.loop == true, cv.speedOfSound:GetBool() and !attach, lowDb, highDb, send, cabinExempt,
-		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0 )
+		volume, pitch / 100, level, flags, opts.loop == true, delayed, lowDb, highDb, send, cabinExempt,
+		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip )
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle
 end
@@ -290,7 +447,7 @@ end
 function Engine.Update( handle, pos, vel, volume, pitch )
 	if ( !handle or !PBS.engineReady ) then return end
 	vel = vel or vector_origin
-	PBS.module.Update( handle, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, volume or 1, ( pitch or 100 ) / 100 )
+	PBS.module.Update( handle, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, volume or 1, ( pitch or 100 ) / 100, bit.band( util.PointContents( pos ), CONTENTS_WATER ) != 0 )
 end
 
 function Engine.Stop( handle, fade )

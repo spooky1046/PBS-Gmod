@@ -21,6 +21,7 @@ namespace pbs
         Settings,
         Pause,
         Ring,
+        Bodies,
     };
 
     struct Engine::Command
@@ -43,6 +44,9 @@ namespace pbs
         bool paused = false;
         bool inWater = false;     // Play/Update: the sound; Listener: the listener
         float ring = 0.0f;
+        float ringTone = 1.0f;
+        Body bodies[ 24 ];
+        int bodyCount = 0;
     };
 
     struct Engine::Voice
@@ -78,6 +82,10 @@ namespace pbs
         Shelf toneLow, toneHigh;      // the sound's own tone (impacts), on the mono input
         Shelf tilt[ 2 ];              // above/below emphasis, per ear
         Shelf medium;                 // water and closed vehicles
+        Bell ground;                  // ground effect dip
+        Shelf bodyShelf;              // people and NPCs in the way
+        float bodyDb = 0.0f;          // eased
+        float appliedFar = -1.0f;     // far echo send, ramped
         Vec3 bendDir;                 // where the bent part comes from (unit, eased)
         float bendWeight = 0.0f;      // how much of the sound comes that way (eased)
         bool inWater = false;
@@ -204,10 +212,12 @@ namespace pbs
         }
 
         m_slots.assign( size_t( slots ), SlotInfo{} );
+        m_directions = std::make_unique<DirectionProbe[]>( size_t( slots ) );
         m_heard = 0;
         m_occlusion = std::make_unique<Occlusion>( slots );
         m_occlusion->Start();
         m_send.assign( size_t( config.frameSize ), 0.0f );
+        m_farSend.assign( size_t( config.frameSize ), 0.0f );
         for ( auto& b : m_spotSend ) b.assign( size_t( config.frameSize ), 0.0f );
         {
             // Reverb is optional: without it PBS still plays (direct sound only).
@@ -421,7 +431,7 @@ namespace pbs
         c.generation = gen;
         c.play = params;
         c.data = data;
-        if ( m_occlusion && params.level > 0 ) c.inWater = m_occlusion->InWater( params.position );
+        c.inWater = params.inWater || ( m_occlusion && params.level > 0 && m_occlusion->InWater( params.position ) );
         if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
         {
             // One line now, so a sound behind a wall doesn't start at full loudness.
@@ -451,7 +461,7 @@ namespace pbs
         return ( VoiceHandle( gen ) << 16 ) | ( slot + 1 );
     }
 
-    void Engine::Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch )
+    void Engine::Update( VoiceHandle voice, Vec3 position, Vec3 velocity, float volume, float pitch, bool inWater )
     {
         if ( !m_initialised || voice == kNoVoice ) return;
         Command c;
@@ -470,7 +480,7 @@ namespace pbs
         c.velocity = velocity;
         c.volume = volume;
         c.pitch = pitch;
-        c.inWater = m_occlusion && m_occlusion->InWater( position );
+        c.inWater = inWater || ( m_occlusion && m_occlusion->InWater( position ) );
         PushCommand( c );
     }
 
@@ -532,12 +542,63 @@ namespace pbs
         PushCommand( c );
     }
 
-    void Engine::EarRing( float intensity )
+    bool Engine::VoiceEnergy( VoiceHandle voice, double out[ 4 ], float& occlusion, bool& pathing ) const
+    {
+        const uint32_t slot = ( voice & 0xFFFF ) - 1;
+        if ( !m_directions || voice == kNoVoice || slot >= m_slots.size() ) return false;
+        const DirectionProbe& d = m_directions[ slot ];
+        if ( d.generation.load( std::memory_order_acquire ) != uint16_t( voice >> 16 ) ) return false;
+        out[ 0 ] = d.energyLeft.load();
+        out[ 1 ] = d.energyRight.load();
+        out[ 2 ] = d.pathLeft.load();
+        out[ 3 ] = d.pathRight.load();
+        occlusion = d.occlusion.load();
+        pathing = d.pathing.load();
+        return true;
+    }
+
+    bool Engine::VoiceAlive( VoiceHandle voice )
+    {
+        DrainFreedSlots();
+        const uint32_t slot = ( voice & 0xFFFF ) - 1;
+        if ( voice == kNoVoice || slot >= m_slots.size() ) return false;
+        const SlotInfo& s = m_slots[ slot ];
+        return s.busy && !s.stopping && s.generation == uint16_t( voice >> 16 );
+    }
+
+    void Engine::Meter( double out[ 5 ] ) const
+    {
+        for ( int k = 0; k < 5; k++ ) out[ k ] = m_meter[ k ].load( std::memory_order_relaxed );
+    }
+
+    bool Engine::VoiceDirection( VoiceHandle voice, Vec3& direction, Vec3& listener ) const
+    {
+        const uint32_t slot = ( voice & 0xFFFF ) - 1;
+        if ( !m_directions || voice == kNoVoice || slot >= m_slots.size() ) return false;
+        const DirectionProbe& d = m_directions[ slot ];
+        if ( d.generation.load( std::memory_order_acquire ) != uint16_t( voice >> 16 ) ) return false;
+        direction = { d.x.load(), d.y.load(), d.z.load() };
+        listener = { d.lx.load(), d.ly.load(), d.lz.load() };
+        return true;
+    }
+
+    void Engine::EarRing( float intensity, float tone )
     {
         if ( !m_initialised ) return;
         Command c;
         c.type = CommandType::Ring;
         c.ring = intensity;
+        c.ringTone = tone;
+        PushCommand( c );
+    }
+
+    void Engine::SetBodies( const std::vector<Body>& bodies )
+    {
+        if ( !m_initialised ) return;
+        Command c;
+        c.type = CommandType::Bodies;
+        c.bodyCount = int( std::min<size_t>( bodies.size(), 24 ) );
+        for ( int i = 0; i < c.bodyCount; i++ ) c.bodies[ i ] = bodies[ size_t( i ) ];
         PushCommand( c );
     }
 
@@ -626,6 +687,10 @@ namespace pbs
                 v.tilt[ 1 ].Reset();
                 v.appliedEar[ 0 ] = v.appliedEar[ 1 ] = -1.0f;
                 v.medium.Reset();
+                v.ground.Reset();
+                v.bodyShelf.Reset();
+                v.bodyDb = 0.0f;
+                v.appliedFar = -1.0f;
                 v.bendDir = Vec3{};
                 v.bendWeight = 0.0f;
                 v.inWater = c.inWater;
@@ -681,11 +746,23 @@ namespace pbs
                 const float intensity = std::clamp( c.ring, 0.0f, 1.0f );
                 if ( intensity * 1.001f >= m_ringIntensity * m_ringLevel )
                 {
+                    // A blast's deafness (no tone) doesn't silence a ringing that's already there.
+                    const float tone = std::clamp( c.ringTone, 0.0f, 1.0f );
+                    m_ringTone = m_ringLevel > 0.01f ? std::max( m_ringTone, tone ) : tone;
                     m_ringIntensity = intensity;
                     m_ringSeconds = 0.0;
                 }
+                else if ( c.ringTone > m_ringTone )
+                {
+                    // Hurt while already deafened by the blast: the tone joins in.
+                    m_ringTone = std::clamp( c.ringTone, 0.0f, 1.0f );
+                }
                 break;
             }
+            case CommandType::Bodies:
+                m_bodyCount = std::min( c.bodyCount, kMaxBodies );
+                for ( int i = 0; i < m_bodyCount; i++ ) m_bodies[ i ] = c.bodies[ i ];
+                break;
             case CommandType::Settings:
                 m_settings = c.settings;
                 break;
@@ -754,15 +831,65 @@ namespace pbs
         {
             m_reflections->BeginBlock();
             std::fill( m_send.begin(), m_send.end(), 0.0f );
+            std::fill( m_farSend.begin(), m_farSend.end(), 0.0f );
             for ( auto& b : m_spotSend ) std::fill( b.begin(), b.end(), 0.0f );
         }
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
+        {
+            double dry[ 2 ] = { 0.0, 0.0 };
+            for ( int i = 0; i < block; i++ ) { dry[ 0 ] += double( left[ i ] ) * left[ i ]; dry[ 1 ] += double( right[ i ] ) * right[ i ]; }
+            m_meter[ 0 ].store( m_meter[ 0 ].load( std::memory_order_relaxed ) + dry[ 0 ], std::memory_order_relaxed );
+            m_meter[ 1 ].store( m_meter[ 1 ].load( std::memory_order_relaxed ) + dry[ 1 ], std::memory_order_relaxed );
+            m_meter[ 4 ].store( m_meter[ 4 ].load( std::memory_order_relaxed ) + block, std::memory_order_relaxed );
+        }
+        // Wind in your ears: noise, low and rumbling at walking pace, brighter and louder fast,
+        // with slow gusts. Different in each ear.
+        if ( m_settings.wind > 0.001f )
+        {
+            const float w = std::min( 1.0f, m_settings.wind );
+            const float cutoff = 150.0f + 1200.0f * w;
+            const float a = 1.0f - std::exp( -6.2831853f * cutoff / float( m_config.sampleRate ) );
+            const float b = 1.0f - std::exp( -6.2831853f * cutoff * 0.5f / float( m_config.sampleRate ) );
+            float* outs[ 2 ] = { left, right };
+            for ( int i = 0; i < block; i++ )
+            {
+                if ( ( i & 63 ) == 0 )
+                {
+                    m_windSeed = m_windSeed * 1664525u + 1013904223u;
+                    const float target = float( m_windSeed >> 8 ) / float( 1 << 24 );
+                    m_windGust += ( target - m_windGust ) * 0.02f;
+                }
+                for ( int ch = 0; ch < 2; ch++ )
+                {
+                    m_windSeed = m_windSeed * 1664525u + 1013904223u;
+                    const float white = float( int( m_windSeed >> 9 ) - ( 1 << 22 ) ) / float( 1 << 22 );
+                    float& s1 = m_windState[ ch * 2 ];
+                    float& s2 = m_windState[ ch * 2 + 1 ];
+                    s1 += a * ( white - s1 );
+                    s2 += b * ( s1 - s2 );
+                    outs[ ch ][ i ] += s2 * 2.0f * w * w * ( 0.6f + 0.4f * m_windGust );
+                }
+            }
+        }
         if ( reverb )
         {
             const float* spots[ Reflections::kSpots ];
             for ( int k = 0; k < Reflections::kSpots; k++ ) spots[ k ] = m_spotSend[ k ].data();
-            m_reflections->Process( m_send.data(), spots, left, right, m_listener );
+            if ( int( m_meterCopy[ 0 ].size() ) < block ) { m_meterCopy[ 0 ].resize( size_t( block ) ); m_meterCopy[ 1 ].resize( size_t( block ) ); }
+            std::copy( left, left + block, m_meterCopy[ 0 ].begin() );
+            std::copy( right, right + block, m_meterCopy[ 1 ].begin() );
+            m_reflections->Process( m_send.data(), spots, m_farSend.data(), left, right, m_listener );
+            double wet[ 2 ] = { 0.0, 0.0 };
+            for ( int i = 0; i < block; i++ )
+            {
+                const double l = double( left[ i ] ) - m_meterCopy[ 0 ][ size_t( i ) ];
+                const double r = double( right[ i ] ) - m_meterCopy[ 1 ][ size_t( i ) ];
+                wet[ 0 ] += l * l;
+                wet[ 1 ] += r * r;
+            }
+            m_meter[ 2 ].store( m_meter[ 2 ].load( std::memory_order_relaxed ) + wet[ 0 ], std::memory_order_relaxed );
+            m_meter[ 3 ].store( m_meter[ 3 ].load( std::memory_order_relaxed ) + wet[ 1 ], std::memory_order_relaxed );
         }
 
         // Every gain change is ramped across the block: a jump (volume change, A/B switch,
@@ -780,7 +907,7 @@ namespace pbs
         m_pauseGain = pauseTarget;
 
         // Ear ringing (plan A12, reworked after test drop 7): the bang itself is heard first;
-        // 0.2 s later everything drops to almost nothing (up to 40 dB down, highs another 30 dB)
+        // 0.2 s later everything drops very quiet (up to 25 dB down, highs another 20 dB)
         // under a high tone, stays there 1 to 2 s, then comes back slowly over 5 to 10 s, longer
         // for a bigger blast. The tone is capped at ringToneLevel and follows the volume.
         m_ringLevel = RingEnvelope( m_ringSeconds, m_ringIntensity );
@@ -789,9 +916,9 @@ namespace pbs
         {
             const float level = m_ringLevel * m_ringIntensity;
             const float a = Shelf::Coefficient( 1000.0f, m_config.sampleRate );
-            const float g = std::pow( 10.0f, -30.0f * level / 20.0f ) - 1.0f;
-            const float duck = std::pow( 10.0f, -40.0f * level / 20.0f );
-            const float tone = std::min( m_settings.ringToneLevel, 0.126f ) * level * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
+            const float g = std::pow( 10.0f, -20.0f * level / 20.0f ) - 1.0f;
+            const float duck = std::pow( 10.0f, -25.0f * level / 20.0f );
+            const float tone = std::min( m_settings.ringToneLevel, 0.126f ) * level * m_ringTone * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
             const double w0 = 6.283185307 * 3700.0 / m_config.sampleRate, w1 = 6.283185307 * 3707.0 / m_config.sampleRate;
             float* outs[ 2 ] = { left, right };
             for ( int ch = 0; ch < 2; ch++ )
@@ -933,6 +1060,41 @@ namespace pbs
         if ( mediumHighDb != 0.0f ) v.medium.Process( in, block, Shelf::Coefficient( mediumHz, m_config.sampleRate ), mediumHighDb, true );
         const float mediumGain = std::pow( 10.0f, mediumDb / 20.0f );
 
+        // Ground effect: over soft ground at a distance, the middle tones cancel (Lua's estimate).
+        if ( v.params.groundDipDb < -0.1f ) v.ground.Process( in, block, 500.0f, 0.7f, std::max( -15.0f, v.params.groundDipDb ), m_config.sampleRate );
+
+        // People and NPCs in the way: each takes about 3 dB of treble (up to 9), eased.
+        float bodyTarget = 0.0f;
+        if ( m_settings.bodyBlock > 0.0f && m_bodyCount > 0 && !v.params.attached && distUnits > 48.0f )
+        {
+            int crossed = 0;
+            for ( int b = 0; b < m_bodyCount && crossed < 3; b++ )
+            {
+                const Body& body = m_bodies[ b ];
+                // The sound's own body, or yours, doesn't count.
+                const Vec3 axis = body.top - body.bottom;
+                const float axisLen2 = std::max( 1.0f, Dot( axis, axis ) );
+                auto distToAxis = [ & ]( Vec3 p )
+                {
+                    const float t = std::clamp( Dot( p - body.bottom, axis ) / axisLen2, 0.0f, 1.0f );
+                    const Vec3 d = p - ( body.bottom + axis * t );
+                    return std::sqrt( Dot( d, d ) );
+                };
+                if ( distToAxis( v.position ) < body.radius + 24.0f || distToAxis( m_listener.position ) < body.radius + 24.0f ) continue;
+                // Closest approach of the line listener -> sound to the body's axis (sampled).
+                float best = 1e9f;
+                for ( int k = 1; k < 16; k++ )
+                {
+                    const Vec3 p = m_listener.position + ( v.position - m_listener.position ) * ( float( k ) / 16.0f );
+                    best = std::min( best, distToAxis( p ) );
+                }
+                if ( best < body.radius ) crossed++;
+            }
+            bodyTarget = -3.0f * float( crossed ) * std::min( 1.0f, m_settings.bodyBlock );
+        }
+        v.bodyDb += ( bodyTarget - v.bodyDb ) * 0.3f;
+        if ( v.bodyDb < -0.05f ) v.bodyShelf.Process( in, block, Shelf::Coefficient( 2000.0f, m_config.sampleRate ), v.bodyDb, true );
+
         // Distance attenuation (our model) and air absorption (Steam Audio's default model).
         IPLDirectEffectParams direct{};
         direct.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
@@ -983,6 +1145,16 @@ namespace pbs
             const float sendStep = ( send - sendStart ) / float( block );
             for ( int i = 0; i < block; i++ ) bus[ i ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
             v.appliedSend = send;
+            // Far echo: loud sounds only (gunfire, explosions, hard impacts), whatever echo their
+            // file has recorded; through the walls like the reverb.
+            if ( v.params.level >= 100 )
+            {
+                const float far = std::sqrt( distanceGain ) * v.volume * v.fadeGain * medium * through;
+                const float farStart = v.appliedFar < 0.0f ? far : v.appliedFar;
+                const float farStep = ( far - farStart ) / float( block );
+                for ( int i = 0; i < block; i++ ) m_farSend[ size_t( i ) ] += in[ i ] * ( farStart + farStep * float( i + 1 ) );
+                v.appliedFar = far;
+            }
         }
 
         // Pathing: the blocked part of the sound (1 - occlusion) also arrives around the obstacle,
@@ -1096,6 +1268,26 @@ namespace pbs
                 direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( heardAt ), lisSA,
                     ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
             }
+            if ( m_directions )
+            {
+                DirectionProbe& probe = m_directions[ v.slot ];
+                probe.x.store( direction.x, std::memory_order_relaxed );
+                probe.y.store( direction.y, std::memory_order_relaxed );
+                probe.z.store( direction.z, std::memory_order_relaxed );
+                probe.lx.store( m_listener.position.x, std::memory_order_relaxed );
+                probe.ly.store( m_listener.position.y, std::memory_order_relaxed );
+                probe.lz.store( m_listener.position.z, std::memory_order_relaxed );
+                if ( probe.generation.load( std::memory_order_relaxed ) != v.generation )
+                {
+                    probe.energyLeft.store( 0.0, std::memory_order_relaxed );
+                    probe.energyRight.store( 0.0, std::memory_order_relaxed );
+                    probe.pathLeft.store( 0.0, std::memory_order_relaxed );
+                    probe.pathRight.store( 0.0, std::memory_order_relaxed );
+                }
+                probe.occlusion.store( v.pathApplied.occlusion, std::memory_order_relaxed );
+                probe.pathing.store( pathing, std::memory_order_relaxed );
+                probe.generation.store( v.generation, std::memory_order_release );
+            }
             IPLBinauralEffectParams binaural{};
             binaural.direction = direction;
             binaural.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
@@ -1120,13 +1312,25 @@ namespace pbs
                 for ( int e = 0; e < 2; e++ ) v.tilt[ e ].Process( v.out.data[ e ], block, c, tiltDb, true );
             }
             float* outs[ 2 ] = { left, right };
+            double energy[ 2 ] = { 0.0, 0.0 };
             for ( int e = 0; e < 2; e++ )
             {
                 const float start = v.appliedEar[ e ] < 0.0f ? ear[ e ] : v.appliedEar[ e ];
                 const float earStep = ( ear[ e ] - start ) / float( block );
                 const float* o = v.out.data[ e ];
-                for ( int i = 0; i < block; i++ ) outs[ e ][ i ] += o[ i ] * ( start + earStep * float( i + 1 ) );
+                for ( int i = 0; i < block; i++ )
+                {
+                    const float x = o[ i ] * ( start + earStep * float( i + 1 ) );
+                    outs[ e ][ i ] += x;
+                    energy[ e ] += double( x ) * x;
+                }
                 v.appliedEar[ e ] = ear[ e ];
+            }
+            if ( m_directions )
+            {
+                DirectionProbe& probe = m_directions[ v.slot ];
+                probe.energyLeft.store( probe.energyLeft.load( std::memory_order_relaxed ) + energy[ 0 ], std::memory_order_relaxed );
+                probe.energyRight.store( probe.energyRight.load( std::memory_order_relaxed ) + energy[ 1 ], std::memory_order_relaxed );
             }
         }
 
@@ -1146,10 +1350,19 @@ namespace pbs
             pp.listener = l;
             pp.normalizeEQ = IPL_FALSE;
             iplPathEffectApply( v.path, &pp, &v.pathIn, &v.pathOut );
+            double energy[ 2 ] = { 0.0, 0.0 };
             for ( int i = 0; i < block; i++ )
             {
                 left[ i ] += v.pathOut.data[ 0 ][ i ];
                 right[ i ] += v.pathOut.data[ 1 ][ i ];
+                energy[ 0 ] += double( v.pathOut.data[ 0 ][ i ] ) * v.pathOut.data[ 0 ][ i ];
+                energy[ 1 ] += double( v.pathOut.data[ 1 ][ i ] ) * v.pathOut.data[ 1 ][ i ];
+            }
+            if ( m_directions && m_directions[ v.slot ].generation.load( std::memory_order_relaxed ) == v.generation )
+            {
+                DirectionProbe& probe = m_directions[ v.slot ];
+                probe.pathLeft.store( probe.pathLeft.load( std::memory_order_relaxed ) + energy[ 0 ], std::memory_order_relaxed );
+                probe.pathRight.store( probe.pathRight.load( std::memory_order_relaxed ) + energy[ 1 ], std::memory_order_relaxed );
             }
             v.appliedPathGain = pathGain;
         }

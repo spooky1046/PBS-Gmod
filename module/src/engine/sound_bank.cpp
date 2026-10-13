@@ -47,6 +47,96 @@ namespace pbs
         return id;
     }
 
+    SoundId SoundBank::AddMade( const std::string& name, SoundData data )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        auto it = m_byName.find( name );
+        if ( it != m_byName.end() ) return it->second;
+        auto entry = std::make_unique<Entry>();
+        entry->name = name;
+        m_memoryBytes += data.samples.size() * sizeof( float );
+        entry->data = std::make_unique<SoundData>( std::move( data ) );
+        entry->state = int( SoundState::Ready );
+        m_entries.push_back( std::move( entry ) );
+        const SoundId id = SoundId( m_entries.size() );
+        m_byName[ name ] = id;
+        return id;
+    }
+
+    SoundData MakeBulletCrack( int sampleRate, unsigned seed )
+    {
+        SoundData d;
+        d.channels = 1;
+        const int n = sampleRate / 8;   // 125 ms
+        d.samples.assign( size_t( n ), 0.0f );
+        const float wave = 0.0005f * float( sampleRate );   // N-wave length in samples
+        for ( int i = 0; i < int( wave ) + 1; i++ )
+        {
+            const float x = float( i ) / wave;   // 0..1: +1 down to -1
+            d.samples[ size_t( i ) ] = 0.95f * ( 1.0f - 2.0f * std::min( 1.0f, x ) );
+        }
+        // The snap's tail: bright noise dying in a few milliseconds (first-difference filtered).
+        unsigned state = seed * 2654435761u + 1u;
+        float last = 0.0f;
+        for ( int i = int( wave ) + 1; i < n; i++ )
+        {
+            state = state * 1664525u + 1013904223u;
+            const float white = float( int( state >> 9 ) - ( 1 << 22 ) ) / float( 1 << 22 );
+            const float bright = white - last;
+            last = white;
+            const float t = float( i ) / float( sampleRate );
+            d.samples[ size_t( i ) ] = 0.18f * bright * std::exp( -t / 0.006f );
+        }
+        d.frames = n;
+        return d;
+    }
+
+    SoundData MakeNoise( int sampleRate )
+    {
+        SoundData d;
+        d.channels = 1;
+        const int n = sampleRate * 2;
+        d.samples.resize( size_t( n ) );
+        uint32_t seed = 99991u;
+        for ( auto& x : d.samples )
+        {
+            seed = seed * 1664525u + 1013904223u;
+            x = 0.55f * ( float( seed >> 8 ) / float( 1 << 24 ) * 2.0f - 1.0f );
+        }
+        d.frames = n;
+        return d;
+    }
+
+    SoundData MakeBlastThump( int sampleRate )
+    {
+        SoundData d;
+        d.channels = 1;
+        const int n = int( 0.7f * float( sampleRate ) );
+        d.samples.assign( size_t( n ), 0.0f );
+        float peak = 0.0f;
+        for ( int i = 0; i < n; i++ )
+        {
+            const float t = float( i ) / float( sampleRate );
+            // Friedlander pressure curve (positive phase 25 ms, then the suction), smoothed.
+            const float tp = 0.025f;
+            const float fried = ( 1.0f - t / tp ) * std::exp( -1.8f * t / tp );
+            // The rumble after it: two low tones dying away.
+            const float rumble = 0.6f * std::sin( 6.2831853f * 45.0f * t ) * std::exp( -t / 0.18f )
+                               + 0.35f * std::sin( 6.2831853f * 68.0f * t + 1.0f ) * std::exp( -t / 0.11f );
+            const float attack = std::min( 1.0f, t / 0.002f );
+            d.samples[ size_t( i ) ] = attack * ( 0.8f * fried + rumble );
+            peak = std::max( peak, std::fabs( d.samples[ size_t( i ) ] ) );
+        }
+        // Smooth it (a gentle low pass, it is all low end), then normalise.
+        float s = 0.0f;
+        const float a = 1.0f - std::exp( -6.2831853f * 180.0f / float( sampleRate ) );
+        peak = 0.0f;
+        for ( auto& x : d.samples ) { s += a * ( x - s ); x = s; peak = std::max( peak, std::fabs( x ) ); }
+        if ( peak > 0.0f ) for ( auto& x : d.samples ) x *= 0.9f / peak;
+        d.frames = n;
+        return d;
+    }
+
     SoundId SoundBank::DecodeNow( const std::string& name, const std::vector<uint8_t>& bytes )
     {
         SoundId id;

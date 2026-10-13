@@ -16,6 +16,7 @@ local PRESETS = {
 	{ name = "Medium", values = { 2048, 48, 2, 5, 12 } },
 	{ name = "High", values = { 4096, 64, 3, 6, 16 } },
 	{ name = "Ultra", values = { 8192, 64, 3, 8, 32 } },
+	{ name = "Max", values = { 16384, 64, 3, 10, 48 } },
 }
 
 function Settings.CurrentPreset()
@@ -41,9 +42,11 @@ end
 -- Everything "Reset to defaults" puts back (saved client settings only).
 local RESETTABLE = {
 	"pbs_enable", "pbs_volume", "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_speed_of_sound", "pbs_distance_scale",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_ear_ringing", "pbs_vehicle_muffle", "pbs_occlusion", "pbs_occlusion_thickness", "pbs_occlusion_bend", "pbs_occlusion_samples", "pbs_occlusion_floor",
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_ear_ringing", "pbs_vehicle_muffle", "pbs_compat_epvc", "pbs_occlusion", "pbs_occlusion_thickness", "pbs_occlusion_bend", "pbs_occlusion_samples", "pbs_occlusion_floor",
 	"pbs_reverb", "pbs_reverb_level", "pbs_reverb_recorded", "pbs_reverb_rays", "pbs_reverb_bounces", "pbs_reverb_duration", "pbs_reverb_rate",
 	"pbs_pathing", "pbs_pathing_spacing", "pbs_props", "pbs_reverb_spots", "pbs_map_auto", "pbs_debug", "pbs_menu_key",
+	"pbs_reverb_loud", "pbs_blast_bass", "pbs_blast_thump", "pbs_deafness", "pbs_wind", "pbs_body_block", "pbs_ground_effect", "pbs_muzzle",
+	"pbs_nearmiss_hear", "pbs_compat_m9k_nearmiss", "pbs_compat_gwater2", "pbs_far_echo", "pbs_far_horizon",
 }
 
 -- Settings that live on the server: only the host (or an admin) can change them.
@@ -73,6 +76,21 @@ local function Heading( parent, text )
 	l:SetTextColor( Color( 30, 30, 30 ) )
 	l:Dock( TOP )
 	l:DockMargin( 4, 10, 4, 4 )
+	return l
+end
+
+-- What an option costs, from the benchmark (pbs_benchmark, High preset): the audio itself is about
+-- 1 ms of work per 21 ms block; the wall checks and the reverb run on background threads, so a
+-- heavy setting there makes those updates slower, never the sound choppy.
+local COST_COLOR = { none = Color( 90, 140, 90 ), low = Color( 60, 140, 60 ), medium = Color( 190, 130, 20 ), high = Color( 200, 60, 50 ) }
+local function Cost( parent, level, text )
+	local l = vgui.Create( "DLabel", parent )
+	l:SetText( "Cost: " .. level .. ( text and ( ", " .. text ) or "" ) )
+	l:SetWrap( true )
+	l:SetAutoStretchVertical( true )
+	l:SetTextColor( COST_COLOR[ level ] or COST_COLOR.medium )
+	l:Dock( TOP )
+	l:DockMargin( 24, -6, 8, 8 )
 	return l
 end
 
@@ -148,28 +166,90 @@ function Settings.Open()
 
 	-- Features.
 	p = Page( sheet, "Features", "icon16/brick.png" )
+	Heading( p, "Hearing direction" )
 	Check( p, "3D audio for headphones (HRTF)", "pbs_hrtf", "Direction, including above and below. Off plays every sound from the middle." )
+	Cost( p, "low", "most of the ~1 ms of audio work per block" )
 	Check( p, "Far sounds lose their highs", "pbs_air_absorption" )
-	Slider( p, "Ear ringing after explosions", "pbs_ear_ringing", 0, 1, 2, "Muffled sound and a high tone that fades, instead of the game's own effect. 0 is off." )
-	Slider( p, "Closed vehicles muffle outside", "pbs_vehicle_muffle", 0, 1, 2, "Inside a car or tank, sound from outside is quieter and duller. Seats and open vehicles don't." )
-	Check( p, "Speed of sound", "pbs_speed_of_sound", "A sound 343 m away arrives a second later, like real thunder or far gunfire." )
+	Cost( p, "none" )
+	Heading( p, "Walls" )
 	Check( p, "Walls block sound", "pbs_occlusion" )
+	Cost( p, "medium", "background thread, a few rays per sound" )
 	Check( p, "Thicker walls block more", "pbs_occlusion_thickness" )
+	Cost( p, "low", "one more ray per sound" )
 	Check( p, "Sound bends around corners and through doorways", "pbs_occlusion_bend", "Found from the map as you play, no baking. Bass bends round more easily than treble." )
-	Check( p, "Reverb and outdoor echo", "pbs_reverb" )
-	Check( p, "Less reverb on sounds that have their own echo", "pbs_reverb_recorded", "Many weapon sounds have a room or a distant echo recorded in; PBS's echo backs off on those so the two don't stack." )
-	Check( p, "Physics impacts as loud as they hit", "pbs_impacts", "Heavy and fast hits carry further and sound heavier; metal rings.", true )
-	Check( p, "Take over NPC speech", "pbs_take_speech", "Lip sync and captions keep working.", true )
-	Heading( p, "Experimental" )
-	Check( p, "Sound around corners", "pbs_pathing", "Bakes the area around you the first time (5 to 15 s, see the Map tab), then it's saved." )
+	Cost( p, "medium", "background thread; walls and bending together measured 2 to 4 ms per update for 32 sounds" )
+	Check( p, "Sound around corners, baked", "pbs_pathing", "The long way round, through rooms and corridors. Bakes the area around you the first time (5 to 15 s, see the Map tab), then it's saved." )
+	Cost( p, "medium", "a one-off bake per map, then little" )
 	Check( p, "Props block sound", "pbs_props", "Crates, barrels and contraption parts block and reflect sound." )
-	Check( p, "Reverb from where loud sounds are", "pbs_reverb_spots", "A shot in a hall keeps the hall's reverb even when you're outside it. Costs about 10 ms of background CPU per place." )
+	Cost( p, "medium", "rebuilds the scene when props move; heavy with big contraptions" )
+	Heading( p, "Reverb" )
+	Check( p, "Reverb and outdoor echo", "pbs_reverb" )
+	Cost( p, "high", "background thread, 10 to 16 ms per update (the Quality tab sets how often)" )
+	Check( p, "Less reverb on sounds that have their own echo", "pbs_reverb_recorded", "Many weapon sounds have a room or a distant echo recorded in; PBS's echo backs off on those so the two don't stack." )
+	Cost( p, "none" )
+	Slider( p, "Reverb of very loud sounds", "pbs_reverb_loud", 0, 1, 2, "Explosions and gunshots fill a room less than their loudness says; 1 treats them like any sound, lower is drier." )
+	Cost( p, "none" )
+	Slider( p, "Far echo", "pbs_far_echo", 0, 2, 2, "Gunfire and explosions echo back from distant buildings, cliffs and hills, seconds later and duller, from their direction. 0 is off (MW Base guns then keep their own echo layer)." )
+	Cost( p, "low", "a few traces when you move 4 m; audio thread under 0.1 ms per block" )
+	Slider( p, "Far echo from the horizon", "pbs_far_horizon", 0, 2, 2, "Where the map is open sky to its edge, a faint rolling echo from the land beyond, like real tree lines and hills." )
+	Cost( p, "none" )
+	Check( p, "Reverb from where loud sounds are (experimental)", "pbs_reverb_spots", "A shot in a hall keeps the hall's reverb even when you're outside it." )
+	Cost( p, "high", "about 10 ms of background CPU per place, up to 2 places" )
+	Heading( p, "Game" )
+	Check( p, "Physics impacts as loud as they hit", "pbs_impacts", "Heavy and fast hits carry further and sound heavier; metal rings.", true )
+	Cost( p, "none" )
+	Check( p, "Take over NPC speech", "pbs_take_speech", "Lip sync and captions keep working.", true )
+	Cost( p, "none" )
+	Check( p, "Proximity voice chat follows PBS", "pbs_compat_epvc", "With Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles the way PBS hears them." )
+	Cost( p, "low", "one wall check per talker, 5 times a second" )
+	Check( p, "GWater2 water counts as water", "pbs_compat_gwater2", "With your head in GWater2's fluid, you hear as under water." )
+	Cost( p, "low", "one check 10 times a second" )
+
+	-- Real-life effects (round 8).
+	p = Page( sheet, "Real life", "icon16/weather_clouds.png" )
+	Heading( p, "Distance" )
+	local sos = vgui.Create( "DComboBox", p )
+	sos:Dock( TOP )
+	sos:DockMargin( 4, 4, 300, 2 )
+	local SOS = { "Off", "Far loud sounds (gunfire, explosions)", "Every sound" }
+	for i, label in ipairs( SOS ) do sos:AddChoice( label, i - 1 ) end
+	sos:SetValue( SOS[ math.Clamp( GetConVar( "pbs_speed_of_sound" ):GetInt(), 0, 2 ) + 1 ] )
+	sos.OnSelect = function( _, _, _, value ) RunConsoleCommand( "pbs_speed_of_sound", tostring( value ) ) end
+	Note( p, "Speed of sound: a gun 343 m away is heard a second after its flash, like real thunder. \"Far loud sounds\" delays gunfire and explosions further than 20 m; \"every sound\" delays everything, footsteps too." )
+	Cost( p, "none" )
+	Slider( p, "Ground effect", "pbs_ground_effect", 0, 1, 2, "Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection." )
+	Cost( p, "low", "one trace when a far sound starts" )
+	Slider( p, "Gun direction", "pbs_muzzle", 0, 1, 2, "A gun is louder and brighter in front of the barrel than behind the shooter." )
+	Cost( p, "none" )
+	Slider( p, "People block sound", "pbs_body_block", 0, 1, 2, "Players and NPCs between you and a sound take a little of its treble (about 3 dB each)." )
+	Cost( p, "low", "audio thread, under 0.1 ms per block" )
+	Heading( p, "Explosions" )
+	Slider( p, "Explosion bass (dB)", "pbs_blast_bass", 0, 12, 1, "Extra low end on explosions so they have weight." )
+	Cost( p, "none" )
+	Slider( p, "Explosion thump", "pbs_blast_thump", 0, 1, 2, "The pressure wave: a low thump with the bang, felt more than heard." )
+	Cost( p, "low", "one extra sound per explosion" )
+	Slider( p, "Short deafness after a blast", "pbs_deafness", 0, 1, 2, "A blast close by and in the open leaves you half deaf for a moment, without the ringing tone and without damage." )
+	Cost( p, "none" )
+	Slider( p, "Ear ringing when hurt by a blast", "pbs_ear_ringing", 0, 1, 2, "Muffled sound and a high tone that fades, instead of the game's own effect. 0 is off." )
+	Cost( p, "none" )
+	Heading( p, "Moving" )
+	Slider( p, "Wind when moving fast", "pbs_wind", 0, 1, 2, "Air rushing past your ears when falling, in open vehicles or in noclip. Not in closed vehicles or under water." )
+	Cost( p, "low", "audio thread, a few microseconds per block" )
+	Slider( p, "Closed vehicles muffle outside", "pbs_vehicle_muffle", 0, 1, 2, "Inside a car or tank, sound from outside is quieter and duller. Seats and open vehicles don't." )
+	Cost( p, "none" )
+	Heading( p, "Bullets" )
+	Check( p, "Bullets crack and whizz past", "pbs_nearmiss", "Fast bullets crack where they pass closest, slower ones whizz. For everyone on the server.", true )
+	Cost( p, "low", "on the host: a little math per bullet" )
+	Check( p, "Hear bullets crack and whizz past", "pbs_nearmiss_hear", "Your own choice, when the host has it on." )
+	Cost( p, "none" )
+	Check( p, "Replace M9K's own bullet whizz", "pbs_compat_m9k_nearmiss", "On: M9K bullets sound like every other gun's. Off: M9K keeps its own whizz and PBS adds nothing for it." )
+	Cost( p, "none" )
 
 	-- Quality.
 	p = Page( sheet, "Quality", "icon16/cog.png" )
 	Slider( p, "Reverb rays", "pbs_reverb_rays", 512, 16384, 0, "More is smoother and costs more." )
 	Slider( p, "Reverb bounces", "pbs_reverb_bounces", 8, 64, 0, "Fewer cuts long tails short." )
-	Slider( p, "Reverb length (s)", "pbs_reverb_duration", 0.5, 3, 1 )
+	Slider( p, "Reverb length (s)", "pbs_reverb_duration", 0.5, 3, 1, "Longer keeps far echoes on big maps; the audio thread's reverb work grows with it." )
 	Slider( p, "Reverb updates per second", "pbs_reverb_rate", 1, 30, 0 )
 	Slider( p, "Rays per sound for walls", "pbs_occlusion_samples", 1, 64, 0 )
 	Slider( p, "Sound around corners: probe spacing (m)", "pbs_pathing_spacing", 1, 10, 1, "Smaller is finer and bakes longer." )

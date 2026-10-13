@@ -15,6 +15,8 @@ function Rules.TakeSpeech() return takeSpeech:GetBool() end
 -- Physics impacts as loud as their energy (server/sv_impacts.lua). Replicated so the settings
 -- window can show it.
 CreateConVar( "pbs_impacts", "1", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Physics impacts as loud as their energy: a heavy door slammed into a wall carries down the hallway." )
+-- Bullets that pass near you crack (supersonic) or whizz (server/sv_nearmiss.lua).
+CreateConVar( "pbs_nearmiss", "1", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Bullets passing near a player crack or whizz past them." )
 
 
 local SND_CHANGE_VOL, SND_CHANGE_PITCH, SND_STOP, SND_STOP_LOOPING = 1, 2, 4, 32
