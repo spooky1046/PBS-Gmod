@@ -1641,6 +1641,24 @@ static void TestFarEcho( Rig& rig )
     if ( !refl.SimulateNow( wall, { hard }, l, rt, error ) ) { Check( false, "far echo scene: " + error ); refl.Shutdown(); return; }
     std::vector<float> zero( 256, 0.0f ), click( 256, 0.0f ), outL( 256 ), outR( 256 );
     click[ 0 ] = 1.0f;   // one sample: every frequency, so the ears differ as they would
+    {
+        // The reverb's own echo off that wall (Steam Audio, first-order Ambisonics): which ear?
+        double rl = 0, rr = 0;
+        for ( int b = 0; b < int( 0.6 * rig.rate / 256 ); b++ )
+        {
+            std::fill( outL.begin(), outL.end(), 0.0f );
+            std::fill( outR.begin(), outR.end(), 0.0f );
+            refl.BeginBlock();
+            refl.Process( b == 0 ? click.data() : zero.data(), nullptr, zero.data(), outL.data(), outR.data(), l );
+            for ( int i = 0; i < 256; i++ )
+            {
+                const double t = double( b * 256 + i ) / rig.rate;
+                if ( t > 0.25 && t < 0.4 ) { rl += double( outL[ i ] ) * outL[ i ]; rr += double( outR[ i ] ) * outR[ i ]; }
+            }
+        }
+        std::printf( "    reverb's own wall echo: left/right %.1f dB%c", 10.0 * std::log10( std::max( 1e-15, rl ) / std::max( 1e-15, rr ) ), 10 );
+        for ( int b = 0; b < int( 3.5 * rig.rate / 256 ); b++ ) { refl.BeginBlock(); refl.Process( zero.data(), nullptr, zero.data(), outL.data(), outR.data(), l ); }   // let it die away
+    }
     double before = 0, atEchoL = 0, atEchoR = 0, after = 0;
     const int blocks = int( 0.8 * rig.rate / 256 );
     for ( int b = 0; b < blocks; b++ )
