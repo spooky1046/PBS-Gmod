@@ -32,6 +32,13 @@ AddCSLuaFile( "pbs/tests/cl_partials_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_round8_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_strafe_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_echo_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_perf_test.lua" )
+
+-- Tests: the performance baseline ("bare") loads nothing of PBS but the performance test.
+if ( string.find( file.Read( "pbs_test/perf.json", "DATA" ) or "", "\"bare\"", 1, true ) ) then
+	if ( CLIENT ) then include( "pbs/tests/cl_perf_test.lua" ) else include( "pbs/tests/sv_perf_test.lua" ) end
+	return
+end
 
 PBS = PBS or {}
 PBS.VERSION = "0.7.0-m6"
@@ -67,6 +74,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_round8_test.lua" )
 	include( "pbs/tests/cl_strafe_test.lua" )
 	include( "pbs/tests/cl_echo_test.lua" )
+	include( "pbs/tests/cl_perf_test.lua" )
 else
 	include( "pbs/server/sv_impacts.lua" )
 	include( "pbs/server/sv_ringing.lua" )
@@ -88,4 +96,5 @@ else
 	include( "pbs/tests/sv_round8_test.lua" )
 	include( "pbs/tests/sv_strafe_test.lua" )
 	include( "pbs/tests/sv_echo_test.lua" )
+	include( "pbs/tests/sv_perf_test.lua" )
 end

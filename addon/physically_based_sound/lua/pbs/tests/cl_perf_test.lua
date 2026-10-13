@@ -1,0 +1,168 @@
+-- Performance test (round 8: "a hard map is laggy, even with PBS disabled"). Runs only when
+-- data/pbs_test/perf.json exists; its "mode" says what is measured:
+--   full     PBS as it is;
+--   disabled pbs_enable 0 for the test (put back afterwards);
+--   bare     PBS's Lua not loaded at all, only this test (pbs_init.lua checks it): the baseline;
+--   ab       pbs_ab 1 (F9: PBS silent, vanilla heard) for the test.
+-- With "fresh": true the map's saved files are deleted first, so the map is processed and the
+-- around-corner bake runs again during the measurement (what a new map costs).
+-- A busy scene runs (sv_perf_test.lua), then for 20 s: frame times (mean, 95th and 99th
+-- percentile, worst), the time each PBS hook took on the client and on the server, and the
+-- module's own numbers.
+
+local CONFIG = "pbs_test/perf.json"
+if ( !file.Exists( CONFIG, "DATA" ) ) then return end
+local config = util.JSONToTable( file.Read( CONFIG, "DATA" ) or "" ) or {}
+local mode = config.mode or "full"
+
+local function Write( rec )
+	rec.realm = "CL"
+	rec.mode = mode
+	file.CreateDir( "pbs_test" )
+	file.Append( "pbs_test/perf_results.txt", util.TableToJSON( rec ) .. "\n" )
+	MsgN( "[PBS PERF] ", util.TableToJSON( rec ) )
+end
+
+local co, wake = nil, 0
+local function Wait( s ) wake = SysTime() + s coroutine.yield() end
+local serverReport
+net.Receive( "pbs_perf", function() serverReport = util.JSONToTable( net.ReadString() ) end )
+local function Send( what ) net.Start( "pbs_perf" ) net.WriteString( what ) net.SendToServer() end
+
+-- Client hooks of PBS, timed.
+local spent = {}
+local function WrapHooks()
+	for event, list in pairs( hook.GetTable() ) do
+		for id, fn in pairs( list ) do
+			local name = tostring( id )
+			if ( isfunction( fn ) and string.find( name, "^pbs" ) and !string.find( name, "perf" ) ) then
+				local key = event .. "/" .. name
+				spent[ key ] = { seconds = 0, calls = 0 }
+				-- Keep ULib's priority (PBS's capture hooks run early to take sounds over).
+				local priority
+				if ( hook.GetULibTable ) then
+					for prio, ids in pairs( hook.GetULibTable()[ event ] or {} ) do
+						if ( istable( ids ) and ids[ id ] ) then priority = prio end
+					end
+				end
+				hook.Add( event, id, function( ... )
+					local t0 = SysTime()
+					local a, b, c, d = fn( ... )
+					local s = spent[ key ]
+					s.seconds, s.calls = s.seconds + SysTime() - t0, s.calls + 1
+					return a, b, c, d
+				end, priority )
+			end
+		end
+	end
+end
+
+-- Every call into the module, timed (the game waits for these).
+local moduleSpent = {}
+local function WrapModule()
+	if ( !PBS or !PBS.module ) then return end
+	for name, fn in pairs( PBS.module ) do
+		if ( isfunction( fn ) ) then
+			moduleSpent[ name ] = { seconds = 0, calls = 0, worst = 0 }
+			PBS.module[ name ] = function( ... )
+				local t0 = SysTime()
+				local r = { fn( ... ) }
+				local d = SysTime() - t0
+				local s = moduleSpent[ name ]
+				s.seconds, s.calls, s.worst = s.seconds + d, s.calls + 1, math.max( s.worst, d )
+				return unpack( r )
+			end
+		end
+	end
+end
+
+local frames, last = nil, nil
+hook.Add( "Think", "pbs_perf_frames", function()
+	local now = SysTime()
+	if ( frames and last ) then frames[ #frames + 1 ] = now - last end
+	last = now
+end )
+
+local function Run()
+	local enableBefore
+	if ( mode != "bare" ) then
+		while ( !( PBS.Map and ( PBS.Map.state.phase == "active" or PBS.Map.state.phase == "failed" ) ) ) do Wait( 0.5 ) end
+		if ( config.fresh ) then
+			PBS.Map.DeleteFiles()
+			PBS.Map.Start()
+			Wait( 1 )
+			while ( !( PBS.Map.state.phase == "active" or PBS.Map.state.phase == "failed" ) ) do Wait( 0.5 ) end
+		end
+		if ( mode == "disabled" ) then
+			enableBefore = GetConVar( "pbs_enable" ):GetString()
+			RunConsoleCommand( "pbs_enable", "0" )
+		elseif ( mode == "ab" ) then
+			RunConsoleCommand( "pbs_ab", "1" )
+		end
+	else
+		Wait( 20 )
+	end
+	Wait( 3 )
+	Send( "stress" )
+	Wait( 8 )   -- props settle into their shoving, NPCs start walking
+	WrapHooks()
+	WrapModule()
+	local bakeAtStart = PBS and PBS.module and PBS.module.BakeStatus and PBS.module.BakeStatus().phase
+	Send( "reset" )
+	frames = {}
+	Wait( 20 )
+	local f = frames
+	frames = nil
+	Send( "report" )
+	local stop = SysTime() + 5
+	while ( !serverReport and SysTime() < stop ) do Wait( 0.1 ) end
+	table.sort( f )
+	local sum = 0
+	for _, x in ipairs( f ) do sum = sum + x end
+	local function pct( p ) return #f > 0 and math.Round( f[ math.max( 1, math.ceil( #f * p ) ) ] * 1000, 2 ) or -1 end
+	local client = {}
+	for key, s in pairs( spent ) do
+		if ( s.calls > 0 ) then client[ #client + 1 ] = { hook = key, ms = math.Round( s.seconds * 1000, 2 ), calls = s.calls } end
+	end
+	table.sort( client, function( a, b ) return a.ms > b.ms end )
+	local calls = {}
+	for name, m in pairs( moduleSpent ) do
+		if ( m.calls > 0 ) then calls[ #calls + 1 ] = { fn = name, ms = math.Round( m.seconds * 1000, 2 ), calls = m.calls, worstMs = math.Round( m.worst * 1000, 2 ) } end
+	end
+	table.sort( calls, function( a, b ) return a.ms > b.ms end )
+	local rec = {
+		moduleCalls = calls,
+		kind = "perf", map = game.GetMap(), frames = #f, seconds = math.Round( sum, 1 ),
+		meanMs = #f > 0 and math.Round( sum / #f * 1000, 2 ) or -1, p95Ms = pct( 0.95 ), p99Ms = pct( 0.99 ), worstMs = pct( 1 ),
+		clientHooks = client, serverHooks = serverReport, props = #ents.FindByClass( "prop_physics" ),
+	}
+	if ( PBS and PBS.module and PBS.module.Stats ) then
+		local s = PBS.module.Stats()
+		rec.audio = { voices = s.activeVoices, lastBlockMs = s.lastBlockMs and math.Round( s.lastBlockMs, 2 ), maxBlockMs = s.maxBlockMs and math.Round( s.maxBlockMs, 2 ), late = s.lateBlocks }
+		if ( PBS.module.ReverbStats ) then local r = PBS.module.ReverbStats() rec.reverb = { lastSimMs = r.lastSimMs, maxSimMs = r.maxSimMs, active = r.active } end
+		if ( PBS.module.OcclusionStats ) then rec.occlusion = PBS.module.OcclusionStats() end
+		if ( PBS.module.BakeStatus ) then local b = PBS.module.BakeStatus() rec.bake = { phase = b.phase, ready = b.ready, atStart = bakeAtStart } end
+	end
+	rec.fresh = config.fresh == true
+	Write( rec )
+	if ( enableBefore ) then RunConsoleCommand( "pbs_enable", enableBefore ) end
+	if ( mode == "ab" ) then RunConsoleCommand( "pbs_ab", "0" ) end
+	Write( { kind = "done" } )
+	file.Write( "pbs_test/perf_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
+end
+
+hook.Add( "InitPostEntity", "pbs_perf_test", function()
+	timer.Simple( 3, function() co = coroutine.create( Run ) end )
+end )
+
+hook.Add( "Think", "pbs_perf_test", function()
+	if ( !co or SysTime() < wake ) then return end
+	local ok, err = coroutine.resume( co )
+	if ( !ok ) then
+		Write( { kind = "error", error = tostring( err ) } )
+		co = nil
+		file.Write( "pbs_test/perf_done.txt", "error" )
+	elseif ( coroutine.status( co ) == "dead" ) then
+		co = nil
+	end
+end )
