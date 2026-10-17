@@ -51,6 +51,12 @@ namespace pbs::soundmap
         float reverberant[ 3 ] = { 0, 0, 0 };
         float sourceRoomReverberant[ 3 ] = { 0, 0, 0 };
         int reverberantEntry = -1;
+        // The room on the other side of that opening and the reverberant energy in it (its
+        // reverb is heard from the opening), and the opening itself.
+        int neighborRegion = -1;
+        float neighborReverberant[ 3 ] = { 0, 0, 0 };
+        Vec3 entryCenter;
+        float entryArea = 0.0f;   // m^2
     };
 
     class Propagator

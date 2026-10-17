@@ -19,6 +19,7 @@
 
 #include "../engine/types.h"
 #include "../geometry/world.h"
+#include "../soundmap/propagation.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -120,6 +121,15 @@ namespace pbs
         // generation yet.
         bool Result( uint32_t slot, uint16_t generation, DirectPath& out ) const;
 
+        // PBS 2: the baked sound map. With it, each sound's ways through the rooms and its echo
+        // into yours are worked out as well (soundmap/propagation.h), and the bending search is
+        // skipped for sounds in another room (the ways replace it). Game thread.
+        void SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map );
+        void SetDoorOpen( int door, float open );   // the door's index in the sound map, 0 shut .. 1 open
+        // Audio thread, lock-free: the latest for a voice (false: none yet, or no sound map).
+        bool PropagationFor( uint32_t slot, uint16_t generation, soundmap::Propagation& out ) const;
+        int ListenerRegion() const { return m_listenerRegion.load( std::memory_order_relaxed ); }
+
         OcclusionStats Stats() const;
 
         // Wall crossings along a line, for tests and the debug view: material and metres.
@@ -142,6 +152,8 @@ namespace pbs
             std::shared_ptr<const std::unordered_map<int, Object>> objects;
             OcclusionSettings settings;
             int grateMaterial = 0;
+            std::shared_ptr<const soundmap::SoundMap> soundMap;
+            std::vector<float> doorOpen;
         };
 
         struct Slot
@@ -198,6 +210,18 @@ namespace pbs
         std::atomic<double> m_maxPassMs{ 0.0 };
         std::atomic<int> m_active{ 0 };
         std::atomic<bool> m_worldFlag{ false };
+
+        std::shared_ptr<const soundmap::SoundMap> m_soundMap;   // guarded by m_mutex
+        std::vector<float> m_doorOpen;                          // guarded by m_mutex
+        // Published per voice with a sequence count (writer: worker; reader: audio thread).
+        struct PropagationSlot
+        {
+            std::atomic<uint32_t> sequence{ 0 };
+            uint16_t generation = 0;
+            soundmap::Propagation data;
+        };
+        std::unique_ptr<PropagationSlot[]> m_propagation;
+        std::atomic<int> m_listenerRegion{ -1 };
     };
 
     // Transmission through `metres` of a material, per band (mass law around its reference).

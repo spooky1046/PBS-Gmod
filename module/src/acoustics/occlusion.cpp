@@ -62,7 +62,41 @@ namespace pbs
         }
     }
 
-    Occlusion::Occlusion( int slots ) : m_inputs( size_t( slots ) ), m_slots( size_t( slots ) ), m_pattern( SamplePattern() ), m_bendCache( size_t( slots ) ) {}
+    Occlusion::Occlusion( int slots ) : m_inputs( size_t( slots ) ), m_slots( size_t( slots ) ), m_pattern( SamplePattern() ), m_bendCache( size_t( slots ) ),
+        m_propagation( std::make_unique<PropagationSlot[]>( size_t( slots ) ) ) {}
+
+    void Occlusion::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        m_doorOpen.assign( map ? map->doors.size() : 0, 1.0f );
+        m_soundMap = std::move( map );
+        if ( !m_soundMap ) m_listenerRegion = -1;
+    }
+
+    void Occlusion::SetDoorOpen( int door, float open )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        if ( door >= 0 && size_t( door ) < m_doorOpen.size() ) m_doorOpen[ size_t( door ) ] = std::clamp( open, 0.0f, 1.0f );
+    }
+
+    bool Occlusion::PropagationFor( uint32_t slot, uint16_t generation, soundmap::Propagation& out ) const
+    {
+        if ( slot >= m_slots.size() ) return false;
+        const PropagationSlot& ps = m_propagation[ slot ];
+        for ( int attempt = 0; attempt < 3; attempt++ )
+        {
+            const uint32_t before = ps.sequence.load( std::memory_order_acquire );
+            if ( before & 1u ) continue;   // being written
+            const uint16_t g = ps.generation;
+            const soundmap::Propagation copy = ps.data;
+            std::atomic_thread_fence( std::memory_order_acquire );
+            if ( ps.sequence.load( std::memory_order_relaxed ) != before ) continue;
+            if ( g != generation || !copy.valid ) return false;
+            out = copy;
+            return true;
+        }
+        return false;
+    }
 
     float EdgeLossDb( float excessMetres, float hz )
     {
@@ -602,6 +636,8 @@ namespace pbs
     {
         std::vector<SourceInput> inputs;
         std::vector<Vec3> near;              // what the listener sees, for bending
+        std::shared_ptr<const soundmap::SoundMap> propagationMap;
+        std::unique_ptr<soundmap::Propagator> propagator;
         Vec3 nearFrom{ 1e9f, 1e9f, 1e9f };
         auto nearTime = std::chrono::steady_clock::now();
         uint64_t pass = 0;
@@ -614,7 +650,7 @@ namespace pbs
                 const auto wait = std::chrono::duration<double>( 1.0 / double( m_settings.rateHz ) );
                 m_cv.wait_for( lock, wait, [ this ] { return m_stop; } );
                 if ( m_stop ) return;
-                s = { m_world, m_materials, m_objects, m_settings, m_grateMaterial };
+                s = { m_world, m_materials, m_objects, m_settings, m_grateMaterial, m_soundMap, m_doorOpen };
                 listener = m_listener;
                 inputs = m_inputs;
             }
@@ -622,6 +658,16 @@ namespace pbs
 
             const auto t0 = std::chrono::steady_clock::now();
             pass++;
+            if ( s.soundMap != propagationMap )
+            {
+                propagationMap = s.soundMap;
+                propagator = propagationMap ? std::make_unique<soundmap::Propagator>( *propagationMap ) : nullptr;
+            }
+            if ( propagator )
+            {
+                for ( size_t d = 0; d < s.doorOpen.size(); d++ ) propagator->SetDoorOpen( int( d ), s.doorOpen[ d ] );
+                m_listenerRegion = propagationMap->RegionAt( listener );
+            }
             // The listener's fan: again when they moved 16 units or after a quarter second.
             if ( s.settings.bending && ( Length( listener - nearFrom ) > 16.0f || t0 - nearTime > std::chrono::milliseconds( 250 ) ) )
             {
@@ -637,11 +683,15 @@ namespace pbs
                 if ( !in.active ) continue;
                 active++;
                 DirectPath r = ComputeWith( s, listener, in.position, s.settings.samples );
+                soundmap::Propagation prop;
+                if ( propagator ) prop = propagator->Compute( listener, in.position );
+                const bool otherRoom = prop.valid && prop.sourceRegion != prop.listenerRegion;
                 // Bending: searched for each sound about ten times a second (every fourth pass,
-                // spread over the sounds), the last result kept in between.
+                // spread over the sounds), the last result kept in between. Not for a sound in
+                // another room of the sound map: its ways through the openings replace it.
                 BendCache& cache = m_bendCache[ i ];
                 if ( cache.generation != in.generation ) cache = BendCache{ in.generation, false, {} };
-                if ( s.settings.bending && r.occlusion < 1.0f )
+                if ( s.settings.bending && r.occlusion < 1.0f && !otherRoom )
                 {
                     if ( !cache.has || ( pass + i ) % 4 == 0 )
                     {
@@ -671,6 +721,15 @@ namespace pbs
                 slot.fromY.store( r.bendFrom.y, std::memory_order_relaxed );
                 slot.fromZ.store( r.bendFrom.z, std::memory_order_relaxed );
                 slot.valid.store( true, std::memory_order_release );
+                {
+                    PropagationSlot& ps = m_propagation[ i ];
+                    const uint32_t sequence = ps.sequence.load( std::memory_order_relaxed );
+                    ps.sequence.store( sequence + 1, std::memory_order_relaxed );
+                    std::atomic_thread_fence( std::memory_order_release );
+                    ps.generation = in.generation;
+                    ps.data = prop;
+                    ps.sequence.store( sequence + 2, std::memory_order_release );
+                }
                 m_updates++;
             }
             const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();

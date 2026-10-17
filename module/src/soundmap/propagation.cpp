@@ -132,6 +132,14 @@ namespace pbs::soundmap
                 out.sourceRoomReverberant[ b ] = energy[ size_t( rs ) * 3 + size_t( b ) ];
             }
             out.reverberantEntry = rl == rs ? -1 : entry[ size_t( rl ) ];
+            if ( out.reverberantEntry >= 0 )
+            {
+                const Portal& p = m_map.portals[ size_t( out.reverberantEntry ) ];
+                out.neighborRegion = p.a == rl ? p.b : p.a;
+                for ( int b = 0; b < 3; b++ ) out.neighborReverberant[ b ] = energy[ size_t( out.neighborRegion ) * 3 + size_t( b ) ];
+                out.entryCenter = p.center;
+                out.entryArea = p.area;
+            }
         }
 
         if ( rs == rl ) return out;

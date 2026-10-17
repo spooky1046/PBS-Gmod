@@ -99,7 +99,20 @@ local function Run()
 	if ( mode != "bare" ) then
 		frames = {}
 		local joined = SysTime()
-		while ( !( PBS.Map and ( PBS.Map.state.phase == "active" or PBS.Map.state.phase == "failed" ) ) ) do Wait( 0.5 ) end
+		local nextReport, window = SysTime() + 10, {}
+		while ( !( PBS.Map and ( PBS.Map.state.phase == "active" or PBS.Map.state.phase == "failed" ) ) ) do
+			Wait( 0.5 )
+			-- Every 10 s while PBS processes the map: where it is and how smooth the game is.
+			if ( SysTime() >= nextReport ) then
+				nextReport = SysTime() + 10
+				local recent = {}
+				for i = math.max( 1, #frames - 2000 ), #frames do recent[ #recent + 1 ] = frames[ i ] end
+				local st = PBS.Map and PBS.Map.state or {}
+				Write( { kind = "loading", t = math.Round( SysTime() - joined ), phase = st.phase, progress = st.progress and math.Round( st.progress, 3 ), message = st.message,
+					frames = Summary( recent ), luaMB = math.Round( collectgarbage( "count" ) / 1024 ) } )
+				frames = {}
+			end
+		end
 		local loading = Summary( frames )
 		loading.waitedSeconds = math.Round( SysTime() - joined, 1 )
 		loading.phase = PBS.Map.state.phase
@@ -114,8 +127,11 @@ local function Run()
 			while ( !( PBS.Map.state.phase == "active" or PBS.Map.state.phase == "failed" ) ) do Wait( 0.5 ) end
 		end
 		if ( mode == "disabled" ) then
-			enableBefore = GetConVar( "pbs_enable" ):GetString()
-			RunConsoleCommand( "pbs_enable", "0" )
+			-- What switching PBS off does, without touching the saved setting (pbs_enable is
+			-- archived: a test killed before putting it back would leave PBS off for the player).
+			enableBefore = PBS.Engine.Start
+			PBS.Engine.Stop()
+			PBS.Engine.Start = function() return false end
 		elseif ( mode == "ab" ) then
 			RunConsoleCommand( "pbs_ab", "1" )
 		end
@@ -165,7 +181,7 @@ local function Run()
 	end
 	rec.fresh = config.fresh == true
 	Write( rec )
-	if ( enableBefore ) then RunConsoleCommand( "pbs_enable", enableBefore ) end
+	if ( enableBefore ) then PBS.Engine.Start = enableBefore PBS.Engine.Start() end
 	if ( mode == "ab" ) then RunConsoleCommand( "pbs_ab", "0" ) end
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/perf_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
