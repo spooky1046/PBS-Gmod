@@ -199,6 +199,7 @@ namespace pbs
     void SetMapEngine( Engine* engine )
     {
         g_map.engine = engine;
+        if ( engine ) engine->SetSoundMap( CurrentSoundMap() );
     }
 
     void ShutdownMaps()
@@ -924,6 +925,8 @@ namespace pbs
                 }
             return seeds;
         };
+        source.onChange = []( std::shared_ptr<const soundmap::SoundMap> map ) { if ( g_map.engine ) g_map.engine->SetSoundMap( std::move( map ) ); };
+        source.setDoor = []( int door, float open ) { if ( g_map.engine ) g_map.engine->SetDoorOpen( door, open ); };
         SetSoundMapSource( source );
         RegisterSoundMapFunctions( LUA );
 

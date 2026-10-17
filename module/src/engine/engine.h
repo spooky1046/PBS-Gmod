@@ -12,8 +12,10 @@
 
 #include "../acoustics/occlusion.h"
 #include "../acoustics/reflections.h"
+#include "../soundmap/propagation.h"
 #include "distance.h"
 #include "limiter.h"
+#include "room_reverb.h"
 #include "sound_bank.h"
 #include "spsc_queue.h"
 #include "types.h"
@@ -117,6 +119,11 @@ namespace pbs
         double deviceLatencyMs = 0.0;   // device buffering (periods x period size) + one engine block
         int deviceSampleRate = 0;
         size_t soundMemoryBytes = 0;
+        // PBS 2: the sound map in use, the room you are in (-1: none or outside it) and the room
+        // reverbs ringing.
+        bool soundMap = false;
+        int listenerRegion = -1;
+        int roomReverbs = 0;
     };
 
     enum class PlayResult
@@ -171,6 +178,16 @@ namespace pbs
         // water, like map water. Game thread.
         void SetSubmerged( bool submerged ) { m_submerged = submerged; }
 
+        // PBS 2: the baked sound map (null: none). With it, a sound in another room comes through
+        // the openings between (its ways through the rooms, heard from where they enter yours),
+        // every room you can hear rings with its own reverb (yours all round you, the next rooms
+        // from their openings), and Steam Audio's reverb and pathing stop; the far echo stays.
+        // Game thread.
+        void SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map );
+        bool HasSoundMap() const { return m_soundMap != nullptr; }
+        // A door of the sound map (its index there), 0 shut .. 1 open. Game thread.
+        void SetDoorOpen( int door, float open );
+
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );
 
@@ -189,6 +206,15 @@ namespace pbs
         struct Command;
         struct Voice;
         struct Device;
+        struct RoomBus;
+
+        // A room's reverb settings, from the sound map (audio thread reads them).
+        struct RegionAcoustic
+        {
+            float reverbTime[ 3 ] = { 0, 0, 0 };
+            float meanFreePath = 3.0f;
+            float reverberant[ 3 ] = { 0, 0, 0 };   // a sound in it: 16 pi / A, its reverberant energy re the direct sound at 1 m
+        };
 
         void ProcessCommands();
         void RenderBlock( float* left, float* right );
@@ -196,6 +222,8 @@ namespace pbs
         void ReleaseVoice( Voice& v );
         void DrainFreedSlots();
         bool PushCommand( const Command& c );
+        RoomBus* RoomBusFor( int region );                  // audio thread: the reverb ringing for a room (set one up if needed)
+        void RenderRoomBuses( float* left, float* right );  // audio thread
         float Loudness( float volume, int level, bool loops, Vec3 position ) const;
         void MarkStopping( uint32_t slot );
 
@@ -290,5 +318,22 @@ namespace pbs
         std::unique_ptr<DirectionProbe[]> m_directions;   // per slot, audio thread writes
         double m_ringPhase[ 2 ] = { 0.0, 0.0 };
         float m_ringShelfState[ 2 ] = { 0.0f, 0.0f };
+
+        // PBS 2: the sound map. Game thread: the map and a propagator for a sound's travel the
+        // moment it starts (the occlusion thread works it out from then on). The room tables
+        // handed to the audio thread are kept until shutdown, so it never reads a freed one.
+        std::shared_ptr<const soundmap::SoundMap> m_soundMap;
+        std::unique_ptr<soundmap::Propagator> m_propagator;
+        std::vector<std::unique_ptr<std::vector<RegionAcoustic>>> m_regionTables;
+        // Audio thread: the current table, and a few room reverbs, each ringing for one room.
+        const RegionAcoustic* m_regions = nullptr;
+        int m_regionCount = 0;
+        int m_blockRegion = -1;                           // the room you are in, this block
+        float m_roomLevel = 1.0f;                         // the reverb setting's loudness (0: off), this block
+        float m_roomLevelApplied = -1.0f;
+        static constexpr int kRoomBuses = 6;
+        std::unique_ptr<RoomBus[]> m_roomBuses;
+        std::atomic<int> m_listenerRegionShared{ -1 };
+        std::atomic<int> m_roomBusesShared{ 0 };
     };
 }

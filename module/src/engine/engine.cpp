@@ -22,6 +22,7 @@ namespace pbs
         Pause,
         Ring,
         Bodies,
+        SoundMap,
     };
 
     struct Engine::Command
@@ -47,6 +48,11 @@ namespace pbs
         float ringTone = 1.0f;
         Body bodies[ 24 ];
         int bodyCount = 0;
+
+        soundmap::Propagation prop;   // Play: the sound's travel at its start (hasProp)
+        bool hasProp = false;
+        const RegionAcoustic* regions = nullptr;   // SoundMap: the new room table (null: none)
+        int regionCount = 0;
     };
 
     struct Engine::Voice
@@ -97,6 +103,43 @@ namespace pbs
         IPLAudioBuffer pathOut{};     // stereo
         float pathSh[ 4 ] = { 0, 0, 0, 0 };
         float appliedPathGain = 0.0f;
+
+        // PBS 2, the sound map: the sound's travel through the rooms (the latest from the
+        // occlusion thread), its ways through the openings, heard from where they come into your
+        // room, and what it sends to the room reverbs.
+        soundmap::Propagation prop;
+        bool hasProp = false;
+        IPLDirectEffect wayDirect = nullptr;
+        IPLBinauralEffect wayBinaural = nullptr;
+        IPLAudioBuffer wayIn{};       // mono
+        IPLAudioBuffer wayMono{};     // mono
+        IPLAudioBuffer wayOut{};      // stereo
+        float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
+        float appliedWayGain = -1.0f; // < 0: not started
+        Vec3 wayDir;                  // listener -> where it comes in (unit, eased)
+        float appliedOwnSend = -1.0f; // to your room's reverb
+        float appliedNearSend = 0.0f; // to the next room's reverb
+        int nearRegion = -1;          // that room
+    };
+
+    // A room's reverb (PBS 2): rings for one room of the sound map. Your own room is heard all
+    // round you, another room from the opening its sound comes in by.
+    struct Engine::RoomBus
+    {
+        RoomReverb reverb;
+        int region = -1;              // -1: free
+        std::vector<float> send;      // mono, this block
+        bool fed = false;             // something was sent this block
+        int idle = 0;                 // blocks since it was last fed
+        Vec3 from;                    // the opening it is heard from (Source units)
+        float area = 1.0f;            // m^2
+        float fromWeight = 0.0f;      // the loudest send this block decides the opening
+        bool hasFrom = false;
+        float own = -1.0f;            // 1: all round you, 0: from the opening (eased; < 0: not started)
+        float appliedGain = -1.0f;    // from the opening: its level
+        IPLBinauralEffect binaural = nullptr;
+        IPLAudioBuffer mono{}, out{};
+        std::vector<float> wetL, wetR;
     };
 
     struct Engine::Device
@@ -195,7 +238,12 @@ namespace pbs
                  iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->directOut ) != IPL_STATUS_SUCCESS ||
                  iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS ||
                  iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->pathIn ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS )
+                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS ||
+                 iplDirectEffectCreate( m_context, &audio, &directSettings, &v->wayDirect ) != IPL_STATUS_SUCCESS ||
+                 iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &v->wayBinaural ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->wayIn ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->wayMono ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->wayOut ) != IPL_STATUS_SUCCESS )
             {
                 m_voices.push_back( std::move( v ) );
                 error = "could not create voice effects";
@@ -209,6 +257,25 @@ namespace pbs
             pathSettings.hrtf = m_hrtf;
             if ( iplPathEffectCreate( m_context, &audio, &pathSettings, &v->path ) != IPL_STATUS_SUCCESS ) v->path = nullptr;   // pathing just stays off for it
             m_voices.push_back( std::move( v ) );
+        }
+
+        m_roomBuses = std::make_unique<RoomBus[]>( size_t( kRoomBuses ) );
+        for ( int k = 0; k < kRoomBuses; k++ )
+        {
+            RoomBus& b = m_roomBuses[ size_t( k ) ];
+            b.reverb.Init( config.sampleRate );
+            b.send.assign( size_t( config.frameSize ), 0.0f );
+            b.wetL.assign( size_t( config.frameSize ), 0.0f );
+            b.wetR.assign( size_t( config.frameSize ), 0.0f );
+            IPLBinauralEffectSettings binauralSettings{ m_hrtf };
+            if ( iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &b.binaural ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &b.mono ) != IPL_STATUS_SUCCESS ||
+                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &b.out ) != IPL_STATUS_SUCCESS )
+            {
+                error = "could not create the room reverbs";
+                Shutdown();
+                return false;
+            }
         }
 
         m_slots.assign( size_t( slots ), SlotInfo{} );
@@ -306,8 +373,29 @@ namespace pbs
             if ( v->pathOut.data ) iplAudioBufferFree( m_context, &v->pathOut );
             if ( v->path ) iplPathEffectRelease( &v->path );
             if ( v->binaural ) iplBinauralEffectRelease( &v->binaural );
+            if ( v->wayDirect ) iplDirectEffectRelease( &v->wayDirect );
+            if ( v->wayBinaural ) iplBinauralEffectRelease( &v->wayBinaural );
+            if ( v->wayIn.data ) iplAudioBufferFree( m_context, &v->wayIn );
+            if ( v->wayMono.data ) iplAudioBufferFree( m_context, &v->wayMono );
+            if ( v->wayOut.data ) iplAudioBufferFree( m_context, &v->wayOut );
         }
         m_voices.clear();
+        if ( m_roomBuses )
+        {
+            for ( int k = 0; k < kRoomBuses; k++ )
+            {
+                RoomBus& b = m_roomBuses[ size_t( k ) ];
+                if ( b.binaural ) iplBinauralEffectRelease( &b.binaural );
+                if ( b.mono.data ) iplAudioBufferFree( m_context, &b.mono );
+                if ( b.out.data ) iplAudioBufferFree( m_context, &b.out );
+            }
+        }
+        m_roomBuses.reset();
+        m_regions = nullptr;
+        m_regionCount = 0;
+        m_regionTables.clear();
+        m_propagator.reset();
+        m_soundMap.reset();
 
         if ( m_hrtf ) iplHRTFRelease( &m_hrtf );
         if ( m_context ) iplContextRelease( &m_context );
@@ -437,6 +525,13 @@ namespace pbs
             // One line now, so a sound behind a wall doesn't start at full loudness.
             c.path = m_occlusion->Estimate( m_gameListener.position, params.position );
             c.hasPath = true;
+        }
+        if ( m_propagator && params.level > 0 )
+        {
+            // And its way through the rooms, so a shot next door starts from the doorway, with the
+            // room's reverb from its first moment (the occlusion thread takes over a little later).
+            c.prop = m_propagator->Compute( m_gameListener.position, params.position );
+            c.hasProp = true;
         }
         if ( !PushCommand( c ) )
         {
@@ -611,6 +706,43 @@ namespace pbs
         PushCommand( c );
     }
 
+    void Engine::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map )
+    {
+        if ( !m_initialised || map == m_soundMap ) return;
+        m_propagator.reset();   // it reads the old map
+        m_soundMap = std::move( map );
+        Command c;
+        c.type = CommandType::SoundMap;
+        if ( m_soundMap )
+        {
+            m_propagator = std::make_unique<soundmap::Propagator>( *m_soundMap );
+            auto table = std::make_unique<std::vector<RegionAcoustic>>( m_soundMap->regions.size() );
+            for ( size_t r = 0; r < table->size(); r++ )
+            {
+                const soundmap::Region& region = m_soundMap->regions[ r ];
+                RegionAcoustic& a = ( *table )[ r ];
+                for ( int b = 0; b < 3; b++ )
+                {
+                    a.reverbTime[ b ] = region.reverbTime[ b ];
+                    a.reverberant[ b ] = 16.0f * 3.14159265f / std::max( 0.01f, m_propagator->Absorption( int( r ), b ) );
+                }
+                a.meanFreePath = region.meanFreePath;
+            }
+            c.regions = table->data();
+            c.regionCount = int( table->size() );
+            m_regionTables.push_back( std::move( table ) );
+        }
+        if ( m_occlusion ) m_occlusion->SetSoundMap( m_soundMap );
+        if ( m_reflections ) m_reflections->SetSoundMapMode( m_soundMap != nullptr );
+        PushCommand( c );
+    }
+
+    void Engine::SetDoorOpen( int door, float open )
+    {
+        if ( m_propagator ) m_propagator->SetDoorOpen( door, open );
+        if ( m_occlusion ) m_occlusion->SetDoorOpen( door, open );
+    }
+
     EngineStats Engine::Stats()
     {
         DrainFreedSlots();
@@ -630,6 +762,9 @@ namespace pbs
         s.listenerInWater = m_listenerInWaterShared.load();
         s.deviceRunning = m_device && m_device->initialised && ma_device_is_started( &m_device->device );
         s.soundMemoryBytes = m_sounds.MemoryBytes();
+        s.soundMap = m_soundMap != nullptr;
+        s.listenerRegion = m_listenerRegionShared.load( std::memory_order_relaxed );
+        s.roomReverbs = m_roomBusesShared.load( std::memory_order_relaxed );
         if ( m_device && m_device->initialised )
         {
             const auto& pb = m_device->device.playback;
@@ -696,6 +831,16 @@ namespace pbs
                 v.inWater = c.inWater;
                 v.appliedPathGain = 0.0f;
                 if ( v.path ) iplPathEffectReset( v.path );
+                v.prop = c.prop;
+                v.hasProp = c.hasProp;
+                v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
+                v.appliedWayGain = -1.0f;
+                v.wayDir = Vec3{};
+                v.appliedOwnSend = -1.0f;
+                v.appliedNearSend = 0.0f;
+                v.nearRegion = -1;
+                if ( v.wayDirect ) iplDirectEffectReset( v.wayDirect );
+                if ( v.wayBinaural ) iplBinauralEffectReset( v.wayBinaural );
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -769,6 +914,18 @@ namespace pbs
             case CommandType::Pause:
                 m_paused = c.paused;
                 break;
+            case CommandType::SoundMap:
+                // Another map (or none): every room reverb is free again.
+                m_regions = c.regions;
+                m_regionCount = c.regions ? c.regionCount : 0;
+                for ( int k = 0; m_roomBuses && k < kRoomBuses; k++ )
+                {
+                    RoomBus& b = m_roomBuses[ size_t( k ) ];
+                    b.region = -1;
+                    b.hasFrom = false;
+                    b.own = -1.0f;
+                }
+                break;
             }
         }
     }
@@ -834,6 +991,28 @@ namespace pbs
             std::fill( m_farSend.begin(), m_farSend.end(), 0.0f );
             for ( auto& b : m_spotSend ) std::fill( b.begin(), b.end(), 0.0f );
         }
+        // PBS 2: the room reverbs take the voices' sends; your own room always has one. They follow
+        // the reverb settings (on/off, loudness).
+        m_roomLevel = m_reflections ? ( m_reflections->Enabled() ? std::max( 0.0f, m_reflections->Level() ) : 0.0f ) : 1.0f;
+        const bool mapped = m_regions != nullptr && m_roomBuses != nullptr && ( m_roomLevel > 0.0f || m_roomLevelApplied > 0.0f );
+        m_blockRegion = -1;
+        if ( m_regions )
+        {
+            const int r = m_occlusion ? m_occlusion->ListenerRegion() : -1;
+            m_blockRegion = r >= 0 && r < m_regionCount ? r : -1;
+        }
+        if ( mapped )
+        {
+            for ( int k = 0; k < kRoomBuses; k++ )
+            {
+                RoomBus& b = m_roomBuses[ size_t( k ) ];
+                std::fill( b.send.begin(), b.send.end(), 0.0f );
+                b.fed = false;
+                b.fromWeight = 0.0f;
+            }
+            RoomBusFor( m_blockRegion );
+        }
+        m_listenerRegionShared.store( m_blockRegion, std::memory_order_relaxed );
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
         {
@@ -872,14 +1051,19 @@ namespace pbs
                 }
             }
         }
-        if ( reverb )
+        if ( reverb || mapped )
         {
-            const float* spots[ Reflections::kSpots ];
-            for ( int k = 0; k < Reflections::kSpots; k++ ) spots[ k ] = m_spotSend[ k ].data();
             if ( int( m_meterCopy[ 0 ].size() ) < block ) { m_meterCopy[ 0 ].resize( size_t( block ) ); m_meterCopy[ 1 ].resize( size_t( block ) ); }
             std::copy( left, left + block, m_meterCopy[ 0 ].begin() );
             std::copy( right, right + block, m_meterCopy[ 1 ].begin() );
-            m_reflections->Process( m_send.data(), spots, m_farSend.data(), left, right, m_listener );
+            if ( mapped ) RenderRoomBuses( left, right );
+            else m_roomBusesShared.store( 0, std::memory_order_relaxed );
+            if ( reverb )
+            {
+                const float* spots[ Reflections::kSpots ];
+                for ( int k = 0; k < Reflections::kSpots; k++ ) spots[ k ] = m_spotSend[ k ].data();
+                m_reflections->Process( m_send.data(), spots, m_farSend.data(), left, right, m_listener );
+            }
             double wet[ 2 ] = { 0.0, 0.0 };
             for ( int i = 0; i < block; i++ )
             {
@@ -1125,6 +1309,21 @@ namespace pbs
         };
         blockedPart( true );
 
+        // PBS 2: the sound map's view of this sound (the latest from the occlusion thread; its
+        // start was worked out when it began).
+        const bool mapped = m_regions != nullptr && v.params.level > 0;
+        const bool roomSends = mapped && m_roomBuses && ( m_roomLevel > 0.0f || m_roomLevelApplied > 0.0f );
+        if ( mapped && m_occlusion )
+        {
+            soundmap::Propagation latest;
+            if ( m_occlusion->PropagationFor( v.slot, v.generation, latest ) )
+            {
+                v.prop = latest;
+                v.hasProp = true;
+            }
+        }
+        const bool hasProp = mapped && v.hasProp && v.prop.valid && v.prop.sourceRegion < m_regionCount && v.prop.listenerRegion < m_regionCount;
+
         if ( m_reflections && m_reflections->Active() && v.params.level > 0 && !( flags & SOUND_DRYMIX ) )
         {
             float through = 1.0f;
@@ -1133,18 +1332,21 @@ namespace pbs
                 const float t = std::max( { blocked[ 0 ], blocked[ 1 ], blocked[ 2 ] } );
                 through = v.pathApplied.occlusion + ( 1.0f - v.pathApplied.occlusion ) * std::sqrt( std::max( 0.0f, t ) );
             }
-            // Reverb spots (experimental): a sound starting near one feeds it instead, reverberated
-            // from where it is; the walls between are in that simulation, so no transmission here.
-            if ( v.reverbSpot == -2 ) v.reverbSpot = m_reflections->SpotFor( v.position );
-            if ( v.reverbSpot >= 0 && !m_reflections->SpotLive( v.reverbSpot ) ) v.reverbSpot = -1;
-            float* bus = v.reverbSpot >= 0 ? m_spotSend[ size_t( v.reverbSpot ) ].data() : m_send.data();
             // Under water the rooms' reverb (in the air) is mostly gone.
             const float medium = mediumGain * ( m_listenerInWater ? 0.15f : 1.0f );
-            const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * std::max( 0.0f, v.params.reverbSend ) * medium * ( v.reverbSpot >= 0 ? 1.0f : through );
-            const float sendStart = v.appliedSend < 0.0f ? send : v.appliedSend;
-            const float sendStep = ( send - sendStart ) / float( block );
-            for ( int i = 0; i < block; i++ ) bus[ i ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
-            v.appliedSend = send;
+            if ( !mapped )
+            {
+                // Reverb spots (experimental): a sound starting near one feeds it instead, reverberated
+                // from where it is; the walls between are in that simulation, so no transmission here.
+                if ( v.reverbSpot == -2 ) v.reverbSpot = m_reflections->SpotFor( v.position );
+                if ( v.reverbSpot >= 0 && !m_reflections->SpotLive( v.reverbSpot ) ) v.reverbSpot = -1;
+                float* bus = v.reverbSpot >= 0 ? m_spotSend[ size_t( v.reverbSpot ) ].data() : m_send.data();
+                const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * std::max( 0.0f, v.params.reverbSend ) * medium * ( v.reverbSpot >= 0 ? 1.0f : through );
+                const float sendStart = v.appliedSend < 0.0f ? send : v.appliedSend;
+                const float sendStep = ( send - sendStart ) / float( block );
+                for ( int i = 0; i < block; i++ ) bus[ i ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
+                v.appliedSend = send;
+            }
             // Far echo: loud sounds only (gunfire, explosions, hard impacts), whatever echo their
             // file has recorded; through the walls like the reverb.
             if ( v.params.level >= 100 )
@@ -1157,11 +1359,64 @@ namespace pbs
             }
         }
 
+        // PBS 2: the room reverbs. The sound fills its room with reverberant energy, and each
+        // opening passes some of it on (soundmap/propagation.h): what reaches your room rings all
+        // round you; the room it comes in from rings too, heard from that opening. Out of hearing
+        // range, nothing.
+        if ( roomSends && !( flags & SOUND_DRYMIX ) )
+        {
+            float ownEnergy = 0.0f, nearEnergy = 0.0f;
+            int nearRegion = -1;
+            float travel = metres;
+            if ( hasProp )
+            {
+                ownEnergy = v.prop.reverberant[ 1 ];
+                if ( v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && v.prop.neighborRegion != m_blockRegion )
+                {
+                    nearRegion = v.prop.neighborRegion;
+                    nearEnergy = v.prop.neighborReverberant[ 1 ];
+                }
+                if ( v.prop.wayCount > 0 ) travel = std::max( travel, UnitsToMetres( v.prop.ways[ 0 ].length ) );
+            }
+            else if ( m_blockRegion >= 0 )
+            {
+                ownEnergy = m_regions[ m_blockRegion ].reverberant[ 1 ];   // not in the map (inside a prop?): as if in your room
+            }
+            const float medium = mediumGain * ( m_listenerInWater ? 0.15f : 1.0f );
+            const float base = v.volume * v.fadeGain * std::max( 0.0f, v.params.reverbSend ) * medium * DistanceFade( travel, v.params.level, m_settings.distance );
+            auto sendTo = [ & ]( RoomBus* bus, float amp, float& applied )
+            {
+                const float start = applied < 0.0f ? amp : applied;
+                applied = amp;
+                if ( !bus || ( start < 1e-6f && amp < 1e-6f ) ) return;
+                const float step = ( amp - start ) / float( block );
+                float* send = bus->send.data();
+                for ( int i = 0; i < block; i++ ) send[ i ] += in[ i ] * ( start + step * float( i + 1 ) );
+                bus->fed = true;
+            };
+            sendTo( RoomBusFor( m_blockRegion ), std::sqrt( std::max( 0.0f, ownEnergy ) ) * base, v.appliedOwnSend );
+            if ( nearRegion != v.nearRegion )
+            {
+                v.nearRegion = nearRegion;
+                v.appliedNearSend = 0.0f;   // another room: fade in
+            }
+            const float nearAmp = std::sqrt( std::max( 0.0f, nearEnergy ) ) * base;
+            RoomBus* nearBus = nearRegion >= 0 ? RoomBusFor( nearRegion ) : nullptr;
+            sendTo( nearBus, nearAmp, v.appliedNearSend );
+            if ( nearBus && nearAmp > nearBus->fromWeight )
+            {
+                nearBus->fromWeight = nearAmp;
+                nearBus->from = v.prop.entryCenter;
+                nearBus->area = v.prop.entryArea;
+                nearBus->hasFrom = true;
+            }
+        }
+
         // Pathing: the blocked part of the sound (1 - occlusion) also arrives around the obstacle,
         // along the shortest baked path, from the direction it arrives from. Its loudness over
         // the path's length comes from the same distance model (a callback in the simulation).
         PathResult pathResult;
-        const bool pathing = m_reflections && v.path && v.params.level > 0 && m_reflections->PathResultFor( v.slot, v.generation, pathResult );
+        const bool pathing = !mapped && m_reflections && v.path && v.params.level > 0 && m_reflections->PathResultFor( v.slot, v.generation, pathResult );
         const float pathGain = pathing ? v.volume * v.fadeGain * mediumGain * std::clamp( 1.0f - v.pathApplied.occlusion, 0.0f, 1.0f ) : 0.0f;
         const bool renderPath = v.path && ( pathGain > 1e-5f || v.appliedPathGain > 1e-5f );
         if ( renderPath )
@@ -1170,6 +1425,12 @@ namespace pbs
             for ( int i = 0; i < block; i++ ) v.pathIn.data[ 0 ][ i ] = in[ i ] * ( v.appliedPathGain + pathStep * float( i + 1 ) );
             if ( pathing ) std::copy( pathResult.sh, pathResult.sh + 4, v.pathSh );
         }
+
+        // PBS 2: the ways through the openings start from the sound before its straight-line
+        // distance (rendered below, once the direct sound is known).
+        const bool wayCandidate = hasProp && v.prop.wayCount > 0 && v.prop.sourceRegion != v.prop.listenerRegion && !( flags & SOUND_OMNI );
+        const bool renderWay = v.wayDirect && v.wayBinaural && ( wayCandidate || v.appliedWayGain > 1e-6f );
+        if ( renderWay ) std::copy( in, in + block, v.wayIn.data[ 0 ] );
 
         const float gain = distanceGain * v.volume * v.fadeGain * mediumGain;
         const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
@@ -1334,6 +1595,109 @@ namespace pbs
             }
         }
 
+        if ( renderWay )
+        {
+            // Per band: what comes through the openings (distance along the way, bending and doors),
+            // less what already comes straight through the walls: the louder of the two sets the
+            // loudness, both are heard (plan section 4).
+            float target[ 3 ] = { 0, 0, 0 };
+            if ( wayCandidate )
+            {
+                float wayEnergy[ 3 ] = { 0, 0, 0 };
+                for ( int w = 0; w < v.prop.wayCount && w < 3; w++ )
+                {
+                    const soundmap::Way& way = v.prop.ways[ w ];
+                    const float g = DistanceGain( UnitsToMetres( way.length ), v.params.level, m_settings.distance );
+                    for ( int b = 0; b < 3; b++ )
+                    {
+                        const float a = g * std::pow( 10.0f, -way.loss[ b ] / 20.0f );
+                        wayEnergy[ b ] += a * a;
+                    }
+                }
+                for ( int b = 0; b < 3; b++ )
+                {
+                    const float through = v.usePath ? std::clamp( v.pathApplied.occlusion + ( 1.0f - v.pathApplied.occlusion ) * blocked[ b ], 0.0f, 1.0f ) : 1.0f;
+                    const float straight = distanceGain * through;
+                    target[ b ] = std::sqrt( std::max( 0.0f, wayEnergy[ b ] - straight * straight ) );
+                }
+                // Where it comes in: the last opening on the strongest way (eased, no jumps).
+                Vec3 to = v.prop.ways[ 0 ].from - m_listener.position;
+                const float len = std::sqrt( Dot( to, to ) );
+                if ( len > 1.0f )
+                {
+                    to = to * ( 1.0f / len );
+                    v.wayDir = Dot( v.wayDir, v.wayDir ) < 0.5f ? to : v.wayDir + ( to - v.wayDir ) * 0.2f;
+                }
+            }
+            const bool first = v.appliedWayGain < 0.0f;
+            const float ease = first ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+            for ( int b = 0; b < 3; b++ ) v.wayAmp[ b ] += ( target[ b ] - v.wayAmp[ b ] ) * ease;
+            const float peak = std::max( { v.wayAmp[ 0 ], v.wayAmp[ 1 ], v.wayAmp[ 2 ] } );
+            const float wayGain = peak * v.volume * v.fadeGain * mediumGain;
+            const float wayStart = first ? wayGain : v.appliedWayGain;
+            const float wayStep = ( wayGain - wayStart ) / float( block );
+            for ( int i = 0; i < block; i++ ) v.wayIn.data[ 0 ][ i ] *= wayStart + wayStep * float( i + 1 );
+            v.appliedWayGain = wayGain;
+
+            IPLDirectEffectParams wp{};
+            wp.flags = IPLDirectEffectFlags( IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION | IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION );
+            wp.transmissionType = IPL_TRANSMISSIONTYPE_FREQDEPENDENT;
+            wp.distanceAttenuation = 1.0f;
+            wp.occlusion = 0.0f;
+            for ( int b = 0; b < 3; b++ ) wp.transmission[ b ] = peak > 1e-9f ? std::clamp( v.wayAmp[ b ] / peak, 0.0f, 1.0f ) : 1.0f;
+            wp.airAbsorption[ 0 ] = wp.airAbsorption[ 1 ] = wp.airAbsorption[ 2 ] = 1.0f;
+            const bool hasDir = Dot( v.wayDir, v.wayDir ) > 0.25f;
+            if ( m_settings.airAbsorption && wayCandidate && hasDir )
+            {
+                IPLAirAbsorptionModel air{};
+                air.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+                const Vec3 wayEnd = m_listener.position + v.wayDir * v.prop.ways[ 0 ].length;
+                iplAirAbsorptionCalculate( m_context, ToSteamAudioPoint( wayEnd ), lisSA, &air, wp.airAbsorption );
+                wp.flags = IPLDirectEffectFlags( wp.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION );
+            }
+            iplDirectEffectApply( v.wayDirect, &wp, &v.wayIn, &v.wayMono );
+            double energy[ 2 ] = { 0.0, 0.0 };
+            if ( !m_settings.hrtf || !hasDir )
+            {
+                constexpr float kCentre = 0.70710678f;
+                for ( int i = 0; i < block; i++ )
+                {
+                    const float x = v.wayMono.data[ 0 ][ i ] * kCentre;
+                    left[ i ] += x;
+                    right[ i ] += x;
+                    energy[ 0 ] += double( x ) * x;
+                    energy[ 1 ] += double( x ) * x;
+                }
+            }
+            else
+            {
+                // From the opening; close to it, it is wide (an opening, not a point).
+                const Vec3 at = v.prop.ways[ 0 ].from - m_listener.position;
+                const float metresToIt = UnitsToMetres( std::sqrt( Dot( at, at ) ) );
+                IPLBinauralEffectParams wb{};
+                wb.direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( m_listener.position + v.wayDir * 100.0f ), lisSA,
+                    ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
+                wb.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+                wb.spatialBlend = std::clamp( metresToIt / 1.5f, 0.4f, 1.0f ) * ( m_listenerInWater ? 0.35f : 1.0f );
+                wb.hrtf = m_hrtf;
+                wb.peakDelays = nullptr;
+                iplBinauralEffectApply( v.wayBinaural, &wb, &v.wayMono, &v.wayOut );
+                for ( int i = 0; i < block; i++ )
+                {
+                    left[ i ] += v.wayOut.data[ 0 ][ i ];
+                    right[ i ] += v.wayOut.data[ 1 ][ i ];
+                    energy[ 0 ] += double( v.wayOut.data[ 0 ][ i ] ) * v.wayOut.data[ 0 ][ i ];
+                    energy[ 1 ] += double( v.wayOut.data[ 1 ][ i ] ) * v.wayOut.data[ 1 ][ i ];
+                }
+            }
+            if ( m_directions && m_directions[ v.slot ].generation.load( std::memory_order_relaxed ) == v.generation )
+            {
+                DirectionProbe& probe = m_directions[ v.slot ];
+                probe.pathLeft.store( probe.pathLeft.load( std::memory_order_relaxed ) + energy[ 0 ], std::memory_order_relaxed );
+                probe.pathRight.store( probe.pathRight.load( std::memory_order_relaxed ) + energy[ 1 ], std::memory_order_relaxed );
+            }
+        }
+
         if ( renderPath )
         {
             IPLPathEffectParams pp{};
@@ -1378,5 +1742,136 @@ namespace pbs
             }
         }
         if ( v.sourceEnded && --v.tailBlocks <= 0 ) ReleaseVoice( v );
+    }
+
+    Engine::RoomBus* Engine::RoomBusFor( int region )
+    {
+        if ( !m_roomBuses || !m_regions || region < 0 || region >= m_regionCount ) return nullptr;
+        for ( int k = 0; k < kRoomBuses; k++ )
+            if ( m_roomBuses[ size_t( k ) ].region == region ) return &m_roomBuses[ size_t( k ) ];
+        // A free one; else the one quiet the longest. One still ringing is only taken after 0.2 s
+        // without input; your own room's never.
+        RoomBus* pick = nullptr;
+        for ( int k = 0; k < kRoomBuses && !pick; k++ )
+            if ( m_roomBuses[ size_t( k ) ].region < 0 ) pick = &m_roomBuses[ size_t( k ) ];
+        if ( !pick )
+        {
+            const int minIdle = int( 0.2f * float( m_config.sampleRate ) / float( m_config.frameSize ) );
+            float best = -1.0f;
+            for ( int k = 0; k < kRoomBuses; k++ )
+            {
+                RoomBus& b = m_roomBuses[ size_t( k ) ];
+                if ( b.region == m_blockRegion || b.fed ) continue;
+                const bool silent = b.reverb.Silent();
+                if ( !silent && b.idle < minIdle ) continue;
+                const float score = ( silent ? 1e6f : 0.0f ) + float( b.idle );
+                if ( score > best )
+                {
+                    best = score;
+                    pick = &b;
+                }
+            }
+        }
+        if ( !pick ) return nullptr;
+        const RegionAcoustic& r = m_regions[ region ];
+        pick->reverb.Configure( r.reverbTime, r.meanFreePath, uint32_t( region ) );
+        pick->region = region;
+        pick->idle = 0;
+        pick->fed = false;
+        pick->own = -1.0f;
+        pick->appliedGain = -1.0f;
+        pick->hasFrom = false;
+        pick->fromWeight = 0.0f;
+        std::fill( pick->send.begin(), pick->send.end(), 0.0f );
+        if ( pick->binaural ) iplBinauralEffectReset( pick->binaural );
+        return pick;
+    }
+
+    void Engine::RenderRoomBuses( float* left, float* right )
+    {
+        const int block = m_config.frameSize;
+        const IPLVector3 lisSA = ToSteamAudioPoint( m_listener.position );
+        int ringing = 0;
+        // The reverb setting's loudness, ramped over the block.
+        const float levelStart = m_roomLevelApplied < 0.0f ? m_roomLevel : m_roomLevelApplied;
+        const float levelStep = ( m_roomLevel - levelStart ) / float( block );
+        m_roomLevelApplied = m_roomLevel;
+        for ( int k = 0; k < kRoomBuses; k++ )
+        {
+            RoomBus& b = m_roomBuses[ size_t( k ) ];
+            if ( b.region < 0 ) continue;
+            b.idle = b.fed ? 0 : b.idle + 1;
+            if ( !b.fed && b.reverb.Silent() ) continue;   // nothing in it, nothing ringing
+            ringing++;
+            std::fill( b.wetL.begin(), b.wetL.end(), 0.0f );
+            std::fill( b.wetR.begin(), b.wetR.end(), 0.0f );
+            b.reverb.Process( b.send.data(), b.wetL.data(), b.wetR.data(), block );
+            for ( int i = 0; i < block; i++ )
+            {
+                const float g = levelStart + levelStep * float( i + 1 );
+                b.wetL[ size_t( i ) ] *= g;
+                b.wetR[ size_t( i ) ] *= g;
+            }
+
+            // Your own room all round you; another room from its opening (eased over ~0.1 s, as
+            // you walk from one into the other).
+            const float ownTarget = ( b.region == m_blockRegion || !b.hasFrom ) ? 1.0f : 0.0f;
+            const float ownStart = b.own < 0.0f ? ownTarget : b.own;
+            const float ownEnd = ownStart + ( ownTarget - ownStart ) * std::min( 1.0f, float( block ) / ( 0.1f * float( m_config.sampleRate ) ) );
+            const float ownStep = ( ownEnd - ownStart ) / float( block );
+            b.own = ownEnd;
+            if ( ownStart > 1e-4f || ownEnd > 1e-4f )
+            {
+                for ( int i = 0; i < block; i++ )
+                {
+                    const float g = ownStart + ownStep * float( i + 1 );
+                    left[ i ] += b.wetL[ size_t( i ) ] * g;
+                    right[ i ] += b.wetR[ size_t( i ) ] * g;
+                }
+            }
+            if ( !b.hasFrom || ( ownStart > 0.9999f && ownEnd > 0.9999f ) ) continue;
+
+            // Through the opening: the room's reverberant field leaves by the opening's area and
+            // spreads out (on its axis a share S / (4 pi d^2) of the energy density in the room;
+            // half of it standing in the opening).
+            const Vec3 to = b.from - m_listener.position;
+            const float dist = UnitsToMetres( std::sqrt( Dot( to, to ) ) );
+            const float area = std::max( 0.05f, b.area );
+            const float d2 = std::max( dist * dist, area / 6.2831853f );
+            const float gain = std::sqrt( area / ( 12.566371f * d2 ) );
+            const float gainStart = b.appliedGain < 0.0f ? gain : b.appliedGain;
+            const float gainStep = ( gain - gainStart ) / float( block );
+            b.appliedGain = gain;
+            for ( int i = 0; i < block; i++ )
+            {
+                const float away = 1.0f - ( ownStart + ownStep * float( i + 1 ) );
+                b.mono.data[ 0 ][ i ] = 0.70710678f * ( b.wetL[ size_t( i ) ] + b.wetR[ size_t( i ) ] ) * away * ( gainStart + gainStep * float( i + 1 ) );
+            }
+            if ( !m_settings.hrtf || dist < 0.05f )
+            {
+                for ( int i = 0; i < block; i++ )
+                {
+                    const float x = b.mono.data[ 0 ][ i ] * 0.70710678f;
+                    left[ i ] += x;
+                    right[ i ] += x;
+                }
+                continue;
+            }
+            IPLBinauralEffectParams bp{};
+            bp.direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( b.from ), lisSA,
+                ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
+            bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+            // Close to a wide opening it comes from a wide angle, not a point.
+            bp.spatialBlend = std::clamp( dist / ( std::sqrt( area ) + 0.5f ), 0.3f, 1.0f ) * ( m_listenerInWater ? 0.35f : 1.0f );
+            bp.hrtf = m_hrtf;
+            bp.peakDelays = nullptr;
+            iplBinauralEffectApply( b.binaural, &bp, &b.mono, &b.out );
+            for ( int i = 0; i < block; i++ )
+            {
+                left[ i ] += b.out.data[ 0 ][ i ];
+                right[ i ] += b.out.data[ 1 ][ i ];
+            }
+        }
+        m_roomBusesShared.store( ringing, std::memory_order_relaxed );
     }
 }

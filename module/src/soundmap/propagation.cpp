@@ -41,15 +41,21 @@ namespace pbs::soundmap
             return p.center + p.axisU * cu + p.axisV * cv;
         }
 
-        // Diffraction round an edge, dB, from the extra length of the bend (units) at hz. Capped
-        // per band (25 / 30 / 35 dB): past that, scattering and other paths fill in.
-        float BendLoss( float excessUnits, int band )
+        // Loss of a bend at an opening, dB: diffraction round its edge from the extra length of the
+        // bend (Maekawa), but at most a few dB per 90 degrees of turn (3 / 6 / 10 dB per band, plan
+        // section 4): an edge alone gives 17 to 25 dB even through a doorway, while real walls
+        // also reflect sound round corners and through doorways (in-engine test: a doorway
+        // barely leaned, a corridor corner lost 19 dB). Per-turn values: hypothesis, to tune by
+        // ear (milestone 7).
+        float BendLoss( float excessUnits, float turnDegrees, int band )
         {
             if ( excessUnits <= 0.0f ) return 0.0f;
             constexpr float kCap[ 3 ] = { 25.0f, 30.0f, 35.0f };
+            constexpr float kPer90[ 3 ] = { 3.0f, 6.0f, 10.0f };
             const float lambda = kSpeedOfSound / kBandHz[ band ];
             const float n = 2.0f * excessUnits * kMetresPerUnit / lambda;
-            return std::min( kCap[ band ], 10.0f * std::log10( 1.0f + 20.0f * n ) );
+            const float edge = std::min( kCap[ band ], 10.0f * std::log10( 1.0f + 20.0f * n ) );
+            return std::min( edge, kPer90[ band ] * std::max( 0.0f, turnDegrees ) / 90.0f );
         }
     }
 
@@ -228,10 +234,13 @@ namespace pbs::soundmap
                 const Vec3 a = i == 0 ? source : x[ i - 1 ];
                 const Vec3 b = i + 1 == n ? listener : x[ i + 1 ];
                 const float excess = Length( x[ i ] - a ) + Length( b - x[ i ] ) - Length( b - a );
+                const Vec3 in = x[ i ] - a, outDir = b - x[ i ];
+                const float lin = Length( in ), lout = Length( outDir );
+                const float turn = lin > 1e-3f && lout > 1e-3f ? std::acos( std::clamp( Dot( in, outDir ) / ( lin * lout ), -1.0f, 1.0f ) ) * 57.29578f : 0.0f;
                 const Portal& p = m_map.portals[ size_t( chain[ i ] ) ];
                 for ( int band = 0; band < 3; band++ )
                 {
-                    if ( bent[ i ] ) w.loss[ band ] += BendLoss( excess, band );
+                    if ( bent[ i ] ) w.loss[ band ] += BendLoss( excess, turn, band );
                     w.loss[ band ] += -10.0f * std::log10( std::max( 1e-6f, passes( p, band ) ) );
                 }
             }

@@ -593,6 +593,13 @@ namespace pbs
         m_farEcho.SetSettings( { settings.farEcho, settings.horizon } );
     }
 
+    void Reflections::SetSoundMapMode( bool on )
+    {
+        if ( m_soundMapMode.exchange( on ) != on ) m_resetEffect = true;   // no stale tail when the shared reverb comes back
+        std::lock_guard<std::mutex> lock( m_mutex );
+        m_cv.notify_all();
+    }
+
     void Reflections::Worker()
     {
         bool pathingOn = false;
@@ -623,6 +630,8 @@ namespace pbs
                 settings = m_settings;
                 pathing = m_pathing;
             }
+            const bool mapMode = m_soundMapMode.load( std::memory_order_relaxed );
+            if ( mapMode ) pathing.enabled = false;
             if ( clear )
             {
                 m_farEcho.Clear();
@@ -675,15 +684,22 @@ namespace pbs
                 AdoptProbes();
                 UpdateTiles( listener, pathing );
             }
-            ApplyObjects();
-
-            const auto now = std::chrono::steady_clock::now();
-            const double reflPeriod = 1.0 / std::clamp( double( settings.rateHz ), 1.0, 30.0 );
-            if ( settings.enabled && std::chrono::duration<double>( now - m_lastReflections ).count() >= reflPeriod * 0.9 )
+            if ( mapMode )
             {
-                RunOnce( listener, settings );
-                m_lastReflections = now;
-                m_ready.store( true, std::memory_order_release );
+                // Nothing simulates in the scene: moving objects wait (they stay marked as moved).
+                m_ready.store( true, std::memory_order_release );   // the far echo runs
+            }
+            else
+            {
+                ApplyObjects();
+                const auto now = std::chrono::steady_clock::now();
+                const double reflPeriod = 1.0 / std::clamp( double( settings.rateHz ), 1.0, 30.0 );
+                if ( settings.enabled && std::chrono::duration<double>( now - m_lastReflections ).count() >= reflPeriod * 0.9 )
+                {
+                    RunOnce( listener, settings );
+                    m_lastReflections = now;
+                    m_ready.store( true, std::memory_order_release );
+                }
             }
             if ( m_farReady && settings.enabled && settings.farEcho > 0.0f && m_world ) m_farEcho.Update( *m_world, m_materials, listener.position, rebuild );
             if ( m_pathingReady ) RunPathing();
@@ -782,45 +798,54 @@ namespace pbs
                 m_spotTail[ k ] = 0;
             }
         }
-        if ( !Active() || !m_effect ) return;
+        if ( !Active() ) return;
 
-        if ( !m_audioHasParams ) return;   // BeginBlock() took over the latest results
-
-        std::copy( send, send + m_frameSize, m_in.data[ 0 ] );
-        if ( m_probeRequest.exchange( false ) )
+        // The shared reverb (BeginBlock() took over the latest results), unless the sound map's room
+        // reverbs replace it; the far echo either way.
+        const bool shared = m_effect && m_audioHasParams && !m_soundMapMode.load( std::memory_order_relaxed );
+        if ( !shared )
         {
-            m_probeActive = true;
-            m_probeSample = 0;
-            for ( double& e : m_probeEnergy ) e = 0.0;
-            m_in.data[ 0 ][ 0 ] += 1.0f;
+            if ( !m_farReady || !farSend ) return;
+            for ( int c = 0; c < 2; c++ ) std::fill( m_out.data[ c ], m_out.data[ c ] + m_frameSize, 0.0f );
         }
-        IPLReflectionEffectParams p = m_audioParams;
-        iplReflectionEffectApply( m_effect, &p, &m_in, &m_ambi, nullptr );
-
-        // Reverb spots, summed in Ambisonics with the shared reverb and decoded with it.
-        for ( int k = 0; k < kSpots; k++ )
+        else
         {
-            if ( !m_spotAudio[ k ].active && m_spotTail[ k ] <= 0 ) continue;
-            if ( !m_spotAudioParams[ k ].ir ) continue;
-            if ( spotSends && spotSends[ k ] ) std::copy( spotSends[ k ], spotSends[ k ] + m_frameSize, m_spotIn[ k ].data[ 0 ] );
-            else std::fill( m_spotIn[ k ].data[ 0 ], m_spotIn[ k ].data[ 0 ] + m_frameSize, 0.0f );
-            IPLReflectionEffectParams sp = m_spotAudioParams[ k ];
-            iplReflectionEffectApply( m_spotEffect[ k ], &sp, &m_spotIn[ k ], &m_spotAmbi[ k ], nullptr );
-            for ( int c = 0; c < 4; c++ )
-                for ( int i = 0; i < m_frameSize; i++ ) m_ambi.data[ c ][ i ] += m_spotAmbi[ k ].data[ c ][ i ];
-            if ( !m_spotAudio[ k ].active )
+            std::copy( send, send + m_frameSize, m_in.data[ 0 ] );
+            if ( m_probeRequest.exchange( false ) )
             {
-                m_spotTail[ k ] -= m_frameSize;
-                if ( m_spotTail[ k ] <= 0 ) iplReflectionEffectReset( m_spotEffect[ k ] );
+                m_probeActive = true;
+                m_probeSample = 0;
+                for ( double& e : m_probeEnergy ) e = 0.0;
+                m_in.data[ 0 ][ 0 ] += 1.0f;
             }
-        }
+            IPLReflectionEffectParams p = m_audioParams;
+            iplReflectionEffectApply( m_effect, &p, &m_in, &m_ambi, nullptr );
 
-        IPLAmbisonicsDecodeEffectParams d{};
-        d.order = 1;
-        d.hrtf = m_hrtf;
-        d.orientation = Space( listener );
-        d.binaural = IPL_TRUE;
-        iplAmbisonicsDecodeEffectApply( m_decode, &d, &m_ambi, &m_out );
+            // Reverb spots, summed in Ambisonics with the shared reverb and decoded with it.
+            for ( int k = 0; k < kSpots; k++ )
+            {
+                if ( !m_spotAudio[ k ].active && m_spotTail[ k ] <= 0 ) continue;
+                if ( !m_spotAudioParams[ k ].ir ) continue;
+                if ( spotSends && spotSends[ k ] ) std::copy( spotSends[ k ], spotSends[ k ] + m_frameSize, m_spotIn[ k ].data[ 0 ] );
+                else std::fill( m_spotIn[ k ].data[ 0 ], m_spotIn[ k ].data[ 0 ] + m_frameSize, 0.0f );
+                IPLReflectionEffectParams sp = m_spotAudioParams[ k ];
+                iplReflectionEffectApply( m_spotEffect[ k ], &sp, &m_spotIn[ k ], &m_spotAmbi[ k ], nullptr );
+                for ( int c = 0; c < 4; c++ )
+                    for ( int i = 0; i < m_frameSize; i++ ) m_ambi.data[ c ][ i ] += m_spotAmbi[ k ].data[ c ][ i ];
+                if ( !m_spotAudio[ k ].active )
+                {
+                    m_spotTail[ k ] -= m_frameSize;
+                    if ( m_spotTail[ k ] <= 0 ) iplReflectionEffectReset( m_spotEffect[ k ] );
+                }
+            }
+
+            IPLAmbisonicsDecodeEffectParams d{};
+            d.order = 1;
+            d.hrtf = m_hrtf;
+            d.orientation = Space( listener );
+            d.binaural = IPL_TRUE;
+            iplAmbisonicsDecodeEffectApply( m_decode, &d, &m_ambi, &m_out );
+        }
         // Far echo, with the reverb (and its level).
         if ( m_farReady && farSend ) m_farEcho.Process( farSend, listener, m_out.data[ 0 ], m_out.data[ 1 ] );
 

@@ -470,6 +470,9 @@ LUA_FUNCTION( Stats )
     LUA->PushBool( s.listenerInWater );         LUA->SetField( -2, "listenerInWater" );
     LUA->PushBool( s.deviceRunning );           LUA->SetField( -2, "deviceRunning" );
     LUA->PushNumber( double( s.soundMemoryBytes ) ); LUA->SetField( -2, "soundMemoryBytes" );
+    LUA->PushBool( s.soundMap );                LUA->SetField( -2, "soundMap" );
+    LUA->PushNumber( s.listenerRegion + 1 );    LUA->SetField( -2, "listenerRoom" );   // 0: none
+    LUA->PushNumber( s.roomReverbs );           LUA->SetField( -2, "roomReverbs" );
     LUA->PushNumber( s.deviceLatencyMs );       LUA->SetField( -2, "deviceLatencyMs" );
     LUA->PushNumber( s.deviceSampleRate );      LUA->SetField( -2, "deviceSampleRate" );
     LUA->PushNumber( g_engine->FrameSize() );   LUA->SetField( -2, "frameSize" );

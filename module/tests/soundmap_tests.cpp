@@ -6,8 +6,11 @@
 #include "soundmap/bake.h"
 #include "soundmap/propagation.h"
 #include "engine/room_reverb.h"
+#include "engine/engine.h"
+#include "engine/sound_bank.h"
 
 #include <random>
+#include <thread>
 
 #include <chrono>
 #include <cmath>
@@ -373,27 +376,72 @@ namespace
         const int rate = 48000;
         const float t60[ 3 ] = { 2.0f, 1.5f, 0.8f };
         RoomReverb rv;
-        rv.Configure( rate, t60, 3.0f );
-        // Steady white noise of unit power.
-        std::mt19937 rng( 3 );
-        std::normal_distribution<float> noise( 0.0f, 1.0f );
-        const int block = 512, blocks = rate * 6 / block;
-        std::vector<float> in( block ), l( block ), r( block );
-        double pl = 0, pr = 0, plr = 0;
-        long counted = 0;
-        for ( int b = 0; b < blocks; b++ )
+        rv.Init( rate );
+        rv.Configure( t60, 3.0f );
+        // Steady white noise of unit power; the level per band, in through a band filter against
+        // out through the same filter: 0 dB in the middle band, the others by their reverb time.
+        // A big hall, a living room, a small dry room, a tiled bathroom, a long-ringing church.
+        struct Room { float t60[ 3 ]; float mfp; } rooms[] = {
+            { { 2.0f, 1.5f, 0.8f }, 3.0f }, { { 0.6f, 0.5f, 0.4f }, 2.2f }, { { 0.3f, 0.25f, 0.2f }, 1.5f },
+            { { 1.2f, 1.4f, 1.0f }, 1.2f }, { { 6.0f, 4.5f, 2.0f }, 12.0f } };
+        for ( const Room& room : rooms )
         {
-            for ( float& x : in ) x = noise( rng );
-            std::fill( l.begin(), l.end(), 0.0f );
-            std::fill( r.begin(), r.end(), 0.0f );
-            rv.Process( in.data(), l.data(), r.data(), block );
-            if ( b < blocks / 2 ) continue;   // let it fill up first
-            for ( int i = 0; i < block; i++ ) { pl += double( l[ i ] ) * l[ i ]; pr += double( r[ i ] ) * r[ i ]; plr += double( l[ i ] ) * r[ i ]; }
-            counted += block;
+            rv.Configure( room.t60, room.mfp );
+            struct Band { float hz; float a0, b0, b2, a1, a2; float x1 = 0, x2 = 0, y1 = 0, y2 = 0; double e = 0; };
+            auto makeBand = [ & ]( float hz )
+            {
+                Band b;
+                b.hz = hz;
+                const float w = 6.2831853f * hz / float( rate ), alpha = std::sin( w ) / ( 2.0f * 1.4f ), c = std::cos( w );
+                b.a0 = 1 + alpha; b.b0 = alpha / b.a0; b.b2 = -alpha / b.a0; b.a1 = -2 * c / b.a0; b.a2 = ( 1 - alpha ) / b.a0;
+                return b;
+            };
+            auto run = []( Band& b, float x )
+            {
+                const float y = b.b0 * x + b.b2 * b.x2 - b.a1 * b.y1 - b.a2 * b.y2;
+                b.x2 = b.x1; b.x1 = x; b.y2 = b.y1; b.y1 = y;
+                b.e += double( y ) * y;
+            };
+            const float hz[ 3 ] = { 400.0f, 2500.0f, 10000.0f };
+            Band bin[ 3 ] = { makeBand( hz[ 0 ] ), makeBand( hz[ 1 ] ), makeBand( hz[ 2 ] ) };
+            Band bout[ 3 ] = { makeBand( hz[ 0 ] ), makeBand( hz[ 1 ] ), makeBand( hz[ 2 ] ) };
+            std::mt19937 rng( 3 );
+            std::normal_distribution<float> noise( 0.0f, 1.0f );
+            const int block = 512, blocks = rate * 8 / block;
+            std::vector<float> in( block ), l( block ), r( block );
+            double pl = 0, pr = 0, plr = 0;
+            for ( int b = 0; b < blocks; b++ )
+            {
+                for ( float& x : in ) x = noise( rng );
+                std::fill( l.begin(), l.end(), 0.0f );
+                std::fill( r.begin(), r.end(), 0.0f );
+                rv.Process( in.data(), l.data(), r.data(), block );
+                if ( b < blocks / 2 ) continue;   // let it fill up first
+                for ( int i = 0; i < block; i++ )
+                {
+                    pl += double( l[ i ] ) * l[ i ]; pr += double( r[ i ] ) * r[ i ]; plr += double( l[ i ] ) * r[ i ];
+                    for ( int k = 0; k < 3; k++ ) { run( bin[ k ], in[ i ] ); run( bout[ k ], 0.70710678f * ( l[ i ] + r[ i ] ) ); }
+                }
+            }
+            double db[ 3 ];
+            for ( int k = 0; k < 3; k++ ) db[ k ] = 10.0 * std::log10( bout[ k ].e / bin[ k ].e );
+            const double correlation = plr / std::sqrt( pl * pr );
+            // (L + R) / sqrt 2 of two uncorrelated unit outputs is unit power too.
+            const double expectLow = 10.0 * std::log10( room.t60[ 0 ] / room.t60[ 1 ] ), expectHigh = 10.0 * std::log10( room.t60[ 2 ] / room.t60[ 1 ] );
+            Check( std::fabs( db[ 1 ] ) < 1.5 && std::fabs( db[ 0 ] - expectLow ) < 2.0 && std::fabs( db[ 2 ] - expectHigh ) < 2.0 && std::fabs( correlation ) < 0.3,
+                Fmt( "room %.1f/%.1f/%.1f s, %.0f m: unit power in: %+.1f dB out in the middle band, %+.1f dB in the bass (expected %+.1f), %+.1f dB in the treble (expected %+.1f); the ears %.2f correlated",
+                     room.t60[ 0 ], room.t60[ 1 ], room.t60[ 2 ], room.mfp, db[ 1 ], db[ 0 ], expectLow, db[ 2 ], expectHigh, correlation ) );
         }
-        const double levelDb = 10.0 * std::log10( 0.5 * ( pl + pr ) / double( counted ) );
-        const double correlation = plr / std::sqrt( pl * pr );
-        Check( std::fabs( levelDb ) < 1.5 && std::fabs( correlation ) < 0.3, Fmt( "unit power in, %.1f dB out; the ears %.2f correlated", levelDb, correlation ) );
+        rv.Configure( t60, 3.0f );
+        // Set up for another room on the fly (as the audio thread does): a small dry room.
+        {
+            const float small[ 3 ] = { 0.4f, 0.35f, 0.3f };
+            const auto t0 = std::chrono::steady_clock::now();
+            for ( int k = 0; k < 100; k++ ) rv.Configure( small, 2.0f, uint32_t( k ) );
+            const double us = std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - t0 ).count() / 100.0;
+            Check( us < 200.0, Fmt( "setting it up for another room takes %.0f us (audio thread budget 5300 us a block)", us ) );
+            rv.Configure( t60, 3.0f );
+        }
 
         // Decay per band: the impulse response through band filters, Schroeder's backward integral.
         rv.Reset();
@@ -430,6 +478,202 @@ namespace
         const double low = measure( 300.0f ), high = measure( 9000.0f );
         Check( std::fabs( low - t60[ 0 ] ) / t60[ 0 ] < 0.2 && std::fabs( high - t60[ 2 ] ) / t60[ 2 ] < 0.25,
             Fmt( "it rings %.2f s in the bass (set %.1f) and %.2f s in the treble (set %.1f)", low, t60[ 0 ], high, t60[ 2 ] ) );
+    }
+
+    // --- In the engine: everything together (occlusion, ways, room reverbs), as heard. ---------
+
+    struct EngineRig
+    {
+        Engine engine;
+        SoundId noise = 0;
+        bool Start()
+        {
+            EngineConfig c;
+            c.openDevice = false;
+            std::string error;
+            if ( !engine.Init( c, error ) ) { std::printf( "    engine init failed: %s\n", error.c_str() ); return false; }
+            noise = engine.Sounds().AddMade( "noise", MakeNoise( engine.SampleRate() ) );
+            return true;
+        }
+        std::vector<float> Render( float seconds )
+        {
+            std::vector<float> out( size_t( seconds * float( engine.SampleRate() ) ) * 2 );
+            engine.Render( out.data(), int( out.size() / 2 ) );
+            return out;
+        }
+        // A looping noise at `source`, heard at `listener` facing +x: 2 s to settle (the occlusion
+        // thread's results, the reverb filling up), then 1.5 s measured.
+        std::vector<float> Hear( Vec3 listener, Vec3 source, int level = 75 )
+        {
+            ListenerState l;
+            l.position = listener;
+            engine.SetListener( l );
+            for ( int i = 0; i < 4; i++ ) { Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+            PlayParams p;
+            p.sound = noise;
+            p.position = source;
+            p.loop = true;
+            p.level = level;
+            const VoiceHandle h = engine.Play( p );
+            for ( int i = 0; i < 40; i++ ) { Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+            const auto out = Render( 1.5f );
+            engine.Stop( h, 0.0f );
+            Render( 0.05f );
+            return out;
+        }
+        // The reverb settings' loudness (0: the room reverbs silent, only the dry sound).
+        void ReverbLevel( float level )
+        {
+            if ( Reflections* r = engine.GetReflections() )
+            {
+                ReflectionSettings rs;
+                rs.level = level;
+                r->SetSettings( rs );
+            }
+        }
+        void Use( const Scene& scene, std::shared_ptr<const SoundMap> map )
+        {
+            engine.GetOcclusion()->SetWorld( scene.world, scene.materials );
+            engine.SetSoundMap( std::move( map ) );
+            std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        }
+    };
+
+    // Energy per ear in a band (RBJ band-pass, Q 1.4), dB.
+    struct EarsDb { double left, right; double Both() const { return 10.0 * std::log10( 0.5 * ( std::pow( 10.0, left / 10.0 ) + std::pow( 10.0, right / 10.0 ) ) ); } };
+    EarsDb BandDb( const std::vector<float>& stereo, float hz, int rate = 48000 )
+    {
+        const float w = 6.2831853f * hz / float( rate ), alpha = std::sin( w ) / ( 2.0f * 1.4f ), c = std::cos( w );
+        const float a0 = 1 + alpha, b0 = alpha / a0, b2 = -alpha / a0, a1 = -2 * c / a0, a2 = ( 1 - alpha ) / a0;
+        double e[ 2 ] = { 0, 0 };
+        for ( int ch = 0; ch < 2; ch++ )
+        {
+            float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+            for ( size_t i = size_t( ch ); i < stereo.size(); i += 2 )
+            {
+                const float x = stereo[ i ];
+                const float y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+                x2 = x1; x1 = x; y2 = y1; y1 = y;
+                e[ ch ] += double( y ) * y;
+            }
+        }
+        return { 10.0 * std::log10( std::max( 1e-20, e[ 0 ] ) ), 10.0 * std::log10( std::max( 1e-20, e[ 1 ] ) ) };
+    }
+    double TotalDb( const std::vector<float>& stereo )
+    {
+        double e = 0;
+        for ( float x : stereo ) e += double( x ) * x;
+        return 10.0 * std::log10( std::max( 1e-20, e ) );
+    }
+
+    void TestEngine()
+    {
+        std::puts( "in the engine (occlusion, ways through the openings, room reverbs)" );
+        EngineRig rig;
+        if ( !rig.Start() ) { Check( false, "engine starts" ); return; }
+
+        // Round a corner of a hallway against the same length in sight. Walls absorbing 15 % (an
+        // office or a house; bare concrete rings so long its reverb covers everything else).
+        {
+            Scene straight( 0.15f );
+            CorridorX( straight, 0, 1300, true, true );
+            auto ms = std::make_shared<SoundMap>();
+            straight.Bake( *ms, { { 600, 48, 64 } } );
+            rig.Use( straight, ms );
+            const auto los = rig.Hear( { 100, 48, 64 }, { 900, 48, 64 } );
+            rig.ReverbLevel( 0.0f );
+            const auto losDry = rig.Hear( { 100, 48, 64 }, { 900, 48, 64 } );
+            rig.ReverbLevel( 1.0f );
+
+            Scene bend( 0.15f );
+            CorridorX( bend, 0, 700, true, false );
+            bend.Add( { 700, -16, -16 }, { 716, 112, 144 } );
+            bend.Add( { 604, 96, -16 }, { 700, 700, 0 } );
+            bend.Add( { 604, 96, 128 }, { 700, 700, 144 } );
+            bend.Add( { 588, 112, 0 }, { 604, 700, 128 } );
+            bend.Add( { 700, 96, 0 }, { 716, 700, 128 } );
+            bend.Add( { 588, 700, -16 }, { 716, 716, 144 } );
+            bend.world->solids.erase( std::remove_if( bend.world->solids.begin(), bend.world->solids.end(), []( const geo::ConvexSolid& b )
+            {
+                return std::fabs( b.mins.y - 96 ) < 1 && std::fabs( b.maxs.y - 112 ) < 1 && b.maxs.x > 650;
+            } ), bend.world->solids.end() );
+            bend.Add( { 0, 96, 0 }, { 604, 112, 128 } );
+            auto mb = std::make_shared<SoundMap>();
+            bend.Bake( *mb, { { 300, 48, 64 } } );
+            rig.Use( bend, mb );
+            const auto round = rig.Hear( { 252, 48, 64 }, { 652, 448, 64 } );
+            const EngineStats st = rig.engine.Stats();
+            rig.ReverbLevel( 0.0f );
+            const auto roundDry = rig.Hear( { 252, 48, 64 }, { 652, 448, 64 } );
+            rig.ReverbLevel( 1.0f );
+
+            auto bands = []( const std::vector<float>& x, double out[ 3 ] ) { out[ 0 ] = BandDb( x, 400 ).Both(); out[ 1 ] = BandDb( x, 2500 ).Both(); out[ 2 ] = BandDb( x, 10000 ).Both(); };
+            double l[ 3 ], r[ 3 ], ld[ 3 ], rd[ 3 ];
+            bands( los, l ); bands( round, r ); bands( losDry, ld ); bands( roundDry, rd );
+            const double drop = TotalDb( los ) - TotalDb( round );
+            const double dryDrop = TotalDb( losDry ) - TotalDb( roundDry );
+            const double dull = ( ld[ 2 ] - rd[ 2 ] ) - ( ld[ 0 ] - rd[ 0 ] );
+            std::printf( "    in sight %.1f/%.1f/%.1f dB (dry %.1f/%.1f/%.1f), round the corner %.1f/%.1f/%.1f dB (dry %.1f/%.1f/%.1f); %d room reverbs, you in room %d\n",
+                l[ 0 ], l[ 1 ], l[ 2 ], ld[ 0 ], ld[ 1 ], ld[ 2 ], r[ 0 ], r[ 1 ], r[ 2 ], rd[ 0 ], rd[ 1 ], rd[ 2 ], st.roomReverbs, st.listenerRegion );
+            Check( st.soundMap && st.listenerRegion >= 0 && st.roomReverbs >= 1, Fmt( "the engine uses the sound map: you are in room %d, %d room reverbs ring", st.listenerRegion, st.roomReverbs ) );
+            Check( drop >= 0.5 && drop <= 8.0, Fmt( "20 m round one corner is %.1f dB quieter than in sight, as heard with the reverb (almost as loud)", drop ) );
+            Check( dryDrop >= 1.0 && dryDrop <= 12.0 && dull >= 6.0, Fmt( "its first sound (no reverb) is %.1f dB quieter and duller: %.1f dB more treble lost than bass", dryDrop, dull ) );
+        }
+
+        // Two rooms and a doorway: heard from the doorway; shutting the door.
+        {
+            Scene s( 0.15f );
+            s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+            s.Add( { 400, 0, 0 }, { 416, 180, 144 } );
+            s.Add( { 400, 228, 0 }, { 416, 400, 144 } );
+            s.Add( { 400, 180, 96 }, { 416, 228, 144 } );
+            auto m = std::make_shared<SoundMap>();
+            s.Bake( *m, { { 200, 200, 64 } }, { Door{ 42, "prop_door_rotating", { 398, 178, 0 }, { 418, 230, 96 } } } );
+            rig.Use( s, m );
+            // Facing +x the doorway (408, 204) is ahead and to the right (-y) of (100, 350); the
+            // sound behind the wall straight ahead.
+            double m0[ 5 ], m1[ 5 ];
+            rig.engine.Meter( m0 );
+            const auto open = rig.Hear( { 100, 350, 64 }, { 700, 350, 64 } );
+            rig.engine.Meter( m1 );
+            const EarsDb ears = BandDb( open, 2500 );
+            const double dryLean = 10.0 * std::log10( ( m1[ 1 ] - m0[ 1 ] ) / std::max( 1e-20, m1[ 0 ] - m0[ 0 ] ) );
+            const double wetLean = 10.0 * std::log10( ( m1[ 3 ] - m0[ 3 ] ) / std::max( 1e-20, m1[ 2 ] - m0[ 2 ] ) );
+            rig.engine.SetDoorOpen( 0, 0.0f );
+            const auto shut = rig.Hear( { 100, 350, 64 }, { 700, 350, 64 } );
+            rig.engine.SetDoorOpen( 0, 1.0f );
+            std::printf( "    next room, door open: left %.1f, right %.1f dB (2.5 kHz), the sound itself %.1f dB and the reverb %.1f dB more in the right ear; total %.1f dB open, %.1f dB shut\n",
+                ears.left, ears.right, dryLean, wetLean, TotalDb( open ), TotalDb( shut ) );
+            Check( dryLean > 3.0 && wetLean > -0.5 && ears.right > ears.left, Fmt( "a sound in the next room comes from the doorway's side: %.1f dB more in the right ear (the reverb %.1f dB)", dryLean, wetLean ) );
+            Check( TotalDb( open ) - TotalDb( shut ) >= 15.0, Fmt( "shutting the door: %.1f dB quieter", TotalDb( open ) - TotalDb( shut ) ) );
+        }
+
+        // One room: the reverb's level against the direct sound, as the room's absorption says.
+        {
+            Scene s( 0.05f );
+            s.Shell( { 0, 0, 0 }, { 600, 400, 200 } );
+            auto m = std::make_shared<SoundMap>();
+            s.Bake( *m, { { 300, 200, 64 } } );
+            rig.Use( s, m );
+            double before[ 5 ], after[ 5 ];
+            rig.engine.Meter( before );
+            rig.Hear( { 150, 200, 64 }, { 450, 200, 64 } );
+            rig.engine.Meter( after );
+            const double dry = ( after[ 0 ] - before[ 0 ] ) + ( after[ 1 ] - before[ 1 ] ), wet = ( after[ 2 ] - before[ 2 ] ) + ( after[ 3 ] - before[ 3 ] );
+            Propagator prop( *m );
+            const int room = m->RegionAt( { 300, 200, 64 } );
+            const double energy = 16.0 * 3.14159265 / prop.Absorption( room, 1 );
+            const double direct = DistanceGain( UnitsToMetres( 300.0f ), 75, DistanceSettings{} );
+            const double expected = 10.0 * std::log10( energy / ( direct * direct ) );
+            const double measured = 10.0 * std::log10( std::max( 1e-20, wet ) / std::max( 1e-20, dry ) );
+            std::printf( "    room %.0f m3, T60 %.2f s: reverb %.1f dB against the direct sound (expected %.1f)\n", m->regions[ size_t( room ) ].volume, m->regions[ size_t( room ) ].reverbTime[ 1 ], measured, expected );
+            Check( std::fabs( measured - expected ) < 3.0, Fmt( "the room's reverb is %.1f dB against the direct sound (statistical room acoustics: %.1f)", measured, expected ) );
+        }
+
+        rig.engine.SetSoundMap( nullptr );
+        rig.Render( 0.1f );
+        Check( !rig.engine.Stats().soundMap, "and without a sound map it plays on as before" );
+        rig.engine.Shutdown();
     }
 
     // A town of 100 houses with doors, to time a bake of a real size.
@@ -479,8 +723,15 @@ namespace
     }
 }
 
-int main()
+int main( int argc, char** argv )
 {
+    // "engine": only the engine test (quicker while working on it).
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
+    {
+        TestEngine();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     TestTwoRooms();
     TestCorridors();
     TestHallAndReverb();
@@ -489,6 +740,7 @@ int main()
     TestCornerLoudness();
     TestDoorway();
     TestRoomReverb();
+    TestEngine();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );
     return g_failed == 0 ? 0 : 1;

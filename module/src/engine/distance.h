@@ -35,4 +35,9 @@ namespace pbs
 
     // Linear gain for a sound `metres` away.
     float DistanceGain( float metres, int soundLevel, const DistanceSettings& settings );
+
+    // Only the fade towards the edge of the audible range (1 inside, 0 beyond it), without the
+    // fall-off: what is left of a sound's reverb that far away (its room's reverberant energy is
+    // the same everywhere in it, but a sound out of hearing range is out of hearing range).
+    float DistanceFade( float metres, int soundLevel, const DistanceSettings& settings );
 }

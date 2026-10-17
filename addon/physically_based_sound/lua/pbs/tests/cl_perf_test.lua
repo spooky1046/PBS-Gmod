@@ -6,6 +6,11 @@
 --   ab       pbs_ab 1 (F9: PBS silent, vanilla heard) for the test.
 -- With "fresh": true the map's saved files are deleted first, so the map is processed and the
 -- around-corner bake runs again during the measurement (what a new map costs).
+-- With "nowrap": true the hooks and module calls are not timed one by one (the timing wrappers
+-- make garbage of their own); with "nodebug": true the debug overlay's hook is removed for the
+-- test (the setting itself is left alone).
+-- Lua's heap is sampled every frame: what it grew by between frames, summed, is roughly the
+-- garbage made per frame (the collector's work grows with it, and with the heap's size).
 -- A busy scene runs (sv_perf_test.lua), then for 20 s: frame times (mean, 95th and 99th
 -- percentile, worst), the time each PBS hook took on the client and on the server, and the
 -- module's own numbers.
@@ -79,10 +84,17 @@ local function WrapModule()
 end
 
 local frames, last = nil, nil
+local heapLast, heapGrowth, heapFrames = nil, 0, 0
 hook.Add( "Think", "pbs_perf_frames", function()
 	local now = SysTime()
 	if ( frames and last ) then frames[ #frames + 1 ] = now - last end
 	last = now
+	local kb = collectgarbage( "count" )
+	if ( frames and heapLast ) then
+		if ( kb > heapLast ) then heapGrowth = heapGrowth + kb - heapLast end
+		heapFrames = heapFrames + 1
+	end
+	heapLast = kb
 end )
 
 -- Frame times while PBS processes the map (from joining until it is ready).
@@ -141,11 +153,15 @@ local function Run()
 	Wait( 3 )
 	Send( "stress" )
 	Wait( 8 )   -- props settle into their shoving, NPCs start walking
-	WrapHooks()
-	WrapModule()
+	if ( !config.nowrap ) then
+		WrapHooks()
+		WrapModule()
+	end
+	if ( config.nodebug ) then hook.Remove( "HUDPaint", "pbs_debug" ) end
 	local bakeAtStart = PBS and PBS.module and PBS.module.BakeStatus and PBS.module.BakeStatus().phase
 	Send( "reset" )
 	frames = {}
+	heapGrowth, heapFrames = 0, 0
 	Wait( 20 )
 	local f = frames
 	frames = nil
@@ -171,6 +187,8 @@ local function Run()
 		kind = "perf", map = game.GetMap(), frames = #f, seconds = math.Round( sum, 1 ),
 		meanMs = #f > 0 and math.Round( sum / #f * 1000, 2 ) or -1, p95Ms = pct( 0.95 ), p99Ms = pct( 0.99 ), worstMs = pct( 1 ),
 		clientHooks = client, serverHooks = serverReport, props = #ents.FindByClass( "prop_physics" ),
+		garbageKBPerFrame = heapFrames > 0 and math.Round( heapGrowth / heapFrames, 1 ) or -1, luaMB = math.Round( collectgarbage( "count" ) / 1024 ),
+		nowrap = config.nowrap == true, nodebug = config.nodebug == true,
 	}
 	if ( PBS and PBS.module and PBS.module.Stats ) then
 		local s = PBS.module.Stats()

@@ -93,6 +93,19 @@ namespace pbs
             return g_sm.map;
         }
 
+        // The engine gets the map on the game thread, the next time Lua looks at it after a bake
+        // finished (the bake's own thread may not talk to the engine).
+        std::weak_ptr<const soundmap::SoundMap> g_handed;
+        bool g_handedAny = false;
+        void Sync()
+        {
+            const auto map = Current();
+            if ( g_handedAny && g_handed.lock() == map ) return;
+            g_handed = map;
+            g_handedAny = true;
+            if ( g_source.onChange ) g_source.onChange( map );
+        }
+
         LUA_FUNCTION( SoundMapBake )
         {
             std::shared_ptr<const geo::World> world = g_source.world ? g_source.world() : nullptr;
@@ -208,6 +221,7 @@ namespace pbs
 
         LUA_FUNCTION( SoundMapStatus )
         {
+            Sync();
             LUA->PushString( kPhase[ std::clamp( g_sm.phase.load(), 0, 4 ) ] );
             LUA->PushNumber( g_sm.progress.load() );
             std::lock_guard<std::mutex> lock( g_sm.mutex );
@@ -241,6 +255,7 @@ namespace pbs
             }
             g_sm.phase = 2;
             g_sm.progress = 1.0f;
+            Sync();
             LUA->PushBool( true );
             return 1;
         }
@@ -343,6 +358,38 @@ namespace pbs
             ShutdownSoundMap();
             return 0;
         }
+
+        // pbs.SoundMapDoors() -> { { ent, class, mins, maxs }, ... } (nil without a map): the doors,
+        // windows and breakables linked to portals, by their index in the map (1-based).
+        LUA_FUNCTION( SoundMapDoors )
+        {
+            auto map = Current();
+            if ( !map ) { LUA->PushNil(); return 1; }
+            LUA->CreateTable();
+            for ( size_t i = 0; i < map->doors.size(); i++ )
+            {
+                const soundmap::Door& d = map->doors[ i ];
+                LUA->PushNumber( double( i + 1 ) );
+                LUA->CreateTable();
+                LUA->PushNumber( d.entIndex ); LUA->SetField( -2, "ent" );
+                LUA->PushString( d.classname.c_str() ); LUA->SetField( -2, "class" );
+                PushVec( LUA, d.mins ); LUA->SetField( -2, "mins" );
+                PushVec( LUA, d.maxs ); LUA->SetField( -2, "maxs" );
+                LUA->SetTable( -3 );
+            }
+            return 1;
+        }
+
+        // pbs.SoundMapSetDoor( index, open ): a door of the map (1-based) is open (1), shut (0) or
+        // in between; sound through its portal follows.
+        LUA_FUNCTION( SoundMapSetDoor )
+        {
+            const int index = int( LUA->CheckNumber( 1 ) ) - 1;
+            const float open = float( LUA->CheckNumber( 2 ) );
+            Sync();
+            if ( g_source.setDoor && index >= 0 ) g_source.setDoor( index, std::clamp( open, 0.0f, 1.0f ) );
+            return 0;
+        }
     }
 
     void SetSoundMapSource( const SoundMapSource& source ) { g_source = source; }
@@ -352,12 +399,15 @@ namespace pbs
     void ShutdownSoundMap()
     {
         Join();
-        std::lock_guard<std::mutex> lock( g_sm.mutex );
-        g_sm.map.reset();
-        g_sm.step.clear();
-        g_sm.error.clear();
-        g_sm.phase = 0;
-        g_sm.progress = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock( g_sm.mutex );
+            g_sm.map.reset();
+            g_sm.step.clear();
+            g_sm.error.clear();
+            g_sm.phase = 0;
+            g_sm.progress = 0.0f;
+        }
+        Sync();
     }
 
     void RegisterSoundMapFunctions( ILuaBase* LUA )
@@ -366,7 +416,7 @@ namespace pbs
         const Entry functions[] = {
             { "SoundMapBake", SoundMapBake }, { "SoundMapStatus", SoundMapStatus }, { "SoundMapCancel", SoundMapCancel }, { "SoundMapLoad", SoundMapLoad },
             { "SoundMapInfo", SoundMapInfo }, { "SoundMapRegions", SoundMapRegions }, { "SoundMapPortals", SoundMapPortals }, { "SoundMapRegionAt", SoundMapRegionAt },
-            { "SoundMapClear", SoundMapClear },
+            { "SoundMapClear", SoundMapClear }, { "SoundMapDoors", SoundMapDoors }, { "SoundMapSetDoor", SoundMapSetDoor },
         };
         for ( const Entry& e : functions )
         {

@@ -143,6 +143,10 @@ namespace pbs
         void SetListener( const ListenerState& listener );
         void SetSettings( const ReflectionSettings& settings );
         void Update();   // collect the latest results; game thread only
+        // PBS 2: with a sound map the engine's room reverbs replace the shared reverb simulation and
+        // the baked pathing; only the far echo keeps running. Any thread.
+        void SetSoundMapMode( bool on );
+        bool SoundMapMode() const { return m_soundMapMode.load( std::memory_order_relaxed ); }
 
         // Pathing (game thread unless noted).
         void SetPathingSettings( const PathingSettings& settings );
@@ -178,6 +182,9 @@ namespace pbs
         void Process( const float* send, const float* const* spotSends, const float* farSend, float* left, float* right, const ListenerState& listener );
         std::vector<FarTap> FarTaps() const { return m_farEcho.Taps(); }
         bool Active() const { return m_ready.load( std::memory_order_acquire ) && m_enabled.load( std::memory_order_relaxed ); }
+        // The reverb settings' on/off and loudness (the sound map's room reverbs follow them too).
+        bool Enabled() const { return m_enabled.load( std::memory_order_relaxed ); }
+        float Level() const { return m_level.load( std::memory_order_relaxed ); }
 
         // Tests: build the scene (or keep the current one when world is null), apply moving
         // objects and run one simulation now, on the calling thread (the worker must not be
@@ -270,6 +277,7 @@ namespace pbs
         std::atomic<double> m_lastSimMs{ 0.0 }, m_maxSimMs{ 0.0 }, m_lastBuildMs{ 0.0 };
         std::atomic<float> m_rt0{ 0 }, m_rt1{ 0 }, m_rt2{ 0 };
         std::atomic<bool> m_sceneLoaded{ false };
+        std::atomic<bool> m_soundMapMode{ false };
 
         // Reverb spots (experimental). The worker places them and simulates them with the shared
         // reverb; the game thread collects their results with the shared one (one collecting
