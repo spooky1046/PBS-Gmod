@@ -1,0 +1,36 @@
+#pragma once
+
+// Lua bindings for the sound map (PBS 2): baking, saving, loading and queries
+// (soundmap_bindings.cpp lists the functions).
+
+#include "GarrysMod/Lua/Interface.h"
+#include "acoustics/occlusion.h"
+#include "geometry/world.h"
+#include "soundmap/sound_map.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pbs
+{
+    // Where the bindings get the current map from (map_bindings.cpp provides it).
+    struct SoundMapSource
+    {
+        std::function<std::shared_ptr<const geo::World>()> world;   // null until the map is active
+        std::function<std::vector<AcousticMaterial>()> materials;
+        std::function<std::string()> mapName;
+        std::function<std::wstring( const char* )> dataFolder;      // data/pbs/<sub>/ with a trailing slash
+        std::function<uint64_t( const geo::World& )> checksum;
+    };
+    void SetSoundMapSource( const SoundMapSource& source );
+
+    void RegisterSoundMapFunctions( GarrysMod::Lua::ILuaBase* LUA );
+
+    // The loaded or freshly baked sound map (null when there is none).
+    std::shared_ptr<const soundmap::SoundMap> CurrentSoundMap();
+
+    // Cancels a running bake and forgets the map (map change, engine shutdown).
+    void ShutdownSoundMap();
+}

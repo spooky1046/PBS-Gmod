@@ -68,6 +68,8 @@ namespace pbs::geo
     public:
         void Build( const std::vector<Vec3>& mins, const std::vector<Vec3>& maxs );
         void Query( Vec3 a, Vec3 b, const std::function<void( int )>& visit ) const;
+        // Items whose node boxes overlap [lo, hi] (the caller checks the items' own bounds).
+        void QueryBox( Vec3 lo, Vec3 hi, const std::function<void( int )>& visit ) const;
         bool Empty() const { return m_nodes.empty(); }
 
     private:

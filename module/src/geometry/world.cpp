@@ -336,6 +336,29 @@ namespace pbs::geo
         }
     }
 
+    void Bvh::QueryBox( Vec3 lo, Vec3 hi, const std::function<void( int )>& visit ) const
+    {
+        if ( m_nodes.empty() ) return;
+        int stack[ 128 ];
+        int top = 0;
+        stack[ top++ ] = 0;
+        while ( top > 0 )
+        {
+            const Node& n = m_nodes[ size_t( stack[ --top ] ) ];
+            if ( n.maxs.x < lo.x || n.mins.x > hi.x || n.maxs.y < lo.y || n.mins.y > hi.y || n.maxs.z < lo.z || n.mins.z > hi.z ) continue;
+            if ( n.left < 0 )
+            {
+                for ( int i = n.first; i < n.first + n.count; i++ ) visit( m_items[ size_t( i ) ] );
+                continue;
+            }
+            if ( top + 2 <= 128 )
+            {
+                stack[ top++ ] = n.left;
+                stack[ top++ ] = n.right;
+            }
+        }
+    }
+
     //
     // Solids
     //

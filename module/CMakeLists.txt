@@ -46,6 +46,10 @@ add_library(pbs_engine STATIC
     src/acoustics/reflections.cpp
     src/acoustics/far_echo.h
     src/acoustics/far_echo.cpp
+    src/soundmap/sound_map.h
+    src/soundmap/sound_map.cpp
+    src/soundmap/bake.h
+    src/soundmap/bake.cpp
     src/acoustics/reflections_pathing.cpp
     src/cache/cache_file.h
     src/cache/cache_file.cpp
@@ -62,6 +66,8 @@ add_library(pbs SHARED
     src/module.cpp
     src/map_bindings.cpp
     src/map_bindings.h
+    src/soundmap_bindings.cpp
+    src/soundmap_bindings.h
     src/loader.cpp
     src/version.h
     src/loader.h
@@ -84,6 +90,13 @@ target_compile_options(pbs_baker PRIVATE /W4 /permissive- /utf-8)
 target_link_options(pbs_baker PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup)
 add_custom_command(TARGET pbs_baker POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_baker>)
+
+# Sound map bake tests (PBS 2).
+add_executable(pbs_soundmap_tests tests/soundmap_tests.cpp)
+target_link_libraries(pbs_soundmap_tests PRIVATE pbs_engine ${PHONON_LIB})
+target_compile_options(pbs_soundmap_tests PRIVATE /W4 /permissive- /utf-8)
+add_custom_command(TARGET pbs_soundmap_tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_soundmap_tests>)
 
 # Offline tests (plan A19).
 add_executable(pbs_tests tests/offline_tests.cpp)

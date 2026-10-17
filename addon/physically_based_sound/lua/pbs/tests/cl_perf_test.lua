@@ -14,6 +14,8 @@ local CONFIG = "pbs_test/perf.json"
 if ( !file.Exists( CONFIG, "DATA" ) ) then return end
 local config = util.JSONToTable( file.Read( CONFIG, "DATA" ) or "" ) or {}
 local mode = config.mode or "full"
+-- On a workshop map the game starts on gm_construct and switches (sv_changelevel_test.lua).
+if ( isstring( config.map ) and config.map != "" and config.map != game.GetMap() ) then return end
 
 local function Write( rec )
 	rec.realm = "CL"
@@ -83,10 +85,28 @@ hook.Add( "Think", "pbs_perf_frames", function()
 	last = now
 end )
 
+-- Frame times while PBS processes the map (from joining until it is ready).
+local function Summary( f )
+	table.sort( f )
+	local sum = 0
+	for _, x in ipairs( f ) do sum = sum + x end
+	local function pct( p ) return #f > 0 and math.Round( f[ math.max( 1, math.ceil( #f * p ) ) ] * 1000, 2 ) or -1 end
+	return { frames = #f, seconds = math.Round( sum, 1 ), meanMs = #f > 0 and math.Round( sum / #f * 1000, 2 ) or -1, p95Ms = pct( 0.95 ), worstMs = pct( 1 ) }
+end
+
 local function Run()
 	local enableBefore
 	if ( mode != "bare" ) then
+		frames = {}
+		local joined = SysTime()
 		while ( !( PBS.Map and ( PBS.Map.state.phase == "active" or PBS.Map.state.phase == "failed" ) ) ) do Wait( 0.5 ) end
+		local loading = Summary( frames )
+		loading.waitedSeconds = math.Round( SysTime() - joined, 1 )
+		loading.phase = PBS.Map.state.phase
+		loading.mapSeconds = PBS.Map.state.seconds
+		loading.message = PBS.Map.state.message
+		Write( { kind = "processing", map = game.GetMap(), frames = loading } )
+		frames = nil
 		if ( config.fresh ) then
 			PBS.Map.DeleteFiles()
 			PBS.Map.Start()

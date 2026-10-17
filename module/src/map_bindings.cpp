@@ -6,6 +6,8 @@
 #include "geometry/bsp.h"
 #include "geometry/world.h"
 #include "loader.h"
+#include "cache/cache_file.h"
+#include "soundmap_bindings.h"
 
 #include <windows.h>
 #include <phonon.h>
@@ -201,6 +203,7 @@ namespace pbs
 
     void ShutdownMaps()
     {
+        ShutdownSoundMap();
         JoinBuild();
         if ( Occlusion* o = Occ() ) o->ClearWorld();
         if ( Reflections* r = Refl() ) r->ClearWorld();
@@ -896,6 +899,21 @@ namespace pbs
 
     void RegisterMapFunctions( ILuaBase* LUA )
     {
+        // The sound map reads the same world (soundmap_bindings.cpp).
+        SoundMapSource source;
+        source.world = []() -> std::shared_ptr<const geo::World> { return g_map.phase == int( MapPhase::Active ) ? g_map.world : nullptr; };
+        source.materials = []() { return g_map.materials; };
+        source.mapName = []() { return g_map.name; };
+        source.dataFolder = []( const char* sub ) { return DataFolderW( sub ); };
+        source.checksum = []( const geo::World& w )
+        {
+            uint64_t h = cache::Hash( reinterpret_cast<const uint8_t*>( w.mesh.vertices.data() ), w.mesh.vertices.size() * sizeof( Vec3 ) );
+            h = cache::Hash( reinterpret_cast<const uint8_t*>( w.mesh.triangles.data() ), w.mesh.triangles.size() * sizeof( w.mesh.triangles[ 0 ] ), h );
+            return cache::Hash( reinterpret_cast<const uint8_t*>( w.surfaceMaterial.data() ), w.surfaceMaterial.size() * sizeof( int ), h );
+        };
+        SetSoundMapSource( source );
+        RegisterSoundMapFunctions( LUA );
+
         struct Entry { const char* name; CFunc fn; };
         const Entry functions[] = {
             { "MapBegin", MapBegin }, { "MapLump", MapLump }, { "MapParse", MapParse }, { "MapPropModel", MapPropModel },

@@ -1,0 +1,325 @@
+// Offline tests for the sound map bake (PBS 2, milestone 1): synthetic maps with known rooms,
+// doors and corridors. Run: pbs_soundmap_tests.exe
+
+#include "engine/coords.h"
+#include "geometry/world.h"
+#include "soundmap/bake.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <algorithm>
+
+using namespace pbs;
+using namespace pbs::soundmap;
+
+namespace
+{
+    int g_checks = 0, g_failed = 0;
+
+    void Check( bool ok, const std::string& what )
+    {
+        g_checks++;
+        if ( !ok ) g_failed++;
+        std::printf( "  [%s] %s\n", ok ? "pass" : "FAIL", what.c_str() );
+    }
+
+    template <typename... A> std::string Fmt( const char* f, A... a )
+    {
+        char buf[ 512 ];
+        std::snprintf( buf, sizeof( buf ), f, a... );
+        return buf;
+    }
+
+    geo::ConvexSolid Box( Vec3 lo, Vec3 hi, int surface = 0 )
+    {
+        geo::ConvexSolid b;
+        b.planes = { { { 1, 0, 0 }, hi.x }, { { -1, 0, 0 }, -lo.x }, { { 0, 1, 0 }, hi.y }, { { 0, -1, 0 }, -lo.y }, { { 0, 0, 1 }, hi.z }, { { 0, 0, -1 }, -lo.z } };
+        b.mins = lo;
+        b.maxs = hi;
+        b.surface = surface;
+        return b;
+    }
+
+    struct Scene
+    {
+        std::shared_ptr<geo::World> world = std::make_shared<geo::World>();
+        std::vector<AcousticMaterial> materials;
+
+        Scene( float alpha = 0.03f )
+        {
+            world->surfaces = { "concrete", "sky" };
+            world->surfaceMaterial = { 0, 1 };
+            AcousticMaterial c;
+            c.name = "concrete";
+            for ( int b = 0; b < 3; b++ ) c.absorption[ b ] = alpha;
+            AcousticMaterial sky;
+            sky.name = "sky";
+            for ( int b = 0; b < 3; b++ ) sky.absorption[ b ] = 1.0f;
+            materials = { c, sky };
+        }
+
+        void Add( Vec3 lo, Vec3 hi, int surface = 0 ) { world->solids.push_back( Box( lo, hi, surface ) ); }
+
+        // A closed box of walls `t` thick around the inside [lo, hi].
+        void Shell( Vec3 lo, Vec3 hi, float t = 16.0f, int surface = 0 )
+        {
+            Add( { lo.x - t, lo.y - t, lo.z - t }, { hi.x + t, hi.y + t, lo.z }, surface );   // floor
+            Add( { lo.x - t, lo.y - t, hi.z }, { hi.x + t, hi.y + t, hi.z + t }, surface );   // ceiling
+            Add( { lo.x - t, lo.y - t, lo.z }, { lo.x, hi.y + t, hi.z }, surface );
+            Add( { hi.x, lo.y - t, lo.z }, { hi.x + t, hi.y + t, hi.z }, surface );
+            Add( { lo.x, lo.y - t, lo.z }, { hi.x, lo.y, hi.z }, surface );
+            Add( { lo.x, hi.y, lo.z }, { hi.x, hi.y + t, hi.z }, surface );
+        }
+
+        void Finish()
+        {
+            std::vector<Vec3> mins, maxs;
+            for ( const auto& s : world->solids ) { mins.push_back( s.mins ); maxs.push_back( s.maxs ); }
+            world->solidBvh.Build( mins, maxs );
+        }
+
+        bool Bake( SoundMap& out, std::vector<Vec3> seeds, std::vector<Door> doors = {}, BakeSettings settings = {} )
+        {
+            Finish();
+            BakeInput in;
+            in.world = world.get();
+            in.materials = materials;
+            in.seeds = std::move( seeds );
+            in.doors = std::move( doors );
+            in.settings = settings;
+            std::string error;
+            const bool ok = soundmap::Bake( in, out, error );
+            if ( !ok ) std::printf( "    bake failed: %s\n", error.c_str() );
+            return ok;
+        }
+    };
+
+    void Describe( const SoundMap& m )
+    {
+        std::printf( "    voxel %.0f, %llu air voxels, %u basins -> %zu rooms, %zu portals, %.2f s (air %.2f, distance %.2f, rooms %.2f, merge %.2f, split %.2f, portals %.2f, acoustics %.2f)\n",
+            m.stats.voxelSize, (unsigned long long)m.stats.airVoxels, m.stats.basins, m.regions.size(), m.portals.size(), m.stats.seconds,
+            m.stats.phaseSeconds[ 0 ], m.stats.phaseSeconds[ 1 ], m.stats.phaseSeconds[ 2 ], m.stats.phaseSeconds[ 3 ], m.stats.phaseSeconds[ 4 ], m.stats.phaseSeconds[ 5 ], m.stats.phaseSeconds[ 6 ] );
+        for ( size_t i = 0; i < m.regions.size() && i < 12; i++ )
+        {
+            const Region& r = m.regions[ i ];
+            std::printf( "      room %zu: %.1f m3, walls %.1f m2 (absorption %.2f), openings %.1f m2, peak %.0f u, T60 %.2f/%.2f/%.2f s, sky %.2f, %zu portals, x %.0f..%.0f y %.0f..%.0f\n", i, r.volume,
+                r.surface, r.absorption[ 1 ], r.openings, r.peak, r.reverbTime[ 0 ], r.reverbTime[ 1 ], r.reverbTime[ 2 ], r.skyFraction, r.portals.size(), r.mins.x, r.maxs.x, r.mins.y, r.maxs.y );
+        }
+        for ( size_t i = 0; i < m.portals.size() && i < 12; i++ )
+        {
+            const Portal& p = m.portals[ i ];
+            std::printf( "      portal %zu: %d-%d at (%.0f, %.0f, %.0f) facing (%.2f, %.2f, %.2f), %.0f x %.0f u, %.2f m2, half-width %.0f u, door %d\n", i, p.a, p.b,
+                p.center.x, p.center.y, p.center.z, p.normal.x, p.normal.y, p.normal.z, p.width, p.height, p.area, p.saddle, p.door );
+        }
+    }
+
+    // Two 400 x 400 rooms, a 16-unit wall between them with a 48 x 96 doorway.
+    void TestTwoRooms()
+    {
+        std::printf( "two rooms and a doorway\n" );
+        Scene s;
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 180, 144 } );
+        s.Add( { 400, 228, 0 }, { 416, 400, 144 } );
+        s.Add( { 400, 180, 96 }, { 416, 228, 144 } );
+        SoundMap m;
+        const bool ok = s.Bake( m, { { 200, 200, 64 } }, { Door{ 42, "prop_door_rotating", { 398, 178, 0 }, { 418, 230, 96 } } } );
+        Describe( m );
+        Check( ok && m.regions.size() == 2, Fmt( "two rooms (%zu)", m.regions.size() ) );
+        const Portal* door = nullptr;
+        for ( const Portal& p : m.portals ) if ( std::fabs( p.center.x - 408 ) < 30 && std::fabs( p.center.y - 204 ) < 30 ) door = &p;
+        Check( m.portals.size() == 1 && door, Fmt( "one portal, at the doorway (%zu portals)", m.portals.size() ) );
+        if ( door )
+        {
+            Check( std::fabs( door->normal.x ) > 0.9f && door->width > 60 && door->width < 140 && door->height > 30 && door->height < 90,
+                Fmt( "it faces through the wall and is the doorway's size (%.0f x %.0f u)", door->width, door->height ) );
+            Check( door->door == 0, "the door entity in it is linked" );
+        }
+        const int ra = m.RegionAt( { 100, 100, 50 } ), rb = m.RegionAt( { 700, 300, 50 } );
+        Check( ra >= 0 && rb >= 0 && ra != rb && m.RegionAt( { 408, 300, 50 } ) != -2, Fmt( "points find their rooms (%d, %d)", ra, rb ) );
+
+        // The file round trip.
+        std::vector<uint8_t> bytes;
+        m.Serialize( bytes );
+        SoundMap back;
+        std::string error;
+        const bool read = back.Deserialize( bytes, error );
+        Check( read && back.regions.size() == m.regions.size() && back.portals.size() == m.portals.size() && back.RegionAt( { 100, 100, 50 } ) == ra && back.RegionAt( { 700, 300, 50 } ) == rb,
+            Fmt( "saved and loaded the same (%zu bytes)", bytes.size() ) );
+        std::vector<uint8_t> broken = bytes;
+        broken.resize( broken.size() / 2 );
+        SoundMap bad;
+        Check( !bad.Deserialize( broken, error ), "a cut-off file is refused (" + error + ")" );
+    }
+
+    // Two rooms joined by a 1184-unit (30 m) corridor, 96 wide and 128 high.
+    void TestCorridors()
+    {
+        std::printf( "corridors\n" );
+        Scene s;
+        s.Add( { -16, -16, -16 }, { 2032, 416, 0 } );                       // floor
+        s.Add( { -16, -16, 160 }, { 416, 416, 176 } );                      // room A ceiling
+        s.Add( { 1600, -16, 160 }, { 2032, 416, 176 } );                    // room B ceiling
+        s.Add( { 400, 136, 128 }, { 1616, 264, 144 } );                     // corridor ceiling
+        s.Add( { -16, -16, 0 }, { 0, 416, 176 } );                          // room A walls
+        s.Add( { 0, -16, 0 }, { 416, 0, 176 } );
+        s.Add( { 0, 400, 0 }, { 416, 416, 176 } );
+        s.Add( { 2016, -16, 0 }, { 2032, 416, 176 } );                      // room B walls
+        s.Add( { 1600, -16, 0 }, { 2016, 0, 176 } );
+        s.Add( { 1600, 400, 0 }, { 2016, 416, 176 } );
+        for ( float x : { 400.0f, 1600.0f } )                               // the walls with the openings
+        {
+            s.Add( { x, 0, 0 }, { x + 16, 152, 176 } );
+            s.Add( { x, 248, 0 }, { x + 16, 400, 176 } );
+            s.Add( { x, 152, 128 }, { x + 16, 248, 176 } );
+        }
+        s.Add( { 416, 136, 0 }, { 1600, 152, 144 } );                       // corridor walls
+        s.Add( { 416, 248, 0 }, { 1600, 264, 144 } );
+        SoundMap m;
+        const bool ok = s.Bake( m, { { 200, 200, 64 } } );
+        Describe( m );
+        int corridorRooms = 0;
+        for ( const Region& r : m.regions ) if ( r.mins.x > 380 && r.maxs.x < 1640 ) corridorRooms++;
+        Check( ok && corridorRooms >= 3 && corridorRooms <= 6, Fmt( "the 30 m corridor is a chain of stretches (%d)", corridorRooms ) );
+        const int a = m.RegionAt( { 200, 200, 64 } ), b = m.RegionAt( { 1800, 200, 64 } ), c = m.RegionAt( { 1000, 200, 64 } );
+        Check( a >= 0 && b >= 0 && c >= 0 && a != b && a != c && b != c, Fmt( "both rooms and the corridor are separate (%d, %d, %d)", a, b, c ) );
+    }
+
+    // A hall with pillars stays one room; a closed box rings as Eyring says.
+    void TestHallAndReverb()
+    {
+        std::printf( "a hall with pillars, reverb time\n" );
+        Scene s( 0.2f );
+        s.Shell( { 0, 0, 0 }, { 1200, 816, 240 } );
+        for ( float x = 240; x < 1200; x += 240 )
+            for ( float y = 240; y < 816; y += 336 ) s.Add( { x - 16, y - 16, 0 }, { x + 16, y + 16, 240 } );
+        SoundMap m;
+        const bool ok = s.Bake( m, { { 120, 120, 64 } } );
+        Describe( m );
+        Check( ok && m.regions.size() == 1, Fmt( "pillars don't split the hall (%zu rooms)", m.regions.size() ) );
+
+        Scene box( 0.2f );
+        box.Shell( { 0, 0, 0 }, { 384, 312, 168 } );
+        SoundMap b;
+        box.Bake( b, { { 192, 156, 84 } } );
+        const double lx = 384 * kMetresPerUnit, ly = 312 * kMetresPerUnit, lz = 168 * kMetresPerUnit;
+        const double v = lx * ly * lz, area = 2 * ( lx * ly + lx * lz + ly * lz );
+        const double eyring = 0.161 * v / ( -area * std::log( 1 - 0.2 ) + 4 * 0.0011 * v );
+        const double got = b.regions.empty() ? 0.0 : b.regions[ 0 ].reverbTime[ 1 ];
+        Check( b.regions.size() == 1 && std::fabs( got - eyring ) / eyring < 0.05, Fmt( "a closed 9.8 x 7.9 x 4.3 m room rings %.2f s (Eyring %.2f s)", got, eyring ) );
+    }
+
+    // Open ground with a sky box: one outdoor room.
+    void TestOutdoors()
+    {
+        std::printf( "outdoors\n" );
+        Scene s;
+        s.Add( { -4000, -4000, -64 }, { 4000, 4000, 0 } );                 // ground
+        s.Add( { -4100, -4100, -64 }, { -4000, 4100, 4000 }, 1 );          // sky walls
+        s.Add( { 4000, -4100, -64 }, { 4100, 4100, 4000 }, 1 );
+        s.Add( { -4000, -4100, -64 }, { 4000, -4000, 4000 }, 1 );
+        s.Add( { -4000, 4000, -64 }, { 4000, 4100, 4000 }, 1 );
+        s.Add( { -4100, -4100, 4000 }, { 4100, 4100, 4100 }, 1 );          // sky
+        s.Add( { 0, 0, 0 }, { 400, 400, 300 } );                            // a building (solid block)
+        BakeSettings set;
+        set.capHeight = 512;
+        SoundMap m;
+        const bool ok = s.Bake( m, { { -2000, -2000, 64 } }, {}, set );
+        Describe( m );
+        Check( ok && m.regions.size() >= 1 && m.regions.size() <= 3 && m.regions[ 0 ].outdoor && m.regions[ 0 ].reverbTime[ 1 ] < 1.0f,
+            Fmt( "open ground is outdoors and barely rings (%zu rooms, sky %.2f, T60 %.2f s)", m.regions.size(), m.regions.empty() ? 0.0f : m.regions[ 0 ].skyFraction, m.regions.empty() ? 0.0f : m.regions[ 0 ].reverbTime[ 1 ] ) );
+    }
+
+    // One house on open ground, a front door and an inner doorway.
+    void TestHouse()
+    {
+        std::puts( "one house" );
+        Scene s;
+        s.Add( { -2000, -2000, -64 }, { 2000, 2000, 0 } );
+        s.Add( { -2100, -2100, -64 }, { -2000, 2100, 2000 }, 1 );
+        s.Add( { 2000, -2100, -64 }, { 2100, 2100, 2000 }, 1 );
+        s.Add( { -2000, -2100, -64 }, { 2000, -2000, 2000 }, 1 );
+        s.Add( { -2000, 2000, -64 }, { 2000, 2100, 2000 }, 1 );
+        s.Add( { -2100, -2100, 2000 }, { 2100, 2100, 2100 }, 1 );
+        const Vec3 lo{ 0, 0, 0 }, hi{ 600, 500, 200 };
+        s.Add( { lo.x - 16, lo.y - 16, 200 }, { hi.x + 16, hi.y + 16, 216 } );
+        s.Add( { lo.x - 16, lo.y - 16, 0 }, { lo.x, hi.y + 16, 200 } );
+        s.Add( { hi.x, lo.y - 16, 0 }, { hi.x + 16, hi.y + 16, 200 } );
+        s.Add( { lo.x, hi.y, 0 }, { hi.x, hi.y + 16, 200 } );
+        s.Add( { lo.x, lo.y - 16, 0 }, { lo.x + 120, lo.y, 200 } );
+        s.Add( { lo.x + 168, lo.y - 16, 0 }, { hi.x, lo.y, 200 } );
+        s.Add( { lo.x + 120, lo.y - 16, 96 }, { lo.x + 168, lo.y, 200 } );
+        s.Add( { lo.x + 292, lo.y, 0 }, { lo.x + 308, lo.y + 200, 200 } );
+        s.Add( { lo.x + 292, lo.y + 248, 0 }, { lo.x + 308, hi.y, 200 } );
+        s.Add( { lo.x + 292, lo.y + 200, 96 }, { lo.x + 308, lo.y + 248, 200 } );
+        BakeSettings set;
+        set.capHeight = 768;
+        SoundMap m;
+        const bool ok = s.Bake( m, { { -1500, -1500, 64 } }, {}, set );
+        Describe( m );
+        int indoor = 0;
+        for ( const Region& r : m.regions ) if ( r.maxs.x < 620 && r.mins.x > -20 && r.maxs.y < 520 && r.mins.y > -20 && r.maxs.z < 230 ) indoor++;
+        Check( ok && indoor == 2, Fmt( "two rooms inside (%d of %zu rooms)", indoor, m.regions.size() ) );
+    }
+
+    // A town of 100 houses with doors, to time a bake of a real size.
+    void TestTown()
+    {
+        std::printf( "a town of houses (timing)\n" );
+        Scene s;
+        s.Add( { -6000, -6000, -64 }, { 6000, 6000, 0 } );
+        s.Add( { -6100, -6100, -64 }, { 6100, 6100, 6100 }, 1 );   // a sky shell (as one block below, fine: only its walls matter)
+        s.world->solids.pop_back();
+        s.Add( { -6100, -6100, -64 }, { -6000, 6100, 3000 }, 1 );
+        s.Add( { 6000, -6100, -64 }, { 6100, 6100, 3000 }, 1 );
+        s.Add( { -6000, -6100, -64 }, { 6000, -6000, 3000 }, 1 );
+        s.Add( { -6000, 6000, -64 }, { 6000, 6100, 3000 }, 1 );
+        s.Add( { -6100, -6100, 3000 }, { 6100, 6100, 3100 }, 1 );
+        std::vector<Vec3> seeds = { { -5900, -5900, 64 } };
+        int houses = 0;
+        for ( float x = -5000; x < 5000; x += 1000 )
+            for ( float y = -5000; y < 5000; y += 1000 )
+            {
+                const Vec3 lo{ x, y, 0 }, hi{ x + 600, y + 500, 200 };
+                s.Add( { lo.x - 16, lo.y - 16, 200 }, { hi.x + 16, hi.y + 16, 216 } );   // roof
+                s.Add( { lo.x - 16, lo.y - 16, 0 }, { lo.x, hi.y + 16, 200 } );
+                s.Add( { hi.x, lo.y - 16, 0 }, { hi.x + 16, hi.y + 16, 200 } );
+                s.Add( { lo.x, hi.y, 0 }, { hi.x, hi.y + 16, 200 } );
+                s.Add( { lo.x, lo.y - 16, 0 }, { lo.x + 120, lo.y, 200 } );           // front wall with a door
+                s.Add( { lo.x + 168, lo.y - 16, 0 }, { hi.x, lo.y, 200 } );
+                s.Add( { lo.x + 120, lo.y - 16, 96 }, { lo.x + 168, lo.y, 200 } );
+                s.Add( { lo.x + 300 - 8, lo.y, 0 }, { lo.x + 300 + 8, hi.y, 200 } );  // an inner wall with a doorway
+                s.world->solids.pop_back();
+                s.Add( { lo.x + 292, lo.y, 0 }, { lo.x + 308, lo.y + 200, 200 } );
+                s.Add( { lo.x + 292, lo.y + 248, 0 }, { lo.x + 308, hi.y, 200 } );
+                s.Add( { lo.x + 292, lo.y + 200, 96 }, { lo.x + 308, lo.y + 248, 200 } );
+                houses++;
+            }
+        BakeSettings set;
+        set.capHeight = 768;
+        SoundMap m;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = s.Bake( m, seeds, {}, set );
+        const double seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
+        Describe( m );
+        int indoor = 0;
+        for ( const Region& r : m.regions ) if ( !r.outdoor ) indoor++;
+        Check( ok && indoor >= houses * 2 - 10 && indoor <= houses * 4, Fmt( "%d houses with two rooms each: %d indoor rooms, %zu portals, baked in %.1f s", houses, indoor, m.portals.size(), seconds ) );
+        std::printf( "    memory: map %.1f MB, bake peak about %.0f MB\n", double( m.MemoryBytes() ) / 1048576.0, double( m.stats.peakBytes ) / 1048576.0 );
+    }
+}
+
+int main()
+{
+    TestTwoRooms();
+    TestCorridors();
+    TestHallAndReverb();
+    TestOutdoors();
+    TestHouse();
+    TestTown();
+    std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+    return g_failed == 0 ? 0 : 1;
+}

@@ -9,13 +9,15 @@
 param(
     [ValidateSet("Release", "Debug", "RelWithDebInfo")]
     [string]$Config = "RelWithDebInfo",
-    [switch]$Clean
+    [switch]$Clean,
+    # Another build folder (e.g. while an in-game test uses module/build).
+    [string]$BuildDir = "build"
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $source = Join-Path $repo "module"
-$build = Join-Path $source "build"
+$build = Join-Path $source $BuildDir
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { throw "vswhere not found: install Visual Studio 2022 Build Tools first." }

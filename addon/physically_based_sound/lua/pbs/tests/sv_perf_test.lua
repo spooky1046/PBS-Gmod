@@ -4,6 +4,9 @@
 
 if ( !file.Exists( "pbs_test/perf.json", "DATA" ) ) then return end
 
+local perfConfig = util.JSONToTable( file.Read( "pbs_test/perf.json", "DATA" ) or "" ) or {}
+if ( isstring( perfConfig.map ) and perfConfig.map != "" and perfConfig.map != game.GetMap() ) then return end
+
 util.AddNetworkString( "pbs_perf" )
 
 -- Time every PBS hook on the server (wrapped once the hooks exist).

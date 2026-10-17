@@ -36,7 +36,7 @@ AddCSLuaFile( "pbs/tests/cl_perf_test.lua" )
 
 -- Tests: the performance baseline ("bare") loads nothing of PBS but the performance test.
 if ( string.find( file.Read( "pbs_test/perf.json", "DATA" ) or "", "\"bare\"", 1, true ) ) then
-	if ( CLIENT ) then include( "pbs/tests/cl_perf_test.lua" ) else include( "pbs/tests/sv_perf_test.lua" ) end
+	if ( CLIENT ) then include( "pbs/tests/cl_perf_test.lua" ) else include( "pbs/tests/sv_perf_test.lua" ) include( "pbs/tests/sv_changelevel_test.lua" ) end
 	return
 end
 
@@ -98,4 +98,5 @@ else
 	include( "pbs/tests/sv_echo_test.lua" )
 	include( "pbs/tests/sv_perf_test.lua" )
 	include( "pbs/tests/sv_maps_test.lua" )
+	include( "pbs/tests/sv_changelevel_test.lua" )
 end
