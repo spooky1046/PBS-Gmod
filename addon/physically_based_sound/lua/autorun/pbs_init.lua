@@ -97,4 +97,5 @@ else
 	include( "pbs/tests/sv_strafe_test.lua" )
 	include( "pbs/tests/sv_echo_test.lua" )
 	include( "pbs/tests/sv_perf_test.lua" )
+	include( "pbs/tests/sv_maps_test.lua" )
 end

@@ -3,7 +3,10 @@
   Development install of PBS into the local Garry's Mod.
 
 .DESCRIPTION
-  - Links addon/physically_based_sound into garrysmod/addons (directory junction, no copy).
+  - Copies addon/physically_based_sound into garrysmod/addons (a mirror, refreshed on every
+    install). It used to be a directory junction; on 2026-10-17 the addon's files were found
+    deleted from the repository, most likely by deleting the addon in GMod through the link, so
+    the game now gets its own copy. An old junction is replaced (the link only, never its target).
   - Copies gmcl_pbs_win64.dll, Steam Audio's phonon.dll and pbs_baker.exe into garrysmod/lua/bin
     (GMod only loads binary modules from there).
   -Uninstall removes both. GMod must be closed, since it locks loaded DLLs.
@@ -31,17 +34,27 @@ foreach ($proc in Get-CimInstance Win32_Process -Filter "Name='gmod.exe' OR Name
 Start-Sleep -Milliseconds 500
 if (Get-Process -Name gmod, hl2 -ErrorAction SilentlyContinue) { throw "Close Garry's Mod first (it locks loaded DLLs)." }
 
+function Remove-AddonFolder {
+    if (-not (Test-Path -LiteralPath $link)) { return }
+    $item = Get-Item -LiteralPath $link -Force
+    if ($item.LinkType) { $item.Delete() }   # a junction: remove the link, not what it points to
+    else { Remove-Item -LiteralPath $link -Recurse -Force }
+}
+
 if ($Uninstall) {
-    if (Test-Path -LiteralPath $link) { (Get-Item -LiteralPath $link -Force).Delete() }
+    Remove-AddonFolder
     foreach ($f in $files) { Remove-Item -LiteralPath (Join-Path $bin $f) -ErrorAction SilentlyContinue }
     Write-Host "PBS removed from $gmod"
     return
 }
 
-if (-not (Test-Path -LiteralPath $link)) {
-    New-Item -ItemType Junction -Path $link -Target $addonSource | Out-Null
-    Write-Host "Linked $link -> $addonSource"
+if ((Test-Path -LiteralPath $link) -and (Get-Item -LiteralPath $link -Force).LinkType) {
+    (Get-Item -LiteralPath $link -Force).Delete()
+    Write-Host "Removed the old link $link"
 }
+& robocopy $addonSource $link /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "Copying the addon failed (robocopy $LASTEXITCODE)." }
+Write-Host "Copied the addon to $link"
 
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 $dll = Join-Path $repo "module\build\$Config\gmcl_pbs_win64.dll"
