@@ -5,6 +5,9 @@
 #include "geometry/world.h"
 #include "soundmap/bake.h"
 #include "soundmap/propagation.h"
+#include "engine/room_reverb.h"
+
+#include <random>
 
 #include <chrono>
 #include <cmath>
@@ -363,6 +366,72 @@ namespace
         Check( openH.total[ 1 ] - shutH.total[ 1 ] >= 15.0, Fmt( "shutting the door: %.1f dB quieter", openH.total[ 1 ] - shutH.total[ 1 ] ) );
     }
 
+    // A room's reverb: steady level, decay per band, two ears decorrelated.
+    void TestRoomReverb()
+    {
+        std::puts( "room reverb (feedback delay network)" );
+        const int rate = 48000;
+        const float t60[ 3 ] = { 2.0f, 1.5f, 0.8f };
+        RoomReverb rv;
+        rv.Configure( rate, t60, 3.0f );
+        // Steady white noise of unit power.
+        std::mt19937 rng( 3 );
+        std::normal_distribution<float> noise( 0.0f, 1.0f );
+        const int block = 512, blocks = rate * 6 / block;
+        std::vector<float> in( block ), l( block ), r( block );
+        double pl = 0, pr = 0, plr = 0;
+        long counted = 0;
+        for ( int b = 0; b < blocks; b++ )
+        {
+            for ( float& x : in ) x = noise( rng );
+            std::fill( l.begin(), l.end(), 0.0f );
+            std::fill( r.begin(), r.end(), 0.0f );
+            rv.Process( in.data(), l.data(), r.data(), block );
+            if ( b < blocks / 2 ) continue;   // let it fill up first
+            for ( int i = 0; i < block; i++ ) { pl += double( l[ i ] ) * l[ i ]; pr += double( r[ i ] ) * r[ i ]; plr += double( l[ i ] ) * r[ i ]; }
+            counted += block;
+        }
+        const double levelDb = 10.0 * std::log10( 0.5 * ( pl + pr ) / double( counted ) );
+        const double correlation = plr / std::sqrt( pl * pr );
+        Check( std::fabs( levelDb ) < 1.5 && std::fabs( correlation ) < 0.3, Fmt( "unit power in, %.1f dB out; the ears %.2f correlated", levelDb, correlation ) );
+
+        // Decay per band: the impulse response through band filters, Schroeder's backward integral.
+        rv.Reset();
+        const int n = rate * 5;
+        std::vector<float> ir( size_t( n ), 0.0f ), irR( size_t( n ), 0.0f );
+        std::vector<float> impulse( size_t( n ), 0.0f );
+        impulse[ 0 ] = 1.0f;
+        rv.Process( impulse.data(), ir.data(), irR.data(), n );
+        auto measure = [ & ]( float hz )
+        {
+            // RBJ band-pass, Q 1.4.
+            const float w = 6.2831853f * hz / float( rate ), alpha = std::sin( w ) / ( 2.0f * 1.4f ), c = std::cos( w );
+            const float a0 = 1 + alpha, b0 = alpha / a0, b2 = -alpha / a0, a1 = -2 * c / a0, a2 = ( 1 - alpha ) / a0;
+            std::vector<double> e( static_cast<size_t>( n ) );
+            float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+            for ( int i = 0; i < n; i++ )
+            {
+                const float x = ir[ size_t( i ) ];
+                const float y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+                x2 = x1; x1 = x; y2 = y1; y1 = y;
+                e[ size_t( i ) ] = double( y ) * y;
+            }
+            for ( int i = n - 2; i >= 0; i-- ) e[ size_t( i ) ] += e[ size_t( i + 1 ) ];
+            const double top = e[ 0 ];
+            int i5 = -1, i25 = -1;
+            for ( int i = 0; i < n; i++ )
+            {
+                const double db = 10.0 * std::log10( e[ size_t( i ) ] / top );
+                if ( i5 < 0 && db <= -5.0 ) i5 = i;
+                if ( i25 < 0 && db <= -25.0 ) { i25 = i; break; }
+            }
+            return i5 >= 0 && i25 > i5 ? 3.0 * double( i25 - i5 ) / rate : -1.0;
+        };
+        const double low = measure( 300.0f ), high = measure( 9000.0f );
+        Check( std::fabs( low - t60[ 0 ] ) / t60[ 0 ] < 0.2 && std::fabs( high - t60[ 2 ] ) / t60[ 2 ] < 0.25,
+            Fmt( "it rings %.2f s in the bass (set %.1f) and %.2f s in the treble (set %.1f)", low, t60[ 0 ], high, t60[ 2 ] ) );
+    }
+
     // A town of 100 houses with doors, to time a bake of a real size.
     void TestTown()
     {
@@ -419,6 +488,7 @@ int main()
     TestHouse();
     TestCornerLoudness();
     TestDoorway();
+    TestRoomReverb();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );
     return g_failed == 0 ? 0 : 1;

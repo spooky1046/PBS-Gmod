@@ -119,3 +119,91 @@ hook.Add( "HUDPaint", "pbs_show_rooms", function()
 end )
 
 concommand.Add( "pbs_bake", function() print( "[PBS] bake:", SoundMap.Bake() ) end )
+
+--
+-- On joining a map: load its sound map, or offer to bake one (round 8 answer: a prompt).
+--
+local NEVER = "pbs/soundmap_never.txt"
+local function NeverList()
+	local list = {}
+	for name in string.gmatch( file.Read( NEVER, "DATA" ) or "", "[^\r\n]+" ) do list[ name ] = true end
+	return list
+end
+local function AddNever( map )
+	file.CreateDir( "pbs" )
+	file.Append( NEVER, map .. "\n" )
+end
+
+function SoundMap.Prompt()
+	if ( IsValid( SoundMap.prompt ) ) then SoundMap.prompt:Remove() end
+	local f = vgui.Create( "DFrame" )
+	SoundMap.prompt = f
+	f:SetTitle( "Physically Based Sound" )
+	f:SetSize( 460, 190 )
+	f:SetPos( ScrW() - 480, ScrH() * 0.25 )
+	f:SetDraggable( true )
+	f:ShowCloseButton( true )
+	f:MakePopup()
+	f:SetKeyboardInputEnabled( false )
+	local text = vgui.Create( "DLabel", f )
+	text:SetWrap( true )
+	text:SetAutoStretchVertical( true )
+	text:Dock( TOP )
+	text:DockMargin( 8, 4, 8, 8 )
+	text:SetText( "This map has no sound map yet. Baking one lets sound travel through its doorways and down its hallways the way it really would.\n\nIt runs in the background (you can keep playing, it may take a few minutes on a big map) and is saved for next time." )
+	local row = vgui.Create( "DPanel", f )
+	row:SetPaintBackground( false )
+	row:Dock( BOTTOM )
+	row:SetTall( 28 )
+	row:DockMargin( 8, 0, 8, 6 )
+	local function Button( label, fn )
+		local b = vgui.Create( "DButton", row )
+		b:SetText( label )
+		b:Dock( LEFT )
+		b:SetWide( 140 )
+		b:DockMargin( 0, 0, 6, 0 )
+		b.DoClick = function() fn() f:Remove() end
+	end
+	Button( "Bake now", function()
+		local ok, err = SoundMap.Bake()
+		if ( !ok ) then MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "bake didn't start: ", tostring( err ), "\n" ) end
+	end )
+	Button( "Later", function() end )
+	Button( "Never for this map", function() AddNever( game.GetMap() ) end )
+end
+
+local tried
+hook.Add( "Think", "pbs_soundmap_join", function()
+	if ( tried or !PBS.Map or PBS.Map.state.phase != "active" or !PBS.module or !PBS.module.SoundMapLoad ) then return end
+	tried = true
+	local ok, err = SoundMap.Load()
+	if ( ok ) then return end
+	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map for ", game.GetMap(), " (", tostring( err ), ")\n" )
+	-- Tests bake on their own; maps marked "never" are left alone.
+	if ( file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
+	timer.Simple( 3, SoundMap.Prompt )
+end )
+
+-- A finished bake while playing: tell the player once.
+local lastPhase
+hook.Add( "Think", "pbs_soundmap_done", function()
+	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
+	local phase, _, _, err = PBS.module.SoundMapStatus()
+	if ( phase != lastPhase and lastPhase == "baking" ) then
+		if ( phase == "ready" ) then
+			local info = PBS.module.SoundMapInfo() or {}
+			chat.AddText( Color( 120, 220, 120 ), "[PBS] ", color_white, string.format( "Sound map ready: %d rooms, %d portals (baked in %.0f s).", info.regions or 0, info.portals or 0, info.seconds or 0 ) )
+		elseif ( phase == "failed" ) then
+			chat.AddText( Color( 255, 180, 60 ), "[PBS] ", color_white, "Baking the sound map failed: ", tostring( err ) )
+		end
+	end
+	lastPhase = phase
+end )
+
+-- While baking: a small progress line at the top of the screen.
+hook.Add( "HUDPaint", "pbs_soundmap_progress", function()
+	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
+	local phase, progress, step = PBS.module.SoundMapStatus()
+	if ( phase != "baking" ) then return end
+	draw.SimpleTextOutlined( string.format( "PBS: baking the sound map, %d%% (%s)", math.floor( progress * 100 ), step ), "DermaDefault", ScrW() * 0.5, 8, Color( 255, 255, 255 ), TEXT_ALIGN_CENTER, TEXT_ALIGN_TOP, 1, Color( 0, 0, 0 ) )
+end )
