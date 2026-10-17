@@ -911,6 +911,19 @@ namespace pbs
             h = cache::Hash( reinterpret_cast<const uint8_t*>( w.mesh.triangles.data() ), w.mesh.triangles.size() * sizeof( w.mesh.triangles[ 0 ] ), h );
             return cache::Hash( reinterpret_cast<const uint8_t*>( w.surfaceMaterial.data() ), w.surfaceMaterial.size() * sizeof( int ), h );
         };
+        source.mapSeeds = []()
+        {
+            std::vector<Vec3> seeds;
+            if ( !g_map.bsp ) return seeds;
+            for ( const auto& p : g_map.bsp->props ) seeds.push_back( p.origin + Vec3{ 0, 0, 16 } );
+            for ( const auto& e : g_map.bsp->brushEntities )
+                if ( e.model > 0 && size_t( e.model ) < g_map.bsp->models.size() )
+                {
+                    const auto& m = g_map.bsp->models[ size_t( e.model ) ];
+                    seeds.push_back( ( m.mins + m.maxs ) * 0.5f + e.origin );
+                }
+            return seeds;
+        };
         SetSoundMapSource( source );
         RegisterSoundMapFunctions( LUA );
 

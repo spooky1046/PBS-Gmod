@@ -1,0 +1,121 @@
+-- The sound map (PBS 2): rooms and portals of the current map, baked once and saved
+-- (module: soundmap/bake.h). This file starts bakes, loads saved ones, and draws the rooms and
+-- portals for checking (pbs_show_rooms 1).
+
+local SoundMap = {}
+PBS.SoundMap = SoundMap
+
+local cv = {
+	show = CreateClientConVar( "pbs_show_rooms", "0", false, false, "Draw the sound map: portals (doorways, corridor joints) and the room you are in.", 0, 1 ),
+	quality = CreateClientConVar( "pbs_bake_quality", "1", true, false, "Sound map detail: 0 coarse (32-unit cubes), 1 normal (24), 2 fine (16, finds narrow vents; slower).", 0, 2 ),
+}
+local VOXEL = { [ 0 ] = 32, [ 1 ] = 24, [ 2 ] = 16 }
+
+-- Doors, windows and breakables: linked to the portal they sit in, so they can open and shut it.
+local DOOR_CLASSES = { "prop_door_rotating", "func_door", "func_door_rotating", "func_movelinear", "func_breakable", "func_breakable_surf", "func_wall_toggle", "func_brush" }
+
+local function Seeds()
+	local seeds = {}
+	local function add( p ) seeds[ #seeds + 1 ] = p.x seeds[ #seeds + 1 ] = p.y seeds[ #seeds + 1 ] = p.z end
+	local ply = LocalPlayer()
+	if ( IsValid( ply ) ) then add( ply:EyePos() ) end
+	for _, ent in ipairs( ents.GetAll() ) do
+		if ( IsValid( ent ) and !ent:IsWeapon() and ent != ply ) then add( ent:WorldSpaceCenter() ) end
+	end
+	return seeds
+end
+
+local function Doors()
+	local doors = {}
+	for _, class in ipairs( DOOR_CLASSES ) do
+		for _, ent in ipairs( ents.FindByClass( class ) ) do
+			local lo, hi = ent:WorldSpaceAABB()
+			doors[ #doors + 1 ] = { ent:EntIndex(), class, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z }
+		end
+	end
+	return doors
+end
+
+function SoundMap.Bake()
+	if ( !PBS.module or !PBS.module.SoundMapBake ) then return false, "no module" end
+	return PBS.module.SoundMapBake( { voxel = VOXEL[ cv.quality:GetInt() ] or 24, seeds = Seeds(), doors = Doors() } )
+end
+
+function SoundMap.Load()
+	if ( !PBS.module or !PBS.module.SoundMapLoad ) then return false, "no module" end
+	local ok, err = PBS.module.SoundMapLoad()
+	if ( ok ) then SoundMap.Refresh() end
+	return ok, err
+end
+
+function SoundMap.Status()
+	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return "none", 0, "", "" end
+	return PBS.module.SoundMapStatus()
+end
+
+-- Rooms and portals for drawing (fetched once per bake or load).
+function SoundMap.Refresh()
+	SoundMap.regions = PBS.module.SoundMapRegions()
+	SoundMap.portals = PBS.module.SoundMapPortals()
+	SoundMap.info = PBS.module.SoundMapInfo()
+end
+
+hook.Add( "Think", "pbs_soundmap", function()
+	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
+	local phase = PBS.module.SoundMapStatus()
+	if ( phase == "ready" and !SoundMap.regions ) then SoundMap.Refresh() end
+	if ( phase != "ready" ) then SoundMap.regions, SoundMap.portals = nil, nil end
+end )
+
+--
+-- The room view.
+--
+local function V( t ) return Vector( t.x, t.y, t.z ) end
+local COLORS = {}
+local function RoomColor( i )
+	if ( !COLORS[ i ] ) then COLORS[ i ] = HSVToColor( ( i * 137.508 ) % 360, 0.7, 1 ) end
+	return COLORS[ i ]
+end
+
+hook.Add( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, sky )
+	if ( depth or sky or !cv.show:GetBool() or !SoundMap.portals ) then return end
+	local eye = EyePos()
+	local here = PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z )
+	render.SetColorMaterial()
+	for _, p in ipairs( SoundMap.portals ) do
+		local c = V( p.center )
+		if ( c:DistToSqr( eye ) < 3000 * 3000 ) then
+			local u, v = V( p.u ) * ( p.width * 0.5 ), V( p.v ) * ( p.height * 0.5 )
+			local col = p.door and Color( 255, 160, 40, 70 ) or ( ( p.a == here or p.b == here ) and Color( 60, 255, 120, 70 ) or Color( 80, 160, 255, 50 ) )
+			render.DrawQuad( c - u - v, c + u - v, c + u + v, c - u + v, col )
+			render.DrawQuad( c - u + v, c + u + v, c + u - v, c - u - v, col )
+			render.DrawLine( c, c + V( p.normal ) * 24, Color( 255, 255, 255 ), false )
+		end
+	end
+	if ( here and SoundMap.regions and SoundMap.regions[ here ] ) then
+		local r = SoundMap.regions[ here ]
+		render.DrawWireframeBox( vector_origin, angle_zero, V( r.mins ), V( r.maxs ), RoomColor( here ), true )
+	end
+end )
+
+hook.Add( "HUDPaint", "pbs_show_rooms", function()
+	if ( !cv.show:GetBool() ) then return end
+	local phase, progress, step, err = SoundMap.Status()
+	local lines = { string.format( "Sound map: %s%s", phase, phase == "baking" and string.format( " %d%% (%s)", math.floor( progress * 100 ), step ) or "" ) }
+	if ( err != "" ) then lines[ #lines + 1 ] = "  " .. err end
+	local info = SoundMap.info
+	if ( info ) then
+		lines[ #lines + 1 ] = string.format( "  %d rooms (%d outdoors), %d portals (%d with doors), %.0f-unit cubes, baked in %.1f s", info.regions, info.outdoorRegions, info.portals, info.portalsWithDoors, info.voxel, info.seconds )
+	end
+	local eye = EyePos()
+	local here = PBS.module and PBS.module.SoundMapRegionAt and PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z )
+	if ( here and SoundMap.regions and SoundMap.regions[ here ] ) then
+		local r = SoundMap.regions[ here ]
+		lines[ #lines + 1 ] = string.format( "  You are in room %d: %.0f m3, reverb %.2f / %.2f / %.2f s%s, %d portals", here, r.volume, r.rt60[ 1 ], r.rt60[ 2 ], r.rt60[ 3 ], r.outdoor and ", outdoors" or "", #r.portals )
+	end
+	for i, line in ipairs( lines ) do
+		draw.SimpleTextOutlined( line, "DermaDefaultBold", 20, ScrH() * 0.5 + i * 16, Color( 255, 255, 255 ), TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP, 1, Color( 0, 0, 0 ) )
+	end
+end )
+
+concommand.Add( "pbs_bake", function() print( "[PBS] bake:", SoundMap.Bake() ) end )

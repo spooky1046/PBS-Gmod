@@ -4,6 +4,7 @@
 #include "engine/coords.h"
 #include "geometry/world.h"
 #include "soundmap/bake.h"
+#include "soundmap/propagation.h"
 
 #include <chrono>
 #include <cmath>
@@ -265,6 +266,103 @@ namespace
         Check( ok && indoor == 2, Fmt( "two rooms inside (%d of %zu rooms)", indoor, m.regions.size() ) );
     }
 
+    // A corridor 96 wide and 128 high along x from x0 to x1 at y 0..96 (walls, floor, ceiling).
+    void CorridorX( Scene& s, float x0, float x1, bool capStart, bool capEnd )
+    {
+        s.Add( { x0, -16, -16 }, { x1, 112, 0 } );
+        s.Add( { x0, -16, 128 }, { x1, 112, 144 } );
+        s.Add( { x0, -16, 0 }, { x1, 0, 128 } );
+        s.Add( { x0, 96, 0 }, { x1, 112, 128 } );
+        if ( capStart ) s.Add( { x0 - 16, -16, -16 }, { x0, 112, 144 } );
+        if ( capEnd ) s.Add( { x1, -16, -16 }, { x1 + 16, 112, 144 } );
+    }
+
+    struct Heard { double total[ 3 ]; double initial[ 3 ]; };
+    Heard Hear( const SoundMap& m, Vec3 listener, Vec3 source, Propagator* door = nullptr )
+    {
+        Propagator own( m );
+        const Propagator& prop = door ? *door : own;
+        const Propagation r = prop.Compute( listener, source );
+        Heard h{};
+        for ( int b = 0; b < 3; b++ )
+        {
+            double initial = 0.0;
+            if ( r.sourceRegion == r.listenerRegion )
+            {
+                const Vec3 d = source - listener;
+                const double lm = std::sqrt( Dot( d, d ) ) * kMetresPerUnit;
+                initial = 1.0 / ( lm * lm );
+            }
+            for ( int w = 0; w < r.wayCount; w++ )
+            {
+                const double lm = r.ways[ w ].length * kMetresPerUnit;
+                initial += std::pow( 10.0, -r.ways[ w ].loss[ b ] / 10.0 ) / ( lm * lm );
+            }
+            h.initial[ b ] = 10.0 * std::log10( std::max( 1e-12, initial ) );
+            h.total[ b ] = 10.0 * std::log10( std::max( 1e-12, initial + r.reverberant[ b ] ) );
+        }
+        return h;
+    }
+
+    // Round one corner of a hallway vs the same length straight (round 8: "almost as loud, but duller").
+    void TestCornerLoudness()
+    {
+        std::puts( "a gunshot round a corner" );
+        Scene straight( 0.05f );
+        CorridorX( straight, 0, 1300, true, true );
+        SoundMap ms;
+        straight.Bake( ms, { { 600, 48, 64 } } );
+        const Heard los = Hear( ms, { 100, 48, 64 }, { 900, 48, 64 } );
+
+        Scene bend( 0.05f );
+        CorridorX( bend, 0, 700, true, false );   // leg A along x, open at the corner end
+        bend.Add( { 700, -16, -16 }, { 716, 112, 144 } );   // the corner's outer wall
+        bend.Add( { 604, 96, -16 }, { 700, 700, 0 } );     // leg B along y (x 604..700, y 96..700)
+        bend.Add( { 604, 96, 128 }, { 700, 700, 144 } );
+        bend.Add( { 588, 112, 0 }, { 604, 700, 128 } );
+        bend.Add( { 700, 96, 0 }, { 716, 700, 128 } );
+        bend.Add( { 588, 700, -16 }, { 716, 716, 144 } );
+        bend.world->solids.erase( std::remove_if( bend.world->solids.begin(), bend.world->solids.end(), []( const geo::ConvexSolid& b )
+        {
+            return std::fabs( b.mins.y - 96 ) < 1 && std::fabs( b.maxs.y - 112 ) < 1 && b.maxs.x > 650;   // leg A's side wall where leg B leaves
+        } ), bend.world->solids.end() );
+        bend.Add( { 0, 96, 0 }, { 604, 112, 128 } );
+        SoundMap mb;
+        bend.Bake( mb, { { 300, 48, 64 } } );
+        Describe( mb );
+        const Heard round = Hear( mb, { 252, 48, 64 }, { 652, 448, 64 } );
+        const double drop = los.total[ 1 ] - round.total[ 1 ];
+        const double dull = ( los.initial[ 2 ] - round.initial[ 2 ] ) - ( los.initial[ 0 ] - round.initial[ 0 ] );
+        std::printf( "    in sight: total %.1f/%.1f/%.1f dB, initial %.1f/%.1f/%.1f; round the corner: total %.1f/%.1f/%.1f, initial %.1f/%.1f/%.1f\n",
+            los.total[ 0 ], los.total[ 1 ], los.total[ 2 ], los.initial[ 0 ], los.initial[ 1 ], los.initial[ 2 ],
+            round.total[ 0 ], round.total[ 1 ], round.total[ 2 ], round.initial[ 0 ], round.initial[ 1 ], round.initial[ 2 ] );
+        Check( drop >= 0.5 && drop <= 8.0, Fmt( "20 m round one corner of a concrete hallway is %.1f dB quieter than in sight (almost as loud)", drop ) );
+        Check( dull >= 6.0, Fmt( "and duller: its first sound loses %.1f dB more treble than bass", dull ) );
+    }
+
+    // Through a doorway: from the door, and a shut door blocks most of it.
+    void TestDoorway()
+    {
+        std::puts( "through a doorway" );
+        Scene s;
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 180, 144 } );
+        s.Add( { 400, 228, 0 }, { 416, 400, 144 } );
+        s.Add( { 400, 180, 96 }, { 416, 228, 144 } );
+        SoundMap m;
+        s.Bake( m, { { 200, 200, 64 } }, { Door{ 42, "prop_door_rotating", { 398, 178, 0 }, { 418, 230, 96 } } } );
+        Propagator open( m );
+        const Propagation r = open.Compute( { 100, 350, 64 }, { 700, 60, 64 } );
+        const Vec3 from = r.wayCount ? r.ways[ 0 ].from : Vec3{};
+        Check( r.wayCount >= 1 && std::fabs( from.x - 408 ) < 30 && from.y > 160 && from.y < 250 && r.reverberantEntry >= 0,
+            Fmt( "the next room is heard from the doorway (%.0f, %.0f), its echo comes in there too", from.x, from.y ) );
+        const Heard openH = Hear( m, { 100, 350, 64 }, { 700, 60, 64 }, &open );
+        Propagator shut( m );
+        shut.SetDoorOpen( 0, 0.0f );
+        const Heard shutH = Hear( m, { 100, 350, 64 }, { 700, 60, 64 }, &shut );
+        Check( openH.total[ 1 ] - shutH.total[ 1 ] >= 15.0, Fmt( "shutting the door: %.1f dB quieter", openH.total[ 1 ] - shutH.total[ 1 ] ) );
+    }
+
     // A town of 100 houses with doors, to time a bake of a real size.
     void TestTown()
     {
@@ -319,6 +417,8 @@ int main()
     TestHallAndReverb();
     TestOutdoors();
     TestHouse();
+    TestCornerLoudness();
+    TestDoorway();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );
     return g_failed == 0 ? 0 : 1;

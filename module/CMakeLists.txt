@@ -50,6 +50,8 @@ add_library(pbs_engine STATIC
     src/soundmap/sound_map.cpp
     src/soundmap/bake.h
     src/soundmap/bake.cpp
+    src/soundmap/propagation.h
+    src/soundmap/propagation.cpp
     src/acoustics/reflections_pathing.cpp
     src/cache/cache_file.h
     src/cache/cache_file.cpp

@@ -1069,17 +1069,25 @@ namespace pbs::soundmap
                     // The real opening: from its middle to the jambs, lintel and sill, by rays in
                     // its plane (voxels lose up to a voxel of a doorway's width).
                     {
+                        // Measured at the narrowest place within two voxels either side (the
+                        // patch can sit just inside a room, behind the doorway itself).
                         const geo::World& world = *in.world;
                         const float reach = std::max( p.width, p.height ) + 4.0f * v;
-                        auto toWall = [ & ]( Vec3 dir ) -> float
+                        float ow = p.width, oh = p.height, best = 1e30f;
+                        for ( float t = -2.0f * v; t <= 2.0f * v + 0.1f; t += v * 0.5f )
                         {
-                            const float t = world.FirstHit( p.center, p.center + dir * reach );
-                            return t >= 1.0f ? -1.0f : t * reach;
-                        };
-                        const float up = toWall( p.axisU ), un = toWall( p.axisU * -1.0f ), vp = toWall( p.axisV ), vn = toWall( p.axisV * -1.0f );
-                        const float ow = up > 0.0f && un > 0.0f ? up + un : p.width;
-                        const float oh = vp > 0.0f && vn > 0.0f ? vp + vn : p.height;
-                        if ( ow >= v * 0.5f && oh >= v * 0.5f )
+                            const Vec3 o = p.center + p.normal * t;
+                            if ( world.InsideBlockingSolid( o ) ) continue;
+                            auto toWall = [ & ]( Vec3 dir ) -> float
+                            {
+                                const float hit = world.FirstHit( o, o + dir * reach );
+                                return hit >= 1.0f ? -1.0f : hit * reach;
+                            };
+                            const float up = toWall( p.axisU ), un = toWall( p.axisU * -1.0f ), vp = toWall( p.axisV ), vn = toWall( p.axisV * -1.0f );
+                            if ( up <= 0.0f || un <= 0.0f || vp <= 0.0f || vn <= 0.0f ) continue;
+                            if ( ( up + un ) * ( vp + vn ) < best ) { best = ( up + un ) * ( vp + vn ); ow = up + un; oh = vp + vn; }
+                        }
+                        if ( best < 1e29f && ow >= v * 0.5f && oh >= v * 0.5f )
                         {
                             const float faceArea = p.area;
                             p.width = std::max( ow, oh );

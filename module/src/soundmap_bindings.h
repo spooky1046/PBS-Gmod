@@ -23,6 +23,7 @@ namespace pbs
         std::function<std::string()> mapName;
         std::function<std::wstring( const char* )> dataFolder;      // data/pbs/<sub>/ with a trailing slash
         std::function<uint64_t( const geo::World& )> checksum;
+        std::function<std::vector<Vec3>()> mapSeeds;                 // places people can be, from the map file (static props, brush entities)
     };
     void SetSoundMapSource( const SoundMapSource& source );
 

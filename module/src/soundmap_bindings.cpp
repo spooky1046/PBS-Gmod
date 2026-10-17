@@ -154,6 +154,8 @@ namespace pbs
                 }
                 LUA->Pop();
             }
+            if ( g_source.mapSeeds )
+                for ( const Vec3& seed : g_source.mapSeeds() ) input->seeds.push_back( seed );
             if ( input->seeds.empty() ) { LUA->PushBool( false ); LUA->PushString( "no seeds" ); return 2; }
 
             const std::wstring path = FilePath();
