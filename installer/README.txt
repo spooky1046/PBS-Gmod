@@ -1,8 +1,9 @@
 Physically Based Sound for Garry's Mod
 =====================================
 
-3D sound for headphones, walls that block and muffle sound, room reverb and outdoor echo
-from the map, physics impacts as loud as they hit, ear ringing, under water and in vehicles.
+3D sound for headphones; sound that travels through a map's rooms, doorways and hallways;
+every room ringing by itself; walls and doors that block and muffle; outdoor echo; physics
+impacts as loud as they hit; deafness after blasts; under water and in vehicles.
 
 Install
 -------
@@ -22,8 +23,10 @@ PBS closes the console again when both open). Everything is also a pbs_* console
 
 Notes
 -----
-- The first time you load a map, PBS reads its walls (a second or less on most maps). With
-  "Sound around corners" on, it also bakes the area around you for 5 to 15 s, then saves it.
+- The first time you load a map, PBS reads its walls (a few seconds) and offers to bake its
+  sound map: the rooms and doorways sound travels through. The bake runs in the background
+  while you play (about 10 s on a big map) and is saved. Everyone bakes their own.
+  Settings > Map and bake to bake again, delete it or see the rooms.
 - Saved data lives in garrysmod/data/pbs.
 - PBS limits its output below full scale, but software limiting is not hearing protection.
 

@@ -191,7 +191,7 @@ scene (60 props shoving, 8 NPCs), 20 s, i5-12600KF. Average time per frame:
 | PBS on | 35.5 (p95 80) | 109 KB |
 | PBS on, debug overlay off | 28.2 | 107 KB |
 | F9 (A/B: vanilla heard, PBS still running) | 29.7 | 93 KB |
-| PBS switched off | 14.9 | 84 KB |
+| PBS switched off (the engine kept running: a bug, found later) | 14.9 | 84 KB |
 | PBS not installed | 10.1 | 55 KB |
 
 Where it went (measured with timing wrappers, PBS on):
@@ -203,6 +203,12 @@ Where it went (measured with timing wrappers, PBS on):
   removes every hook (cl_active.lua).
 - Per-frame garbage from vector maths in the listener, relay and moving-object hooks. Reduced:
   plain numbers, 30 and 20 updates a second instead of every frame.
+- Switching PBS off never stopped the engine: Engine.Stop() was redefined further down as
+  Engine.Stop( handle, fade ). Fixed (Engine.Shutdown).
+
+PBS 2.0 beta, same test (2026-10-18): on 11.6 / 13.1 ms, off 12.65, not installed 11.3 / 12.7
+(two runs each, about 1.5 ms apart run to run); PBS's own hooks 0.27 ms a frame (target 0.5),
+slowest module call 0.54 ms.
 
 ## 9. Milestones
 

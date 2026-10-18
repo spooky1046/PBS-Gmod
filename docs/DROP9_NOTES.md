@@ -30,7 +30,27 @@
 
 ### Lag
 
-FILL
+Measured on Fazbear's Forgotten with the perf test's busy scene (60 props shoving, 8 NPCs,
+20 s), average time per frame:
+
+| | 0.7 | 2.0 beta |
+|---|---|---|
+| PBS on | 35.5 ms (95 % of frames under 80 ms) | **11.6 to 13.1 ms** (under 15.8 ms) |
+| PBS's own work on the game's thread | about 11 ms | **0.27 ms** |
+| Slowest call into PBS | 75 ms | **0.5 ms** |
+| PBS off | (the engine kept running, see below) | **12.65 ms** |
+| Without PBS installed | 10.1 to 11.3 ms | 11.3 to 12.7 ms |
+
+Two runs each; from run to run the same setup varies by about 1.5 ms, so with PBS 2 on, off and
+not installed are the same within that.
+
+What it was:
+- **Switching PBS off never stopped it** (two functions had the same name; the second replaced
+  the first). Now off runs nothing: no hooks, no engine, no threads (checked in game).
+- Moving props froze every sound call for up to 75 ms on big maps (the reverb thread held a lock
+  while rebuilding them). Fixed, and with a sound map that work isn't needed at all.
+- The debug overlay (on in your settings) cost about 7 ms a frame; now about 0.1 ms.
+- Less Lua garbage every frame (the listener, sounds following their entities, moving objects).
 
 ### Settings window
 
@@ -43,8 +63,9 @@ FILL
 
 ## For you to test
 
-1. Fazbear's Forgotten: when it asks, **Bake now**. Then walk around with a friend shooting or a
-   looping sound in another room: does it come from the doorway? Down a hallway, round one or two
+1. Fazbear's Forgotten (already baked by my tests, so it won't ask; on other maps say **Bake
+   now**): walk around with a friend shooting or a looping sound in another room. Does it come
+   from the doorway? Down a hallway, round one or two
    corners: almost as loud but duller, as you wanted? Too dull, too quiet, too loud?
 2. Shut a door between you and the sound, open it again.
 3. Rooms: does a big hall ring and a small room not? Outside: dry with the far echo?
