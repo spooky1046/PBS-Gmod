@@ -149,6 +149,15 @@ local function Run()
 			samples[ #samples + 1 ] = { t = t, hearing = math.Round( PBS.module.Hearing(), 4 ) }
 		end
 		Write( { kind = "deafness", samples = samples } )
+
+		-- Respawning ends it (round 9): deaf, killed and respawned, hearing back within the fade.
+		PBS.Deafness.Hurt( 1 )
+		Wait( 1 )
+		local before = PBS.module.Hearing()
+		net.Start( "pbs_soundmap_test_respawn" ) net.SendToServer()
+		Wait( 1.5 )
+		Write( { kind = "respawn", hearingBefore = math.Round( before, 4 ), hearingAfter = math.Round( PBS.module.Hearing(), 4 ),
+			alive = LocalPlayer():Alive(), fade = GetConVar( "pbs_deaf_respawn_fade" ) and GetConVar( "pbs_deaf_respawn_fade" ):GetFloat() } )
 	end
 
 	-- The settings window: every tab builds, the search finds, advanced shows more, and it stays
@@ -237,6 +246,17 @@ local function Run()
 			end
 		end
 		Write( result )
+	end
+
+	-- pbs_why: with a gunshot-like sound remembered and a sound playing, it writes its file.
+	if ( PBS.Engine and PBS.Engine.recentLoud ) then
+		local eye = EyePos()
+		table.insert( PBS.Engine.recentLoud, 1, { name = "test/shot.wav", pos = eye + Vector( 600, 0, 0 ), listener = Vector( eye ), t = SysTime() } )
+		local sizeBefore = file.Size( "pbs/why.txt", "DATA" ) or 0
+		local ok, err = pcall( function() RunConsoleCommand( "pbs_why" ) end )
+		Wait( 0.5 )
+		local text = file.Read( "pbs/why.txt", "DATA" ) or ""
+		Write( { kind = "why", ok = ok and #text > sizeBefore, error = err and tostring( err ), sample = string.sub( text, sizeBefore + 1, sizeBefore + 600 ) } )
 	end
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/soundmap_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )

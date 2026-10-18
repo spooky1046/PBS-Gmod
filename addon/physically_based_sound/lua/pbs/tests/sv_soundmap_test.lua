@@ -5,6 +5,20 @@ if ( !file.Exists( "pbs_test/soundmap.json", "DATA" ) ) then return end
 
 util.AddNetworkString( "pbs_soundmap_test" )
 util.AddNetworkString( "pbs_soundmap_test_door" )
+util.AddNetworkString( "pbs_soundmap_test_respawn" )
+
+net.Receive( "pbs_soundmap_test_respawn", function( _, ply )
+	local pos = ply:GetPos()
+	ply:GodDisable()
+	ply:Kill()
+	timer.Simple( 0.3, function()
+		if ( !IsValid( ply ) ) then return end
+		ply:Spawn()
+		ply:SetPos( pos )
+		ply:GodEnable()
+		ply:SetMoveType( MOVETYPE_NOCLIP )
+	end )
+end )
 
 net.Receive( "pbs_soundmap_test_door", function()
 	local ent, input = net.ReadEntity(), net.ReadString()

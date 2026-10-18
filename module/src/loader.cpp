@@ -1,7 +1,6 @@
 #include "loader.h"
 
 #include <windows.h>
-#include <delayimp.h>
 
 #include <cstdlib>
 #include <iterator>
@@ -60,12 +59,11 @@ namespace pbs
 
     void UnloadSteamAudio()
     {
-        if ( !g_phonon ) return;
-        // Drops the delay-load helper's reference and resets its thunks, so a later load
-        // resolves the functions again instead of jumping into a freed library.
-        __FUnloadDelayLoadedDLL2( "phonon.dll" );
-        FreeLibrary( g_phonon );
-        g_phonon = nullptr;
+        // phonon.dll stays loaded until the game exits. Steam Audio's ray tracer (Embree) keeps
+        // worker threads alive after every Steam Audio object is released; freeing the library
+        // under them made the game jump into freed code, mostly at map changes (crash dumps:
+        // "execute of <address>, no module"; runs with PBS crashed at changelevel, runs
+        // without it never did, 2026-10-18). Loading it again later finds it already loaded.
     }
 
     bool IsSteamAudioLoaded()

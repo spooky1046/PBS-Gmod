@@ -9,8 +9,8 @@ namespace pbs
     // `error` if the file is missing or fails to load.
     bool LoadSteamAudio( std::string& error );
 
-    // Undoes LoadSteamAudio: resets the delay-load thunks and frees the library. Must only
-    // be called after every Steam Audio object has been released.
+    // Called after every Steam Audio object has been released. Keeps the library loaded: its
+    // ray tracer's worker threads outlive those objects (loader.cpp).
     void UnloadSteamAudio();
 
     bool IsSteamAudioLoaded();
