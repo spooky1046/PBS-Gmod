@@ -56,4 +56,17 @@ FILL
 
 ## Known limits
 
-FILL
+- How much quieter and duller a sound gets per corner and doorway (3 dB in the bass, 6 in the
+  middle, 12 in the treble per 90° turn, at most) is my estimate of what walls reflecting round
+  corners add to pure bending. Tell me "too dull", "too quiet" or "too loud" and where.
+- The room reverb's loudness comes from each room's size and walls (statistical room acoustics,
+  checked offline within 1 dB). Concrete halls ring a lot; if a room sounds too wet, tell me which.
+- Inside one room PBS still uses the older search round nearby obstacles; the sound map does
+  everything between rooms.
+- Doors that are far away and out of the game's view keep the state they had when last seen.
+- While a bake runs (about 8 s on your map) the game is a little slower (31 ms a frame before,
+  39 during, before the bake was moved to the efficiency cores).
+- Maps without a sound map (you chose "Later" or "Never") sound like 0.7.
+- With your addons GMod sometimes crashes when changing map (in `amd_ags_x64.dll`, the AMD GPU
+  library; 3 times in today's tests, never in PBS, also before PBS 2).
+- Everyone bakes their own sound map (your choice); friends get the same offer.

@@ -107,7 +107,7 @@ local function Summary( f )
 end
 
 local function Run()
-	local enableBefore
+	local enableBefore, stopCheck
 	if ( mode != "bare" ) then
 		frames = {}
 		local joined = SysTime()
@@ -142,7 +142,10 @@ local function Run()
 			-- What switching PBS off does, without touching the saved setting (pbs_enable is
 			-- archived: a test killed before putting it back would leave PBS off for the player).
 			enableBefore = PBS.Engine.Start
+			stopCheck = { readyBefore = PBS.engineReady == true }
 			PBS.Engine.Stop()
+			stopCheck.readyAfter = PBS.engineReady == true
+			stopCheck.statsAfter = PBS.module and PBS.module.Stats and PBS.module.Stats().activeVoices
 			PBS.Engine.Start = function() return false end
 			if ( PBS.Active ) then PBS.Active.Set( false ) end   -- what pbs_enable 0 does: no hooks
 		elseif ( mode == "ab" ) then
@@ -199,6 +202,7 @@ local function Run()
 		if ( PBS.module.BakeStatus ) then local b = PBS.module.BakeStatus() rec.bake = { phase = b.phase, ready = b.ready, atStart = bakeAtStart } end
 	end
 	rec.fresh = config.fresh == true
+	if ( stopCheck ) then stopCheck.readyAtEnd = PBS.engineReady == true rec.stopCheck = stopCheck end
 	Write( rec )
 	if ( enableBefore ) then
 		PBS.Engine.Start = enableBefore
