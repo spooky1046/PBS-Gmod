@@ -210,6 +210,7 @@ namespace pbs
             return h;
         }
         constexpr float kLowShelfHz = 200.0f, kHighShelfHz = 3500.0f;
+        constexpr float kOtherRoomsBase = 1.41f;   // +3 dB: from other rooms "too quiet" (drop 9)
 
         // A 3-band tone (gains at 400 Hz, 2.5 kHz, 10 kHz) as an overall gain, a low shelf at 1 kHz
         // and a high shelf at 5 kHz (one-pole, Shelf). The shelves are gentle and leak into the
@@ -1548,7 +1549,7 @@ namespace pbs
                 v.nearRegion = nearRegion;
                 v.appliedNearSend = 0.0f;   // another room: fade in
             }
-            const float nearAmp = std::sqrt( std::max( 0.0f, nearEnergy ) ) * base;
+            const float nearAmp = std::sqrt( std::max( 0.0f, nearEnergy ) ) * base * kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
             RoomBus* nearBus = nearRegion >= 0 ? RoomBusFor( nearRegion ) : nullptr;
             sendTo( nearBus, nearAmp, v.appliedNearSend );
             if ( nearBus && nearAmp > nearBus->fromWeight )
@@ -1751,6 +1752,10 @@ namespace pbs
             float target[ 3 ] = { 0, 0, 0 };
             if ( wayCandidate )
             {
+                // Sound from other rooms (setting, 3 dB over the physics by default) makes up for what
+                // the openings and corners cost, never more: a way is at most as loud as the same
+                // length in the open.
+                const float boost = kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
                 float wayEnergy[ 3 ] = { 0, 0, 0 };
                 for ( int w = 0; w < v.prop.wayCount && w < 3; w++ )
                 {
@@ -1758,7 +1763,7 @@ namespace pbs
                     const float g = DistanceGain( UnitsToMetres( way.length ), v.params.level, m_settings.distance );
                     for ( int b = 0; b < 3; b++ )
                     {
-                        const float a = g * std::pow( 10.0f, -way.loss[ b ] / 20.0f );
+                        const float a = g * std::min( 1.0f, boost * std::pow( 10.0f, -way.loss[ b ] / 20.0f ) );
                         wayEnergy[ b ] += a * a;
                     }
                 }

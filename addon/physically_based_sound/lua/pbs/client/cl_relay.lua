@@ -75,6 +75,20 @@ local function StopSoundRecord( s, fade )
 	stats.stops = stats.stops + 1
 end
 
+-- What is playing right now through PBS: name and where it is (pbs_why).
+function Relay.Playing()
+	local out = {}
+	for _, tbl in ipairs( { relayed, locals } ) do
+		for _, s in pairs( tbl ) do
+			if ( s.handle and !s.attached ) then
+				local pos = IsValid( s.ent ) and PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ) or s.pos
+				if ( pos ) then out[ #out + 1 ] = { name = s.name, pos = pos } end
+			end
+		end
+	end
+	return out
+end
+
 function Relay.StopAll()
 	for id, s in pairs( relayed ) do StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end
 	for key, s in pairs( locals ) do StopSoundRecord( s, 0.05 ) locals[ key ] = nil end

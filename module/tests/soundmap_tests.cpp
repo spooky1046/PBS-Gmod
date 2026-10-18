@@ -621,7 +621,9 @@ namespace
                 l[ 0 ], l[ 1 ], l[ 2 ], ld[ 0 ], ld[ 1 ], ld[ 2 ], r[ 0 ], r[ 1 ], r[ 2 ], rd[ 0 ], rd[ 1 ], rd[ 2 ], st.roomReverbs, st.listenerRegion );
             Check( st.soundMap && st.listenerRegion >= 0 && st.roomReverbs >= 1, Fmt( "the engine uses the sound map: you are in room %d, %d room reverbs ring", st.listenerRegion, st.roomReverbs ) );
             Check( drop >= 0.5 && drop <= 8.0, Fmt( "20 m round one corner is %.1f dB quieter than in sight, as heard with the reverb (almost as loud)", drop ) );
-            Check( dryDrop >= 1.0 && dryDrop <= 12.0 && dull >= 6.0, Fmt( "its first sound (no reverb) is %.1f dB quieter and duller: %.1f dB more treble lost than bass", dryDrop, dull ) );
+            // Round 9 ("through a door too quiet"): bass and middle louder round corners, the treble
+            // still going: at least 4 dB duller (was 6).
+            Check( dryDrop >= 0.5 && dryDrop <= 12.0 && dull >= 4.0, Fmt( "its first sound (no reverb) is %.1f dB quieter and duller: %.1f dB more treble lost than bass", dryDrop, dull ) );
         }
 
         // Two rooms and a doorway: heard from the doorway; shutting the door.

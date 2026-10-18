@@ -32,6 +32,7 @@ local OPTIONS = {
 	{ tab = "quick", section = "Strength", cvar = "pbs_reverb_level", kind = "slider", label = "Reverb and echo", min = 0, max = 2, decimals = 2, help = "1 is the rooms' own level, 0 is none.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_occlusion_floor", kind = "slider", label = "Through walls", min = 0, max = 4, decimals = 2, help = "How much of a sound behind a wall still comes through when there is no way round it. 1 is the default.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_distance_scale", kind = "slider", label = "Distance", min = 0.5, max = 3, decimals = 2, help = "Above 1, everything carries further.", cost = "none" },
+	{ tab = "quick", section = "Strength", cvar = "pbs_other_rooms", kind = "slider", label = "Sound from other rooms", min = 0, max = 3, decimals = 2, help = "Through doorways and down hallways, and the next room's echo through its door. 1 is the default, 0 is none.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_doppler", kind = "slider", label = "Doppler", min = 0, max = 2, decimals = 2, help = "Pitch change of moving sounds. 0 is off.", cost = "none" },
 
 	-- Sound travel.
@@ -68,6 +69,8 @@ local OPTIONS = {
 	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_return", kind = "slider", label = "How long hearing takes to come back", min = 0.5, max = 2, decimals = 2, cost = "none" },
 	{ tab = "effects", section = "Deafness", cvar = "pbs_ring_tone", kind = "slider", label = "Ringing tone", min = 0, max = 1, decimals = 2, help = "0 is no tone, only the silence.", cost = "none" },
 	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_voice", kind = "check", label = "Voice chat goes silent too", cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_respawn", kind = "check", label = "Respawning ends it", cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_respawn_fade", kind = "slider", label = "Hearing back after respawning (s)", min = 0, max = 3, decimals = 1, help = "0 is at once.", cost = "none" },
 	{ tab = "effects", section = "Explosions", cvar = "pbs_blast_bass", kind = "slider", label = "Explosion bass (dB)", min = 0, max = 12, decimals = 1, cost = "none" },
 	{ tab = "effects", section = "Explosions", cvar = "pbs_blast_thump", kind = "slider", label = "Explosion thump", min = 0, max = 1, decimals = 2, help = "The pressure wave: a low thump with the bang.", cost = "low", costText = "one extra sound per explosion" },
 	{ tab = "effects", section = "Outdoors and people", cvar = "pbs_ground_effect", kind = "slider", label = "Ground effect", min = 0, max = 1, decimals = 2, help = "Over grass, dirt, sand and snow, far sounds lose some middle tones.", cost = "low", costText = "one trace when a far sound starts" },

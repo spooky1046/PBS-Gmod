@@ -64,3 +64,47 @@ PBS.Hook( "HUDPaint", "pbs_debug", function()
 		y = y + 16
 	end
 end )
+
+-- pbs_why: how PBS hears the sounds playing now and the last loud ones (gunfire, explosions, from
+-- where you were then): straight through walls, round nearby corners, through the sound map's
+-- rooms. Printed and saved to data/pbs/why.txt, to send when something sounds wrong.
+local function Db3( t ) return t and string.format( "%.0f / %.0f / %.0f dB", t[ 1 ], t[ 2 ], t[ 3 ] ) or "-" end
+
+local function Describe( name, pos, listener, ago )
+	local w = PBS.module.SoundWhy( listener.x, listener.y, listener.z, pos.x, pos.y, pos.z ) or {}
+	local lines = { string.format( "%s, %.1f m away%s", tostring( name ), w.metres or 0, ago and string.format( " (%.0f s ago)", ago ) or "" ) }
+	if ( w.mapped == nil ) then
+		lines[ #lines + 1 ] = "  no sound map on this map"
+	elseif ( w.mapped ) then
+		lines[ #lines + 1 ] = string.format( "  you in room %d, it in room %d%s", w.yourRoom, w.itsRoom, w.yourRoom == w.itsRoom and " (the same room)" or "" )
+	else
+		lines[ #lines + 1 ] = "  not in the sound map (inside a wall or prop, or outside the baked air)"
+	end
+	if ( w.visible ) then lines[ #lines + 1 ] = string.format( "  straight line: %.0f %% in sight, through walls %s (low / mid / high)", w.visible * 100, Db3( w.throughWalls ) ) end
+	if ( w.bent ) then lines[ #lines + 1 ] = string.format( "  round nearby corners: %s, %.1f m", Db3( w.bend ), w.bendMetres or 0 ) end
+	for i, way in ipairs( w.ways or {} ) do
+		lines[ #lines + 1 ] = string.format( "  way %d through %d opening(s): %.1f m, %s", i, way.openings, way.metres, Db3( way.loss ) )
+	end
+	if ( w.reverb ) then lines[ #lines + 1 ] = "  its echo in your room: " .. Db3( w.reverb ) end
+	return lines
+end
+
+concommand.Add( "pbs_why", function()
+	if ( !PBS.module or !PBS.module.SoundWhy or !PBS.engineReady ) then MsgN( "[PBS] PBS is off." ) return end
+	local out = { os.date( "%Y-%m-%d %H:%M:%S" ) .. "  " .. game.GetMap() .. "  PBS " .. tostring( PBS.VERSION ) }
+	local listener = PBS.Engine.ListenerPos()
+	local playing = PBS.Relay and PBS.Relay.Playing and PBS.Relay.Playing() or {}
+	table.sort( playing, function( a, b ) return a.pos:DistToSqr( listener ) < b.pos:DistToSqr( listener ) end )
+	out[ #out + 1 ] = "Playing now (nearest first):"
+	for i = 1, math.min( 10, #playing ) do
+		for _, line in ipairs( Describe( playing[ i ].name, playing[ i ].pos, listener ) ) do out[ #out + 1 ] = line end
+	end
+	out[ #out + 1 ] = "The last loud sounds (from where you were then):"
+	for _, r in ipairs( PBS.Engine.recentLoud or {} ) do
+		for _, line in ipairs( Describe( r.name, r.pos, r.listener, SysTime() - r.t ) ) do out[ #out + 1 ] = line end
+	end
+	for _, line in ipairs( out ) do MsgN( line ) end
+	file.CreateDir( "pbs" )
+	file.Append( "pbs/why.txt", table.concat( out, "\n" ) .. "\n\n" )
+	chat.AddText( Color( 120, 220, 120 ), "[PBS] ", color_white, "pbs_why: written to the console and garrysmod/data/pbs/why.txt" )
+end )

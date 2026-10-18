@@ -98,6 +98,10 @@ namespace pbs
         float wind = 0.0f;
         // People and NPCs between you and a sound take a little of its treble (0 = off, 1 = full).
         float bodyBlock = 1.0f;
+        // Sound from other rooms (the ways through the openings and the next room's reverb heard
+        // through them): x0 .. x3 on top of PBS's own level, which is already 3 dB over the
+        // physics (drop 9: "through a door too quiet").
+        float otherRooms = 1.0f;
     };
 
     // Deafness after a blast (PBS 2, milestone 5; the player's numbers): after the bang itself,
@@ -205,6 +209,9 @@ namespace pbs
         bool HasSoundMap() const { return m_soundMap != nullptr; }
         // A door of the sound map (its index there), 0 shut .. 1 open. Game thread.
         void SetDoorOpen( int door, float open );
+        // How a sound at `source` travels to `listener` through the sound map (diagnostics,
+        // pbs_why). Game thread.
+        soundmap::Propagation Travel( Vec3 listener, Vec3 source ) const { return m_propagator ? m_propagator->Compute( listener, source ) : soundmap::Propagation{}; }
 
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );

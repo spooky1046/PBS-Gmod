@@ -11,6 +11,8 @@ local cv = {
 	back = CreateClientConVar( "pbs_deaf_return", "1", true, false, "Deafness: how long hearing takes to come back (x0.5 to x2).", 0.5, 2 ),
 	tone = CreateClientConVar( "pbs_ring_tone", "1", true, false, "Deafness: the ringing tone's level (0 = none).", 0, 1 ),
 	voice = CreateClientConVar( "pbs_deaf_voice", "1", true, false, "Deafness silences voice chat too.", 0, 1 ),
+	respawn = CreateClientConVar( "pbs_deaf_respawn", "1", true, false, "Respawning ends the deafness.", 0, 1 ),
+	respawnFade = CreateClientConVar( "pbs_deaf_respawn_fade", "0.5", true, false, "How long hearing takes to come back when you respawn deaf (seconds).", 0, 3 ),
 }
 
 -- Voice chat follows your hearing while you are deaf (each player's own volume is kept and put
@@ -66,13 +68,13 @@ function Deafness.Close( intensity )
 	Deafness.Start( 1 + k, 3 + 2 * k )
 end
 
--- Respawning ends it (the player's round 9 feedback): hearing back over half a second.
+-- Respawning ends it (the player's round 9 feedback): hearing back over half a second (settings).
 gameevent.Listen( "player_spawn" )
 hook.Add( "player_spawn", "pbs_deafness", function( data )
 	local me = LocalPlayer()
 	if ( !IsValid( me ) or data.userid != me:UserID() ) then return end
 	-- Nothing happens when you aren't deaf; voice chat follows hearing back (VoiceThink).
-	if ( PBS.engineReady and PBS.module and PBS.module.Undeafen ) then PBS.module.Undeafen( 0.5 ) end
+	if ( cv.respawn:GetBool() and PBS.engineReady and PBS.module and PBS.module.Undeafen ) then PBS.module.Undeafen( math.max( 0.02, cv.respawnFade:GetFloat() ) ) end
 end )
 
 hook.Add( "ShutDown", "pbs_deafness", Restore )

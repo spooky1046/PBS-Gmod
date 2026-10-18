@@ -428,6 +428,7 @@ LUA_FUNCTION( SetSettings )
     s.ringToneLevel = std::clamp( FieldNumber( LUA, 1, "ringToneLevel", s.ringToneLevel ), 0.0f, 0.126f );
     s.wind = std::clamp( FieldNumber( LUA, 1, "wind", s.wind ), 0.0f, 1.0f );
     s.bodyBlock = std::clamp( FieldNumber( LUA, 1, "bodyBlock", s.bodyBlock ), 0.0f, 1.0f );
+    s.otherRooms = std::clamp( FieldNumber( LUA, 1, "otherRooms", s.otherRooms ), 0.0f, 3.0f );
     s.distance.referenceMetres = std::clamp( FieldNumber( LUA, 1, "referenceMetres", s.distance.referenceMetres ), 0.1f, 50.0f );
     s.distance.levelCompression = std::clamp( FieldNumber( LUA, 1, "levelCompression", s.distance.levelCompression ), 0.0f, 1.0f );
     s.distance.rolloff = std::clamp( FieldNumber( LUA, 1, "rolloff", s.distance.rolloff ), 0.25f, 2.0f );

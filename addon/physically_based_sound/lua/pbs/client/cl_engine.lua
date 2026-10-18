@@ -32,6 +32,7 @@ local cv = {
 	bodyBlock = CreateClientConVar( "pbs_body_block", "1", true, false, "People and NPCs between you and a sound take a little of its treble (0 = off, 1 = full).", 0, 1 ),
 	ground = CreateClientConVar( "pbs_ground_effect", "1", true, false, "Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection (0 = off, 1 = full).", 0, 1 ),
 	muzzle = CreateClientConVar( "pbs_muzzle", "1", true, false, "Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full).", 0, 1 ),
+	otherRooms = CreateClientConVar( "pbs_other_rooms", "1", true, false, "Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3).", 0, 3 ),
 }
 PBS.cvars = cv
 
@@ -54,6 +55,7 @@ end
 
 local Engine = {}
 PBS.Engine = Engine
+Engine.recentLoud = {}   -- the last 8 loud sounds (gunfire, explosions), for pbs_why
 
 function Engine.Ready()
 	return PBS.engineReady == true and cv.enable:GetBool()
@@ -80,11 +82,12 @@ local function PushSettings()
 		widthBoost = cv.width:GetFloat(),
 		heightBoost = cv.height:GetFloat(),
 		bodyBlock = cv.bodyBlock:GetFloat(),
+		otherRooms = cv.otherRooms:GetFloat(),
 	} )
 end
 
 for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block" } ) do
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 
@@ -444,6 +447,12 @@ function Engine.Play( name, pos, vel, opts )
 	-- Speed of sound: for loud sounds further than 20 m (1000 units), or for every sound.
 	local mode = cv.speedOfSound:GetInt()
 	local delayed = !attach and ( mode >= 2 or ( mode == 1 and level >= 100 and pos:DistToSqr( listener ) > 1000 * 1000 ) )
+	if ( level >= 100 and !attach ) then
+		-- Remembered for pbs_why, with where you were.
+		local recent = Engine.recentLoud
+		table.insert( recent, 1, { name = path, pos = Vector( pos ), listener = Vector( listener ), t = SysTime() } )
+		recent[ 9 ] = nil
+	end
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
 		volume, pitch / 100, level, flags, opts.loop == true, delayed, lowDb, highDb, send, cabinExempt,
 		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip )

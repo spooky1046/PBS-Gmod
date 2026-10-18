@@ -665,6 +665,56 @@ namespace pbs
             return 4;
         }
 
+        // pbs.SoundWhy( lx, ly, lz, sx, sy, sz ) -> table: how a sound at s reaches an ear at l (the
+        // straight line through walls, bending round nearby corners, the ways through the sound
+        // map's openings), for pbs_why. dB per band (low, mid, high).
+        LUA_FUNCTION( SoundWhy )
+        {
+            const Vec3 l = ArgVec( LUA, 1 ), s = ArgVec( LUA, 4 );
+            auto db = []( float x ) { return 20.0 * std::log10( std::max( 1e-6f, x ) ); };
+            auto bands = [ & ]( const char* name, const float v[ 3 ], bool isDb )
+            {
+                LUA->CreateTable();
+                for ( int k = 0; k < 3; k++ ) { LUA->PushNumber( k + 1 ); LUA->PushNumber( isDb ? -double( v[ k ] ) : db( v[ k ] ) ); LUA->SetTable( -3 ); }
+                LUA->SetField( -2, name );
+            };
+            LUA->CreateTable();
+            LUA->PushNumber( UnitsToMetres( std::sqrt( Dot( s - l, s - l ) ) ) ); LUA->SetField( -2, "metres" );
+            if ( Occ() && Occ()->HasWorld() )
+            {
+                const DirectPath p = Occ()->Compute( l, s );
+                LUA->PushNumber( p.occlusion ); LUA->SetField( -2, "visible" );
+                bands( "throughWalls", p.transmission, false );
+                LUA->PushBool( p.bent ); LUA->SetField( -2, "bent" );
+                if ( p.bent )
+                {
+                    bands( "bend", p.bend, false );
+                    LUA->PushNumber( UnitsToMetres( p.bendLength ) ); LUA->SetField( -2, "bendMetres" );
+                }
+            }
+            if ( g_map.engine && g_map.engine->HasSoundMap() )
+            {
+                const soundmap::Propagation t = g_map.engine->Travel( l, s );
+                LUA->PushBool( t.valid ); LUA->SetField( -2, "mapped" );
+                LUA->PushNumber( t.listenerRegion + 1 ); LUA->SetField( -2, "yourRoom" );
+                LUA->PushNumber( t.sourceRegion + 1 ); LUA->SetField( -2, "itsRoom" );
+                LUA->CreateTable();
+                for ( int w = 0; w < t.wayCount; w++ )
+                {
+                    LUA->PushNumber( w + 1 );
+                    LUA->CreateTable();
+                    LUA->PushNumber( UnitsToMetres( t.ways[ w ].length ) ); LUA->SetField( -2, "metres" );
+                    LUA->PushNumber( t.ways[ w ].portals ); LUA->SetField( -2, "openings" );
+                    bands( "loss", t.ways[ w ].loss, true );
+                    LUA->SetTable( -3 );
+                }
+                LUA->SetField( -2, "ways" );
+                const float e[ 3 ] = { std::sqrt( t.reverberant[ 0 ] ), std::sqrt( t.reverberant[ 1 ] ), std::sqrt( t.reverberant[ 2 ] ) };
+                bands( "reverb", e, false );
+            }
+            return 1;
+        }
+
         // pbs.HearThrough( lx, ly, lz, sx, sy, sz ) -> how much of a sound at s reaches an ear at l,
         // 0..1 (mid band, distance not included): straight, through walls and round corners.
         // For voice chat, whose audio PBS can't touch.
@@ -938,7 +988,7 @@ namespace pbs
             { "MapBuild", MapBuild }, { "MapStatus", MapStatus }, { "MapCancel", MapCancel }, { "MapClear", MapClear },
             { "MapStats", MapStats }, { "MapSurfaces", MapSurfaces }, { "MapActivate", MapActivate }, { "MapSaveOBJ", MapSaveOBJ },
             { "MapTrace", MapTrace }, { "MapTraceInfo", MapTraceInfo }, { "MapInside", MapInside }, { "MapCrossings", MapCrossings },
-            { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings }, { "HearThrough", HearThrough },
+            { "SoundWhy", SoundWhy }, { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings }, { "HearThrough", HearThrough },
             { "OcclusionStats", OcclusionStatsLua }, { "SetReverbSettings", SetReverbSettings }, { "ReverbStats", ReverbStats }, { "ReverbImpulse", ReverbImpulse }, { "ReverbImpulseResult", ReverbImpulseResult },
             { "SetPathingSettings", SetPathingSettings }, { "BakeStatus", BakeStatusLua }, { "PathOf", PathOf },
             { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },
