@@ -42,7 +42,7 @@ namespace pbs::soundmap
         }
 
         // Loss of a bend at an opening, dB: diffraction round its edge from the extra length of the
-        // bend (Maekawa), but at most a few dB per 90 degrees of turn (3 / 6 / 10 dB per band, plan
+        // bend (Maekawa), but at most a few dB per 90 degrees of turn (3 / 6 / 12 dB per band, plan
         // section 4): an edge alone gives 17 to 25 dB even through a doorway, while real walls
         // also reflect sound round corners and through doorways (in-engine test: a doorway
         // barely leaned, a corridor corner lost 19 dB). Per-turn values: hypothesis, to tune by
@@ -51,7 +51,7 @@ namespace pbs::soundmap
         {
             if ( excessUnits <= 0.0f ) return 0.0f;
             constexpr float kCap[ 3 ] = { 25.0f, 30.0f, 35.0f };
-            constexpr float kPer90[ 3 ] = { 3.0f, 6.0f, 10.0f };
+            constexpr float kPer90[ 3 ] = { 3.0f, 6.0f, 12.0f };
             const float lambda = kSpeedOfSound / kBandHz[ band ];
             const float n = 2.0f * excessUnits * kMetresPerUnit / lambda;
             const float edge = std::min( kCap[ band ], 10.0f * std::log10( 1.0f + 20.0f * n ) );
@@ -145,6 +145,7 @@ namespace pbs::soundmap
                 for ( int b = 0; b < 3; b++ ) out.neighborReverberant[ b ] = energy[ size_t( out.neighborRegion ) * 3 + size_t( b ) ];
                 out.entryCenter = p.center;
                 out.entryArea = p.area;
+                for ( int b = 0; b < 3; b++ ) out.entryPasses[ b ] = passes( p, b );
             }
         }
 

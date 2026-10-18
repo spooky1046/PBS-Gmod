@@ -178,7 +178,9 @@ namespace pbs
         };
 
         Snapshot Take() const;
-        DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples ) const;
+        // floor: keep the settings' least for a blocked sound (energy that reaches you some other
+        // way); off when the sound map carries that energy itself (ways through the openings).
+        DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, bool floor = true ) const;
         // Points the listener (or a sound) can see, fanned out up to 30 m, for the bending search.
         void Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const;
         // Fills r.bent/bend/bendLength/bendFrom with the best way round, via one corner from

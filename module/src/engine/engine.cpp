@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstring>
 
 namespace pbs
@@ -115,6 +116,7 @@ namespace pbs
         IPLAudioBuffer wayMono{};     // mono
         IPLAudioBuffer wayOut{};      // stereo
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
+        Shelf wayLow, wayHigh;        // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
         float appliedWayGain = -1.0f; // < 0: not started
         Vec3 wayDir;                  // listener -> where it comes in (unit, eased)
         float appliedOwnSend = -1.0f; // to your room's reverb
@@ -179,6 +181,36 @@ namespace pbs
             return float( x * x );
         }
         constexpr float kLowShelfHz = 200.0f, kHighShelfHz = 3500.0f;
+
+        // A 3-band tone (gains at 400 Hz, 2.5 kHz, 10 kHz) as an overall gain, a low shelf at 1 kHz
+        // and a high shelf at 5 kHz (one-pole, Shelf). The shelves are gentle and leak into the
+        // middle band, so the three are corrected until the response at the bands' centres is the
+        // target (a few rounds).
+        struct ThreeBand { float gain, lowDb, highDb; };
+        ThreeBand DesignThreeBand( const float target[ 3 ], int sampleRate )
+        {
+            const float rate = float( sampleRate );
+            const float a1 = Shelf::Coefficient( 1000.0f, sampleRate ), a5 = Shelf::Coefficient( 5000.0f, sampleRate );
+            constexpr float kHz[ 3 ] = { 400.0f, 2500.0f, 10000.0f };
+            std::complex<float> lp1[ 3 ], hp5[ 3 ];
+            for ( int b = 0; b < 3; b++ )
+            {
+                const std::complex<float> zi = std::polar( 1.0f, -6.2831853f * std::min( kHz[ b ], 0.45f * rate ) / rate );
+                lp1[ b ] = a1 / ( 1.0f - ( 1.0f - a1 ) * zi );
+                hp5[ b ] = 1.0f - a5 / ( 1.0f - ( 1.0f - a5 ) * zi );
+            }
+            const float t[ 3 ] = { std::max( 1e-6f, target[ 0 ] ), std::max( 1e-6f, target[ 1 ] ), std::max( 1e-6f, target[ 2 ] ) };
+            float g = t[ 1 ], gl = t[ 0 ] / t[ 1 ], gh = t[ 2 ] / t[ 1 ];
+            for ( int round = 0; round < 5; round++ )
+            {
+                float actual[ 3 ];
+                for ( int b = 0; b < 3; b++ ) actual[ b ] = g * std::abs( ( 1.0f + ( gl - 1.0f ) * lp1[ b ] ) * ( 1.0f + ( gh - 1.0f ) * hp5[ b ] ) );
+                g *= t[ 1 ] / std::max( 1e-9f, actual[ 1 ] );
+                gl = std::clamp( gl * t[ 0 ] / std::max( 1e-9f, actual[ 0 ] ), 0.01f, 4.0f );
+                gh = std::clamp( gh * t[ 2 ] / std::max( 1e-9f, actual[ 2 ] ), 0.01f, 4.0f );
+            }
+            return { g, 20.0f * std::log10( gl ), 20.0f * std::log10( gh ) };
+        }
         constexpr float kStealFadeSeconds = 0.015f;   // a voice giving way fades this fast (no click)
 
         inline float Hermite( float xm1, float x0, float x1, float x2, float t )
@@ -834,6 +866,8 @@ namespace pbs
                 v.prop = c.prop;
                 v.hasProp = c.hasProp;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
+                v.wayLow.Reset();
+                v.wayHigh.Reset();
                 v.appliedWayGain = -1.0f;
                 v.wayDir = Vec3{};
                 v.appliedOwnSend = -1.0f;
@@ -1374,7 +1408,8 @@ namespace pbs
                 if ( v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && v.prop.neighborRegion != m_blockRegion )
                 {
                     nearRegion = v.prop.neighborRegion;
-                    nearEnergy = v.prop.neighborReverberant[ 1 ];
+                    // Heard through the opening: a shut door there lets through only its share.
+                    nearEnergy = v.prop.neighborReverberant[ 1 ] * v.prop.entryPasses[ 1 ];
                 }
                 if ( v.prop.wayCount > 0 ) travel = std::max( travel, UnitsToMetres( v.prop.ways[ 0 ].length ) );
             }
@@ -1633,18 +1668,20 @@ namespace pbs
             const float ease = first ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
             for ( int b = 0; b < 3; b++ ) v.wayAmp[ b ] += ( target[ b ] - v.wayAmp[ b ] ) * ease;
             const float peak = std::max( { v.wayAmp[ 0 ], v.wayAmp[ 1 ], v.wayAmp[ 2 ] } );
-            const float wayGain = peak * v.volume * v.fadeGain * mediumGain;
+            // Its tone: our own shelves (the overall gain ramped across the block).
+            ThreeBand tone{ peak, 0.0f, 0.0f };
+            if ( peak > 1e-7f ) tone = DesignThreeBand( v.wayAmp, m_config.sampleRate );
+            const float wayGain = tone.gain * v.volume * v.fadeGain * mediumGain;
             const float wayStart = first ? wayGain : v.appliedWayGain;
             const float wayStep = ( wayGain - wayStart ) / float( block );
             for ( int i = 0; i < block; i++ ) v.wayIn.data[ 0 ][ i ] *= wayStart + wayStep * float( i + 1 );
             v.appliedWayGain = wayGain;
+            v.wayLow.Process( v.wayIn.data[ 0 ], block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), tone.lowDb, false );
+            v.wayHigh.Process( v.wayIn.data[ 0 ], block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), tone.highDb, true );
 
             IPLDirectEffectParams wp{};
-            wp.flags = IPLDirectEffectFlags( IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION | IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION );
-            wp.transmissionType = IPL_TRANSMISSIONTYPE_FREQDEPENDENT;
+            wp.flags = IPLDirectEffectFlags( 0 );
             wp.distanceAttenuation = 1.0f;
-            wp.occlusion = 0.0f;
-            for ( int b = 0; b < 3; b++ ) wp.transmission[ b ] = peak > 1e-9f ? std::clamp( v.wayAmp[ b ] / peak, 0.0f, 1.0f ) : 1.0f;
             wp.airAbsorption[ 0 ] = wp.airAbsorption[ 1 ] = wp.airAbsorption[ 2 ] = 1.0f;
             const bool hasDir = Dot( v.wayDir, v.wayDir ) > 0.25f;
             if ( m_settings.airAbsorption && wayCandidate && hasDir )

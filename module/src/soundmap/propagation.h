@@ -57,6 +57,7 @@ namespace pbs::soundmap
         float neighborReverberant[ 3 ] = { 0, 0, 0 };
         Vec3 entryCenter;
         float entryArea = 0.0f;   // m^2
+        float entryPasses[ 3 ] = { 1, 1, 1 };   // how much of it passes, per band (a shut door: its loss)
     };
 
     class Propagator

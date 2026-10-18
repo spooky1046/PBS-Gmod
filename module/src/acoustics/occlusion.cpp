@@ -375,7 +375,7 @@ namespace pbs
         close( run );
     }
 
-    DirectPath Occlusion::ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples ) const
+    DirectPath Occlusion::ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, bool floor ) const
     {
         DirectPath r;
         if ( !s.world || !s.settings.enabled ) return r;
@@ -401,7 +401,8 @@ namespace pbs
         {
             if ( s.settings.thickness ) Transmission( s, listener, probe, r.transmission, nullptr );
             else r.transmission[ 0 ] = r.transmission[ 1 ] = r.transmission[ 2 ] = 0.0f;
-            for ( int k = 0; k < 3; k++ ) r.transmission[ k ] = std::max( r.transmission[ k ], s.settings.floor[ k ] );
+            if ( floor )
+                for ( int k = 0; k < 3; k++ ) r.transmission[ k ] = std::max( r.transmission[ k ], s.settings.floor[ k ] );
         }
         return r;
     }
@@ -682,10 +683,12 @@ namespace pbs
                 const SourceInput& in = inputs[ i ];
                 if ( !in.active ) continue;
                 active++;
-                DirectPath r = ComputeWith( s, listener, in.position, s.settings.samples );
                 soundmap::Propagation prop;
                 if ( propagator ) prop = propagator->Compute( listener, in.position );
                 const bool otherRoom = prop.valid && prop.sourceRegion != prop.listenerRegion;
+                // In another room with a way through the openings, that way (and the rooms' reverb)
+                // carries what the floor stood in for: no floor, or it would be counted twice.
+                DirectPath r = ComputeWith( s, listener, in.position, s.settings.samples, !( otherRoom && prop.wayCount > 0 ) );
                 // Bending: searched for each sound about ten times a second (every fourth pass,
                 // spread over the sounds), the last result kept in between. Not for a sound in
                 // another room of the sound map: its ways through the openings replace it.
