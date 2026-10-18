@@ -143,7 +143,7 @@ local function Run()
 			-- archived: a test killed before putting it back would leave PBS off for the player).
 			enableBefore = PBS.Engine.Start
 			stopCheck = { readyBefore = PBS.engineReady == true }
-			PBS.Engine.Stop()
+			PBS.Engine.Shutdown()
 			stopCheck.readyAfter = PBS.engineReady == true
 			stopCheck.statsAfter = PBS.module and PBS.module.Stats and PBS.module.Stats().activeVoices
 			PBS.Engine.Start = function() return false end

@@ -103,7 +103,10 @@ function Engine.Start()
 	return true
 end
 
-function Engine.Stop()
+-- Shuts the audio engine down (PBS switched off). Not Engine.Stop, which stops one sound: in 0.7
+-- both had that name, the second replaced the first, and switching PBS off never stopped the
+-- engine (found by the perf test, 2026-10-18).
+function Engine.Shutdown()
 	if ( PBS.module and PBS.engineReady ) then PBS.module.Shutdown() end
 	PBS.engineReady = false
 	PBS.Sounds.Reset()
@@ -111,14 +114,14 @@ function Engine.Stop()
 end
 
 cvars.AddChangeCallback( "pbs_enable", function( _, _, new )
-	if ( tonumber( new ) == 1 ) then Engine.Start() else Engine.Stop() end
+	if ( tonumber( new ) == 1 ) then Engine.Start() else Engine.Shutdown() end
 end, "pbs_engine" )
 
 hook.Add( "InitPostEntity", "pbs_engine", function()
 	timer.Simple( 0, function() if ( PBS.module ) then Engine.Start() end end )
 end )
 
-hook.Add( "ShutDown", "pbs_engine", Engine.Stop )
+hook.Add( "ShutDown", "pbs_engine", Engine.Shutdown )
 
 --
 -- Listener: the actual view (so third person, vehicles and camera tools work), with a
