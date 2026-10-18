@@ -322,6 +322,13 @@ LUA_FUNCTION( Deafen )
     return 0;
 }
 
+// pbs.Undeafen( [fade seconds] ): ends a deafness early (you respawned).
+LUA_FUNCTION( Undeafen )
+{
+    if ( g_engine ) g_engine->EndDeafness( OptNumber( LUA, 1, 0.5f ) );
+    return 0;
+}
+
 // pbs.Hearing() -> 0..1: how much you hear right now (1 when not deaf); voice chat follows it.
 LUA_FUNCTION( Hearing )
 {
@@ -611,7 +618,7 @@ GMOD_MODULE_OPEN()
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
         { "LoadSound", LoadSound }, { "LoadSoundNow", LoadSoundNow }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
-        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "Deafen", Deafen }, { "Hearing", Hearing }, { "SetBodies", SetBodies }, { "VoiceDirection", VoiceDirection }, { "VoiceEnergy", VoiceEnergy }, { "VoiceAlive", VoiceAlive }, { "Meter", Meter }, { "SetSubmerged", SetSubmerged }, { "MadeSound", MadeSound },
+        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "Deafen", Deafen }, { "Undeafen", Undeafen }, { "Hearing", Hearing }, { "SetBodies", SetBodies }, { "VoiceDirection", VoiceDirection }, { "VoiceEnergy", VoiceEnergy }, { "VoiceAlive", VoiceAlive }, { "Meter", Meter }, { "SetSubmerged", SetSubmerged }, { "MadeSound", MadeSound },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },

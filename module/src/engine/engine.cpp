@@ -48,6 +48,7 @@ namespace pbs
         float ring = 0.0f;
         float ringTone = 1.0f;
         DeafParams deaf;
+        bool deafEnd = false;   // Ring: end the deafness over deaf.recovery seconds
         Body bodies[ 24 ];
         int bodyCount = 0;
 
@@ -117,6 +118,8 @@ namespace pbs
         IPLAudioBuffer wayMono{};     // mono
         IPLAudioBuffer wayOut{};      // stereo
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
+        bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
+        int awaitBlocks = 0;
         Shelf wayLow, wayHigh;        // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
         float appliedWayGain = -1.0f; // < 0: not started
         Vec3 wayDir;                  // listener -> where it comes in (unit, eased)
@@ -747,6 +750,16 @@ namespace pbs
         Deafen( p );
     }
 
+    void Engine::EndDeafness( float fadeSeconds )
+    {
+        if ( !m_initialised ) return;
+        Command c;
+        c.type = CommandType::Ring;
+        c.deafEnd = true;
+        c.deaf.recovery = std::clamp( fadeSeconds, 0.02f, 5.0f );
+        PushCommand( c );
+    }
+
     void Engine::Deafen( const DeafParams& params )
     {
         if ( !m_initialised ) return;
@@ -907,6 +920,8 @@ namespace pbs
                 if ( v.path ) iplPathEffectReset( v.path );
                 v.prop = c.prop;
                 v.hasProp = c.hasProp;
+                v.awaitPath = m_occlusion && c.hasPath && c.path.occlusion < 0.5f;
+                v.awaitBlocks = 0;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
                 v.wayLow.Reset();
                 v.wayHigh.Reset();
@@ -963,6 +978,12 @@ namespace pbs
                 break;
             case CommandType::Ring:
             {
+                if ( c.deafEnd )
+                {
+                    // Respawned: hearing back over a moment, from wherever it is now.
+                    if ( m_deafActive ) { m_deafEnding = true; m_deafEndRate = float( m_config.frameSize ) / ( c.deaf.recovery * float( m_config.sampleRate ) ); }
+                    break;
+                }
                 // A new blast while deaf: whichever leaves you deaf longer, the deeper and the louder
                 // tone. One that comes while the bang is still being heard just joins it.
                 DeafParams next = c.deaf;
@@ -983,6 +1004,8 @@ namespace pbs
                 }
                 m_deaf = next;
                 m_deafActive = true;
+                m_deafEnding = false;
+                m_deafEndProgress = 0.0f;
                 m_deafSeconds = 0.0;
                 break;
             }
@@ -1177,9 +1200,24 @@ namespace pbs
         // tone. The tone is capped at ringToneLevel and follows the volume.
         if ( m_deafActive )
         {
-            const HearingNow h = HearingAt( m_deafSeconds, m_deaf );
+            HearingNow h = HearingAt( m_deafSeconds, m_deaf );
             m_deafSeconds += double( block ) / m_config.sampleRate;
-            if ( h.done && m_hearApplied[ 0 ] >= 0.9999f && m_hearApplied[ 1 ] >= 0.9999f && m_toneApplied <= 1e-5f ) m_deafActive = false;
+            if ( m_deafEnding )
+            {
+                // Ending early: from where hearing was, straight back to normal.
+                m_deafEndProgress = std::min( 1.0f, m_deafEndProgress + m_deafEndRate );
+                const float t = m_deafEndProgress;
+                h.low = m_hearApplied[ 0 ] + ( 1.0f - m_hearApplied[ 0 ] ) * t;
+                h.high = m_hearApplied[ 1 ] + ( 1.0f - m_hearApplied[ 1 ] ) * t;
+                h.tone *= 1.0f - t;
+                h.done = t >= 1.0f;
+            }
+            if ( h.done && m_hearApplied[ 0 ] >= 0.9999f && m_hearApplied[ 1 ] >= 0.9999f && m_toneApplied <= 1e-5f )
+            {
+                m_deafActive = false;
+                m_deafEnding = false;
+                m_deafEndProgress = 0.0f;
+            }
             const float a = Shelf::Coefficient( 1000.0f, m_config.sampleRate );
             const float lowStep = ( h.low - m_hearApplied[ 0 ] ) / float( block ), highStep = ( h.high - m_hearApplied[ 1 ] ) / float( block );
             const float toneTarget = std::min( m_settings.ringToneLevel, 0.126f ) * h.tone * m_deaf.tone * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
@@ -1232,6 +1270,23 @@ namespace pbs
             }
             startOffset = int( v.delaySamples );
             v.delaySamples = 0;
+        }
+
+        // Started behind something: the straight line alone (the estimate at the start) misses the
+        // way round the corner and would play the sound's first moments far too muffled (a grenade
+        // round a corner "sometimes" lost its bang). Wait for the occlusion thread's first result,
+        // at most 60 ms; the way round is longer, so it would arrive that much later anyway.
+        if ( v.awaitPath )
+        {
+            DirectPath first;
+            if ( m_occlusion->Result( v.slot, v.generation, first ) )
+            {
+                v.pathTarget = v.pathApplied = first;
+                v.usePath = true;
+                v.awaitPath = false;
+            }
+            else if ( ++v.awaitBlocks * block < int( 0.06f * float( m_config.sampleRate ) ) ) return;
+            else v.awaitPath = false;
         }
 
         if ( v.params.attached )

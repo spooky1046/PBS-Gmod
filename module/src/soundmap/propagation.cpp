@@ -51,11 +51,10 @@ namespace pbs::soundmap
         {
             if ( excessUnits <= 0.0f ) return 0.0f;
             constexpr float kCap[ 3 ] = { 25.0f, 30.0f, 35.0f };
-            constexpr float kPer90[ 3 ] = { 3.0f, 6.0f, 12.0f };
             const float lambda = kSpeedOfSound / kBandHz[ band ];
             const float n = 2.0f * excessUnits * kMetresPerUnit / lambda;
             const float edge = std::min( kCap[ band ], 10.0f * std::log10( 1.0f + 20.0f * n ) );
-            return std::min( edge, kPer90[ band ] * std::max( 0.0f, turnDegrees ) / 90.0f );
+            return std::min( edge, TurnLossCapDb( turnDegrees, band ) );
         }
     }
 

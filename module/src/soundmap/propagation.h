@@ -29,6 +29,17 @@ namespace pbs::soundmap
     // The centre frequencies of the three bands everything in PBS works in.
     constexpr float kBandHz[ 3 ] = { 400.0f, 2500.0f, 10000.0f };
 
+    // The most a turn of `degrees` round a corner or through an opening costs, per band: 3 / 6 /
+    // 12 dB per 90 degrees. An edge alone (Maekawa) costs 5 dB right at the shadow line and 12+ dB
+    // a step past it, while real walls also reflect sound round corners: "almost as loud but
+    // duller" (the player's answer). Applied to the sound map's ways and to bending round nearby
+    // corners alike. The values are a hypothesis to tune by ear.
+    inline float TurnLossCapDb( float degrees, int band )
+    {
+        constexpr float kPer90[ 3 ] = { 3.0f, 6.0f, 12.0f };
+        return kPer90[ band ] * ( degrees > 0.0f ? degrees : 0.0f ) / 90.0f;
+    }
+
     struct Way
     {
         Vec3 from;                   // the last opening's point on the way: where it seems to come from

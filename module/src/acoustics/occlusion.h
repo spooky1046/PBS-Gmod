@@ -212,6 +212,7 @@ namespace pbs
         std::atomic<double> m_maxPassMs{ 0.0 };
         std::atomic<int> m_active{ 0 };
         std::atomic<bool> m_worldFlag{ false };
+        bool m_newSource = false;   // guarded by m_mutex: a sound started, run a pass now
 
         std::shared_ptr<const soundmap::SoundMap> m_soundMap;   // guarded by m_mutex
         std::vector<float> m_doorOpen;                          // guarded by m_mutex

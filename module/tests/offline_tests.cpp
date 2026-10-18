@@ -1709,7 +1709,14 @@ static void TestBending( Rig& rig, SoundId noise )
     const double low = Db( r.bend[ 0 ] ), mid = Db( r.bend[ 1 ] ), high = Db( r.bend[ 2 ] );
     const float edge = std::sqrt( ( r.bendFrom.x - 108 ) * ( r.bendFrom.x - 108 ) + ( r.bendFrom.y - 64 ) * ( r.bendFrom.y - 64 ) );
     Check( r.occlusion < 0.2f && r.bent, "a sound behind the wall next to a doorway has a way round" );
-    Check( low > mid && mid > high && low > -14.0 && low < -6.0 && high > -26.0, Fmt( "bending round the edge costs %.1f / %.1f / %.1f dB (low / mid / high): bass bends more easily", low, mid, high ) );
+    // Round the edge by a small turn (about 17 degrees here): at most 3 / 6 / 12 dB per 90 degrees
+    // of turn (PBS 2), so no step at the shadow line; the treble still loses the most.
+    Check( low >= mid && mid > high && low > -2.0 && high > -6.0 && high < -0.5, Fmt( "bending round the edge costs %.1f / %.1f / %.1f dB (low / mid / high): a small turn, a little, the treble most", low, mid, high ) );
+    // Deeper behind the wall (the way turns more): more loss, the treble the most.
+    const DirectPath deep = occ.Compute( { -200, 300, 0 }, { 300, 300, 0 } );
+    if ( deep.bent )
+        Check( Db( deep.bend[ 2 ] ) < high && Db( deep.bend[ 2 ] ) < Db( deep.bend[ 0 ] ) - 3.0,
+            Fmt( "a sharper turn costs more: %.1f / %.1f / %.1f dB", Db( deep.bend[ 0 ] ), Db( deep.bend[ 1 ] ), Db( deep.bend[ 2 ] ) ) );
     Check( edge < 40.0f, Fmt( "it comes round the doorway's edge (%.0f units from it)", edge ) );
     OcclusionSettings off;
     off.bending = false;
@@ -1742,6 +1749,39 @@ static void TestBending( Rig& rig, SoundId noise )
     const auto sideBend = measure( true, { -200, 250, 0 }, { 300, 250, 0 } ), sideWall = measure( false, { -200, 250, 0 }, { 300, 250, 0 } );
     const double lean = ( sideBend.second - sideBend.first ) - ( sideWall.second - sideWall.first );
     Check( lean > 1.0, Fmt( "and it is heard from the doorway's side (%.1f dB more to the right)", lean ) );
+    // A sound that starts behind the corner is heard round it from its first moment: it waits for
+    // the occlusion thread's first result instead of starting muffled (grenades, round 9 feedback).
+    {
+        rig.engine.GetOcclusion()->SetSettings( OcclusionSettings{} );
+        rig.engine.GetOcclusion()->SetWorld( DoorwayWorld(), { Concrete() } );
+        ListenerState l;
+        l.position = { -200, 100, 0 };
+        rig.engine.SetListener( l );
+        for ( int i = 0; i < 4; i++ ) { rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 20 ) ); }
+        PlayParams p; p.sound = noise; p.position = { 300, 100, 0 }; p.loop = true; p.level = 75;
+        VoiceHandle h = rig.engine.Play( p );
+        std::vector<float> out;
+        for ( int i = 0; i < 40; i++ )   // 0.4 s in 10 ms steps, in about real time
+        {
+            const auto part = rig.Render( 0.01f );
+            out.insert( out.end(), part.begin(), part.end() );
+            std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
+        }
+        rig.engine.Stop( h, 0.0f );
+        rig.Render( 0.05f );
+        size_t onset = 0;
+        while ( onset < out.size() / 2 && std::fabs( out[ onset * 2 ] ) < 1e-6f && std::fabs( out[ onset * 2 + 1 ] ) < 1e-6f ) onset++;
+        const size_t w = size_t( rig.rate / 10 );   // 100 ms
+        auto energy = [ & ]( size_t from )
+        {
+            double e = 0.0;
+            for ( size_t i = from; i < from + w && i < out.size() / 2; i++ ) e += double( out[ i * 2 ] ) * out[ i * 2 ] + double( out[ i * 2 + 1 ] ) * out[ i * 2 + 1 ];
+            return 10.0 * std::log10( std::max( 1e-20, e ) );
+        };
+        const double first = energy( onset ), later = energy( onset + 2 * w );
+        Check( later - first < 2.0 && double( onset ) / rig.rate < 0.08, Fmt( "a sound starting behind the corner: its first 0.1 s is %.1f dB under its steady level (it starts %.0f ms late, waiting for its way round)",
+            later - first, 1000.0 * double( onset ) / rig.rate ) );
+    }
     rig.engine.GetOcclusion()->SetSettings( OcclusionSettings{} );
     rig.engine.GetOcclusion()->ClearWorld();
 }

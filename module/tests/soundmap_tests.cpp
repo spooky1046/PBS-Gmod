@@ -731,6 +731,25 @@ namespace
         // A pure tone of amplitude 0.126 in each ear: energy n * 0.126^2 / 2.
         const double expected = 10.0 * std::log10( double( toneOnly.size() ) * 0.126 * 0.126 / 2.0 );
         Check( std::fabs( TotalDb( toneOnly ) - expected ) < 0.5, Fmt( "with the ringing tone on, the silence holds only the tone (%.2f dB from a pure tone)", TotalDb( toneOnly ) - expected ) );
+
+        // Respawning ends it: hearing back over half a second, the tone gone.
+        {
+            const VoiceHandle h3 = rig.engine.Play( p );
+            rig.Render( 0.5f );
+            const auto ref = rig.Render( 0.5f );
+            DeafParams big;
+            big.silence = 4.0f;
+            big.recovery = 15.0f;
+            rig.engine.Deafen( big );
+            rig.Render( 1.0f );
+            rig.engine.EndDeafness( 0.5f );
+            rig.Render( 0.7f );
+            const auto restored = rig.Render( 0.5f );
+            rig.engine.Stop( h3, 0.0f );
+            rig.Render( 0.1f );
+            Check( std::fabs( TotalDb( restored ) - TotalDb( ref ) ) < 1.0 && rig.engine.Hearing() > 0.999f,
+                Fmt( "respawning ends the deafness: 0.7 s later it is back within %.2f dB, tone gone", std::fabs( TotalDb( restored ) - TotalDb( ref ) ) ) );
+        }
         rig.engine.Shutdown();
     }
 

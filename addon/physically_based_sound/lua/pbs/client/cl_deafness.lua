@@ -66,4 +66,13 @@ function Deafness.Close( intensity )
 	Deafness.Start( 1 + k, 3 + 2 * k )
 end
 
+-- Respawning ends it (the player's round 9 feedback): hearing back over half a second.
+gameevent.Listen( "player_spawn" )
+hook.Add( "player_spawn", "pbs_deafness", function( data )
+	local me = LocalPlayer()
+	if ( !IsValid( me ) or data.userid != me:UserID() ) then return end
+	-- Nothing happens when you aren't deaf; voice chat follows hearing back (VoiceThink).
+	if ( PBS.engineReady and PBS.module and PBS.module.Undeafen ) then PBS.module.Undeafen( 0.5 ) end
+end )
+
 hook.Add( "ShutDown", "pbs_deafness", Restore )

@@ -175,6 +175,8 @@ namespace pbs
         void EarRing( float intensity, float tone = 1.0f );
         // Deafness (milestone 5). A new blast while deaf keeps whichever leaves you deaf longer.
         void Deafen( const DeafParams& params );
+        // Ends a deafness early (respawned): hearing back over fadeSeconds.
+        void EndDeafness( float fadeSeconds = 0.5f );
         // How much you hear right now, 0..1 (voice chat follows it in Lua). Any thread.
         float Hearing() const { return m_hearingShared.load( std::memory_order_relaxed ); }
         // People and NPCs near you, for bodyBlock. Game thread, once a frame.
@@ -312,6 +314,8 @@ namespace pbs
         std::atomic<bool> m_listenerInWaterShared{ false };
         DeafParams m_deaf;                // the current deafness
         bool m_deafActive = false;
+        bool m_deafEnding = false;        // ending early
+        float m_deafEndRate = 0.0f, m_deafEndProgress = 0.0f;
         float m_windState[ 4 ] = {};      // wind noise filters, per ear
         uint32_t m_windSeed = 12345u;
         float m_windGust = 0.0f;

@@ -182,7 +182,12 @@ namespace pbs
         std::lock_guard<std::mutex> lock( m_mutex );
         if ( slot >= m_inputs.size() ) return;
         SourceInput& in = m_inputs[ slot ];
-        if ( in.generation != generation ) m_slots[ slot ].valid = false;
+        if ( in.generation != generation )
+        {
+            m_slots[ slot ].valid = false;
+            m_newSource = true;   // a new sound: a pass now, not at the next tick (it may be waiting for it)
+            m_cv.notify_all();
+        }
         in.active = true;
         in.generation = generation;
         in.position = position;
@@ -555,10 +560,21 @@ namespace pbs
             excess[ 0 ] = Length( p - listener ) + Length( q - p ) - Length( q - listener );
             excess[ 1 ] = Length( q - p ) + Length( source - q ) - Length( source - p );
         }
+        // How sharply the way turns at each corner (source -> corner -> listener), degrees.
+        auto turn = []( Vec3 from, Vec3 at, Vec3 to )
+        {
+            const Vec3 a = at - from, b = to - at;
+            const float la = Length( a ), lb = Length( b );
+            if ( la < 1e-3f || lb < 1e-3f ) return 0.0f;
+            return std::acos( std::clamp( Dot( a, b ) / ( la * lb ), -1.0f, 1.0f ) ) * 57.29578f;
+        };
+        const float turn0 = two ? turn( q, p, listener ) : turn( source, p, listener );
+        const float turn1 = two ? turn( source, q, p ) : 0.0f;
         for ( int k = 0; k < 3; k++ )
         {
-            float db = EdgeLossDb( UnitsToMetres( excess[ 0 ] ), kBandHz[ k ] );
-            if ( two ) db = std::min( 40.0f, db + EdgeLossDb( UnitsToMetres( excess[ 1 ] ), kBandHz[ k ] ) );
+            // Each edge: diffraction by the detour, at most the turn's cap (no step at the shadow line).
+            float db = std::min( EdgeLossDb( UnitsToMetres( excess[ 0 ] ), kBandHz[ k ] ), soundmap::TurnLossCapDb( turn0, k ) );
+            if ( two ) db = std::min( 40.0f, db + std::min( EdgeLossDb( UnitsToMetres( excess[ 1 ] ), kBandHz[ k ] ), soundmap::TurnLossCapDb( turn1, k ) ) );
             r.bend[ k ] = std::pow( 10.0f, -db / 20.0f );
         }
         r.bendFrom = p;
@@ -649,7 +665,8 @@ namespace pbs
             {
                 std::unique_lock<std::mutex> lock( m_mutex );
                 const auto wait = std::chrono::duration<double>( 1.0 / double( m_settings.rateHz ) );
-                m_cv.wait_for( lock, wait, [ this ] { return m_stop; } );
+                m_cv.wait_for( lock, wait, [ this ] { return m_stop || m_newSource; } );
+                m_newSource = false;
                 if ( m_stop ) return;
                 s = { m_world, m_materials, m_objects, m_settings, m_grateMaterial, m_soundMap, m_doorOpen };
                 listener = m_listener;
