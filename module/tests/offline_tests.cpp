@@ -1433,7 +1433,8 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     Check( open - cabin > 10.0 && std::fabs( inside - insideOpen ) < 0.5, Fmt( "in a closed vehicle, a sound outside is %.1f dB quieter; one inside the vehicle stays (%.1f dB)", open - cabin, inside - insideOpen ) );
     rig.engine.GetOcclusion()->ClearWorld();
 
-    // Ear ringing: the bang first, then near-silence under a tone, then a slow return.
+    // Ear ringing (PBS 2 deafness through the older call: a full blast is 4 s of silence and 15 s
+    // back): the bang first, then near-silence under a tone, then a slow return.
     rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; s.ringToneLevel = 0.0f; } );   // tone checked on its own below
     ListenerState l;
     rig.engine.SetListener( l );
@@ -1446,24 +1447,24 @@ static void TestWaterCabinRinging( Rig& rig, SoundId noise )
     rig.Render( 0.45f );
     const auto silent = rig.Render( 0.5f );   // 0.6 - 1.1 s
     const float ringing = rig.engine.Stats().ring;
-    rig.Render( 3.0f );
-    const auto returning = rig.Render( 0.5f );   // 4.6 - 5.1 s
-    rig.Render( 7.0f );
-    const auto after = rig.Render( 0.3f );   // 12 s
+    rig.Render( 9.0f );
+    const auto returning = rig.Render( 0.5f );   // 10.1 - 10.6 s: 6 s into the return
+    rig.Render( 9.0f );
+    const auto after = rig.Render( 0.3f );   // 19.6 s: back
     rig.engine.Stop( h, 0.0f );
     const double b0 = Db( Rms( before, 0 ) );
     Check( std::fabs( Db( Rms( bang, 0 ) ) - b0 ) < 1.0, Fmt( "the bang itself is heard first, untouched (%.1f dB in the first 0.15 s)", Db( Rms( bang, 0 ) ) - b0 ) );
     Check( b0 - Db( Rms( silent, 0 ) ) > 20.0 && ringing > 0.9f, Fmt( "then everything drops very quiet (%.1f dB down)", b0 - Db( Rms( silent, 0 ) ) ) );
     const double back = b0 - Db( Rms( returning, 0 ) );
-    Check( back > 2.0 && back < b0 - Db( Rms( silent, 0 ) ) - 10.0, Fmt( "and comes back gradually (%.1f dB down after 5 s)", back ) );
-    Check( std::fabs( Db( Rms( after, 0 ) ) - b0 ) < 1.0, Fmt( "after 12 s it has passed (%.1f dB)", Db( Rms( after, 0 ) ) - b0 ) );
+    Check( back > 2.0 && back < b0 - Db( Rms( silent, 0 ) ) - 10.0, Fmt( "and comes back gradually (%.1f dB down after 10 s)", back ) );
+    Check( std::fabs( Db( Rms( after, 0 ) ) - b0 ) < 1.0, Fmt( "after 19.6 s it has passed (%.1f dB)", Db( Rms( after, 0 ) ) - b0 ) );
     rig.Settings( []( EngineSettings& s ) { s.airAbsorption = false; } );
     rig.engine.EarRing( 1.0f );
     rig.Render( 0.5f );
     const auto toneOnly = rig.Render( 0.3f );
     const double tonePeak = PeakAbs( toneOnly );
     Check( tonePeak > 0.01 && tonePeak <= 0.1265, Fmt( "the tone alone peaks at %.3f, under the -18 dBFS cap (0.126)", tonePeak ) );
-    rig.Render( 12.0f );
+    rig.Render( 20.0f );
 }
 
 // Round 8 real-life effects: the blast thump, the ground effect, wind, a blast's deafness (no
@@ -1541,7 +1542,7 @@ static void TestRealLifeEffects( Rig& rig, SoundId noise )
         const auto quiet = rig.Render( 0.3f );   // still deaf, nothing playing: no tone
         const double down = Db( Rms( before, 0 ) ) - Db( Rms( deaf, 0 ) );
         Check( down > 10.0 && PeakAbs( quiet ) < 1e-4, Fmt( "a blast's deafness: %.1f dB down, and no tone (peak %.6f)", down, PeakAbs( quiet ) ) );
-        rig.Render( 12.0f );
+        rig.Render( 15.0f );
     }
 
     // People in the way take a little treble; beside the line they don't.

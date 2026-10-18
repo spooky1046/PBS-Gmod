@@ -1,30 +1,116 @@
--- Settings window (plan A17): presets, sliders and switches for everything PBS does. Opens on a
--- key (F10 by default, test drop 5 feedback), with `pbs_menu`, and from the spawn menu
--- (Utilities > Physically Based Sound). Every control is a pbs_* console variable, so all of it
--- can also be set from the console.
+-- Settings window (PBS 2, milestone 6). Every option is declared once, below, with its label,
+-- help, cost, range and tab; the window (tabs, search, simple/advanced), "reset to defaults" and
+-- the presets are all built from that list, so nothing can be missing from one of them.
+-- Opens on a key (F10 by default), with `pbs_menu`, and from the spawn menu
+-- (Utilities > Physically Based Sound). Every control is a pbs_* console variable.
 
 local menuKey = CreateClientConVar( "pbs_menu_key", tostring( KEY_F10 ), true, false, "Key that opens the PBS settings window (a KEY_ number; F10 by default, 0 = none)." )
+local advanced = CreateClientConVar( "pbs_menu_advanced", "0", true, false, "Show the advanced options in the settings window.", 0, 1 )
+CreateClientConVar( "pbs_bake_prompt", "1", true, false, "Offer to bake the sound map on maps that don't have one yet.", 0, 1 )
 
 local Settings = {}
 PBS.Settings = Settings
 
--- Quality presets: more rays, bounces and updates cost more CPU on PBS's background threads,
--- never on the audio thread. High is the default. (Calibrating them on your friend's PC is M6.)
-local QUALITY = { "pbs_reverb_rays", "pbs_reverb_bounces", "pbs_reverb_duration", "pbs_reverb_rate", "pbs_occlusion_samples" }
+--
+-- The options. kind: check, slider, choice. cost: none, low, medium, high (with what it costs, from
+-- the perf tests). advanced: hidden unless "Show advanced" is on. server: the host's setting.
+--
+local TABS = {
+	{ id = "quick", title = "Quick", icon = "icon16/star.png" },
+	{ id = "travel", title = "Sound travel", icon = "icon16/arrow_switch.png" },
+	{ id = "reverb", title = "Reverb and echo", icon = "icon16/sound.png" },
+	{ id = "effects", title = "Real life", icon = "icon16/weather_clouds.png" },
+	{ id = "map", title = "Map and bake", icon = "icon16/map.png" },
+	{ id = "perf", title = "Performance", icon = "icon16/chart_bar.png" },
+	{ id = "compat", title = "Compatibility", icon = "icon16/plugin.png" },
+	{ id = "debug", title = "Debug", icon = "icon16/bug.png" },
+}
+
+local OPTIONS = {
+	-- Quick.
+	{ tab = "quick", section = "Strength", cvar = "pbs_volume", kind = "slider", label = "Volume", min = 0, max = 2, decimals = 2, help = "On top of the game's own volume.", cost = "none" },
+	{ tab = "quick", section = "Strength", cvar = "pbs_reverb_level", kind = "slider", label = "Reverb and echo", min = 0, max = 2, decimals = 2, help = "1 is the rooms' own level, 0 is none.", cost = "none" },
+	{ tab = "quick", section = "Strength", cvar = "pbs_occlusion_floor", kind = "slider", label = "Through walls", min = 0, max = 4, decimals = 2, help = "How much of a sound behind a wall still comes through when there is no way round it. 1 is the default.", cost = "none" },
+	{ tab = "quick", section = "Strength", cvar = "pbs_distance_scale", kind = "slider", label = "Distance", min = 0.5, max = 3, decimals = 2, help = "Above 1, everything carries further.", cost = "none" },
+	{ tab = "quick", section = "Strength", cvar = "pbs_doppler", kind = "slider", label = "Doppler", min = 0, max = 2, decimals = 2, help = "Pitch change of moving sounds. 0 is off.", cost = "none" },
+
+	-- Sound travel.
+	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion", kind = "check", label = "Walls block sound", cost = "medium", costText = "background thread, a few rays per sound" },
+	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion_thickness", kind = "check", label = "Thicker walls block more", cost = "low", costText = "one more ray per sound" },
+	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion_bend", kind = "check", label = "Sound bends round nearby corners", help = "Inside one room of the sound map, and everywhere on maps without one. Between rooms the sound map's doorways do it.", cost = "medium", costText = "background thread" },
+	{ tab = "travel", section = "Walls and corners", cvar = "pbs_props", kind = "check", label = "Props block sound", help = "Crates, barrels and contraption parts.", cost = "medium", costText = "rebuilt when props move; heavy with big contraptions" },
+	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion_samples", kind = "slider", label = "Rays per sound for walls", min = 1, max = 64, decimals = 0, advanced = true, cost = "medium", costText = "background thread, grows with the number" },
+	{ tab = "travel", section = "Distance", cvar = "pbs_speed_of_sound", kind = "choice", label = "Speed of sound", choices = { { "Off", 0 }, { "Far loud sounds (gunfire, explosions)", 1 }, { "Every sound", 2 } },
+		help = "A gun 343 m away is heard a second after its flash, like real thunder.", cost = "none" },
+	{ tab = "travel", section = "Distance", cvar = "pbs_air_absorption", kind = "check", label = "Far sounds lose their highs", cost = "none" },
+	{ tab = "travel", section = "Direction", cvar = "pbs_hrtf", kind = "check", label = "3D audio for headphones (HRTF)", help = "Direction, including above and below. Off plays every sound from the middle.", cost = "low", costText = "most of the ~1 ms of audio work per block" },
+	{ tab = "travel", section = "Direction", cvar = "pbs_emphasis_side", kind = "slider", label = "Stronger left/right", min = 0, max = 1, decimals = 2, help = "A sound to the side gets quieter in the far ear, up to 9 dB. 0 is natural.", cost = "none" },
+	{ tab = "travel", section = "Direction", cvar = "pbs_emphasis_height", kind = "slider", label = "Stronger above/below", min = 0, max = 1, decimals = 2, help = "Sounds above brighter, below duller, up to 6 dB. 0 is natural.", cost = "none" },
+	{ tab = "travel", section = "Without a sound map", cvar = "pbs_pathing", kind = "check", label = "Baked paths round corners (older)", help = "Only on maps without a sound map: Steam Audio's paths, baked per area as you play.", advanced = true, cost = "medium", costText = "a bake per area, then little" },
+	{ tab = "travel", section = "Without a sound map", cvar = "pbs_pathing_spacing", kind = "slider", label = "Paths: probe spacing (m)", min = 1, max = 10, decimals = 1, advanced = true, cost = "medium" },
+
+	-- Reverb and echo.
+	{ tab = "reverb", section = "Reverb", cvar = "pbs_reverb", kind = "check", label = "Reverb and echo", help = "With a sound map every room rings by itself: yours all round you, the next rooms from their doorways.", cost = "low", costText = "with a sound map: a few room reverbs on the audio thread" },
+	{ tab = "reverb", section = "Reverb", cvar = "pbs_reverb_loud", kind = "slider", label = "Reverb of very loud sounds", min = 0, max = 1, decimals = 2, help = "Explosions and gunshots: 1 treats them like any sound, lower is drier.", cost = "none" },
+	{ tab = "reverb", section = "Reverb", cvar = "pbs_reverb_recorded", kind = "check", label = "Less reverb on sounds that have their own echo", help = "Many weapon sounds have an echo recorded in; PBS backs off so the two don't stack.", cost = "none" },
+	{ tab = "reverb", section = "Far echo", cvar = "pbs_far_echo", kind = "slider", label = "Far echo", min = 0, max = 2, decimals = 2, help = "Gunfire and explosions echo back from distant buildings, cliffs and hills, seconds later and duller.", cost = "low", costText = "a few traces when you move 4 m" },
+	{ tab = "reverb", section = "Far echo", cvar = "pbs_far_horizon", kind = "slider", label = "Far echo from the horizon", min = 0, max = 2, decimals = 2, help = "Where the map is open sky to its edge, a faint rolling echo from beyond.", cost = "none" },
+	{ tab = "reverb", section = "Without a sound map", cvar = "pbs_reverb_rays", kind = "slider", label = "Simulated reverb: rays", min = 512, max = 16384, decimals = 0, advanced = true, cost = "high", costText = "background thread, 10 to 26 ms per update" },
+	{ tab = "reverb", section = "Without a sound map", cvar = "pbs_reverb_bounces", kind = "slider", label = "Simulated reverb: bounces", min = 8, max = 64, decimals = 0, advanced = true, cost = "high" },
+	{ tab = "reverb", section = "Without a sound map", cvar = "pbs_reverb_duration", kind = "slider", label = "Simulated reverb: length (s)", min = 0.5, max = 3, decimals = 1, advanced = true, cost = "medium" },
+	{ tab = "reverb", section = "Without a sound map", cvar = "pbs_reverb_rate", kind = "slider", label = "Simulated reverb: updates per second", min = 1, max = 30, decimals = 0, advanced = true, cost = "high" },
+	{ tab = "reverb", section = "Without a sound map", cvar = "pbs_reverb_spots", kind = "check", label = "Reverb from where loud sounds are (experimental)", advanced = true, cost = "high", costText = "about 10 ms of background CPU per place" },
+
+	-- Real life.
+	{ tab = "effects", section = "Deafness", cvar = "pbs_ear_ringing", kind = "check", label = "Deaf when hurt by a blast", help = "Silence under a ringing tone, 2 s for a small blast up to 4 s really close, then hearing comes back over 5 to 15 s, the bass first.", cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_deafness", kind = "check", label = "Deaf for a moment after a close blast that doesn't hurt", help = "1 to 2 s of silence, back over 3 to 5 s.", cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_silence", kind = "slider", label = "How long the silence lasts", min = 0.5, max = 2, decimals = 2, help = "x1 is the times above.", cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_return", kind = "slider", label = "How long hearing takes to come back", min = 0.5, max = 2, decimals = 2, cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_ring_tone", kind = "slider", label = "Ringing tone", min = 0, max = 1, decimals = 2, help = "0 is no tone, only the silence.", cost = "none" },
+	{ tab = "effects", section = "Deafness", cvar = "pbs_deaf_voice", kind = "check", label = "Voice chat goes silent too", cost = "none" },
+	{ tab = "effects", section = "Explosions", cvar = "pbs_blast_bass", kind = "slider", label = "Explosion bass (dB)", min = 0, max = 12, decimals = 1, cost = "none" },
+	{ tab = "effects", section = "Explosions", cvar = "pbs_blast_thump", kind = "slider", label = "Explosion thump", min = 0, max = 1, decimals = 2, help = "The pressure wave: a low thump with the bang.", cost = "low", costText = "one extra sound per explosion" },
+	{ tab = "effects", section = "Outdoors and people", cvar = "pbs_ground_effect", kind = "slider", label = "Ground effect", min = 0, max = 1, decimals = 2, help = "Over grass, dirt, sand and snow, far sounds lose some middle tones.", cost = "low", costText = "one trace when a far sound starts" },
+	{ tab = "effects", section = "Outdoors and people", cvar = "pbs_muzzle", kind = "slider", label = "Gun direction", min = 0, max = 1, decimals = 2, help = "A gun is louder and brighter in front of the barrel than behind the shooter.", cost = "none" },
+	{ tab = "effects", section = "Outdoors and people", cvar = "pbs_body_block", kind = "slider", label = "People block sound", min = 0, max = 1, decimals = 2, help = "Players and NPCs in the way take a little treble.", cost = "low", costText = "audio thread, under 0.1 ms per block" },
+	{ tab = "effects", section = "Moving", cvar = "pbs_wind", kind = "slider", label = "Wind when moving fast", min = 0, max = 1, decimals = 2, cost = "low", costText = "audio thread, a few microseconds per block" },
+	{ tab = "effects", section = "Moving", cvar = "pbs_vehicle_muffle", kind = "slider", label = "Closed vehicles muffle outside", min = 0, max = 1, decimals = 2, cost = "none" },
+	{ tab = "effects", section = "Bullets", cvar = "pbs_nearmiss", kind = "check", label = "Bullets crack and whizz past", help = "For everyone on the server.", server = true, cost = "low", costText = "on the host: a little maths per bullet" },
+	{ tab = "effects", section = "Bullets", cvar = "pbs_nearmiss_hear", kind = "check", label = "Hear bullets crack and whizz past", cost = "none" },
+	{ tab = "effects", section = "Bullets", cvar = "pbs_compat_m9k_nearmiss", kind = "check", label = "Replace M9K's own bullet whizz", advanced = true, cost = "none" },
+
+	-- Map and bake (with the status panel built below).
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_quality", kind = "choice", label = "Bake detail", choices = { { "Coarse (32-unit cubes, fastest)", 0 }, { "Normal (24)", 1 }, { "Fine (16, finds narrow vents; slower)", 2 } }, cost = "none", costText = "a longer bake, once per map" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_prompt", kind = "check", label = "Offer to bake on maps without a sound map", cost = "none" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_show_rooms", kind = "check", label = "Show the rooms and doorways", help = "Doorways as coloured panes (orange: with a door), the room you are in as a box.", cost = "medium", costText = "drawing, only while on" },
+	{ tab = "map", section = "Map geometry", cvar = "pbs_map_auto", kind = "check", label = "Read each map's walls when it loads", advanced = true, cost = "low", costText = "a few seconds per map, saved" },
+
+	-- Compatibility.
+	{ tab = "compat", section = "Addons", cvar = "pbs_compat_epvc", kind = "check", label = "Proximity voice chat follows PBS", help = "With Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles.", cost = "low", costText = "one wall check per talker, 5 times a second" },
+	{ tab = "compat", section = "Addons", cvar = "pbs_compat_gwater2", kind = "check", label = "GWater2 water counts as water", cost = "low" },
+	{ tab = "compat", section = "Addons", cvar = "pbs_compat_mwbase", kind = "check", label = "MW Base guns", advanced = true, cost = "none" },
+	{ tab = "compat", section = "Server", cvar = "pbs_impacts", kind = "check", label = "Physics impacts as loud as they hit", server = true, cost = "none" },
+	{ tab = "compat", section = "Server", cvar = "pbs_take_speech", kind = "check", label = "Take over NPC speech", help = "Lip sync and captions keep working.", server = true, cost = "none" },
+	{ tab = "compat", section = "Server", cvar = "pbs_relay", kind = "check", label = "Send game sounds to players running PBS", server = true, advanced = true, cost = "low" },
+
+	-- Debug.
+	{ tab = "debug", section = "Debug", cvar = "pbs_debug", kind = "check", label = "Debug overlay", help = "Engine, sound map and timing numbers at the top left.", cost = "low", costText = "about 0.1 ms a frame while shown" },
+}
+Settings.OPTIONS = OPTIONS
+
+-- Presets (Quick tab): what each sets. "Light" for weak PCs.
 local PRESETS = {
-	{ name = "Low", values = { 1024, 32, 1.5, 4, 8 } },
-	{ name = "Medium", values = { 2048, 48, 2, 5, 12 } },
-	{ name = "High", values = { 4096, 64, 3, 6, 16 } },
-	{ name = "Ultra", values = { 8192, 64, 3, 8, 32 } },
-	{ name = "Max", values = { 16384, 64, 3, 10, 48 } },
+	{ name = "Light", values = { pbs_occlusion_samples = 8, pbs_bake_quality = 0, pbs_reverb_rays = 1024, pbs_reverb_bounces = 32, pbs_reverb_duration = 1.5, pbs_reverb_rate = 4 } },
+	{ name = "Balanced", values = { pbs_occlusion_samples = 16, pbs_bake_quality = 1, pbs_reverb_rays = 4096, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 6 } },
+	{ name = "Detailed", values = { pbs_occlusion_samples = 32, pbs_bake_quality = 2, pbs_reverb_rays = 8192, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 8 } },
 }
 
 function Settings.CurrentPreset()
 	for _, p in ipairs( PRESETS ) do
 		local same = true
-		for i, name in ipairs( QUALITY ) do
+		for name, value in pairs( p.values ) do
 			local c = GetConVar( name )
-			if ( !c or math.abs( c:GetFloat() - p.values[ i ] ) > 1e-3 ) then same = false break end
+			if ( !c or math.abs( c:GetFloat() - value ) > 1e-3 ) then same = false break end
 		end
 		if ( same ) then return p.name end
 	end
@@ -34,23 +120,26 @@ end
 function Settings.ApplyPreset( name )
 	for _, p in ipairs( PRESETS ) do
 		if ( p.name == name ) then
-			for i, cvar in ipairs( QUALITY ) do RunConsoleCommand( cvar, tostring( p.values[ i ] ) ) end
+			for cvar, value in pairs( p.values ) do RunConsoleCommand( cvar, tostring( value ) ) end
 		end
 	end
 end
 
--- Everything "Reset to defaults" puts back (saved client settings only).
-local RESETTABLE = {
-	"pbs_enable", "pbs_volume", "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_speed_of_sound", "pbs_distance_scale",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_ear_ringing", "pbs_vehicle_muffle", "pbs_compat_epvc", "pbs_occlusion", "pbs_occlusion_thickness", "pbs_occlusion_bend", "pbs_occlusion_samples", "pbs_occlusion_floor",
-	"pbs_reverb", "pbs_reverb_level", "pbs_reverb_recorded", "pbs_reverb_rays", "pbs_reverb_bounces", "pbs_reverb_duration", "pbs_reverb_rate",
-	"pbs_pathing", "pbs_pathing_spacing", "pbs_props", "pbs_reverb_spots", "pbs_map_auto", "pbs_debug", "pbs_menu_key",
-	"pbs_reverb_loud", "pbs_blast_bass", "pbs_blast_thump", "pbs_deafness", "pbs_wind", "pbs_body_block", "pbs_ground_effect", "pbs_muzzle",
-	"pbs_nearmiss_hear", "pbs_compat_m9k_nearmiss", "pbs_compat_gwater2", "pbs_far_echo", "pbs_far_horizon",
-}
+-- Everything "reset" puts back: every option of the list (the host's only for the host), and the
+-- few outside it.
+function Settings.Reset()
+	local names = { "pbs_enable", "pbs_ab", "pbs_menu_key", "pbs_menu_advanced" }
+	for _, o in ipairs( OPTIONS ) do
+		if ( !o.server or Settings.CanChangeServer() ) then names[ #names + 1 ] = o.cvar end
+	end
+	for _, name in ipairs( names ) do
+		local c = GetConVar( name )
+		if ( c ) then RunConsoleCommand( name, c:GetDefault() ) end
+	end
+end
 
 -- Settings that live on the server: only the host (or an admin) can change them.
-local function CanChangeServer()
+function Settings.CanChangeServer()
 	local ply = LocalPlayer()
 	return game.SinglePlayer() or ( IsValid( ply ) and ( ply:IsListenServerHost() or ply:IsSuperAdmin() ) )
 end
@@ -58,14 +147,17 @@ end
 --
 -- Building blocks.
 --
-local function Note( parent, text )
+local TEXT, NOTE = Color( 30, 30, 30 ), Color( 90, 90, 90 )
+local COST_COLOR = { none = Color( 90, 140, 90 ), low = Color( 60, 140, 60 ), medium = Color( 190, 130, 20 ), high = Color( 200, 60, 50 ) }
+
+local function Note( parent, text, indent )
 	local l = vgui.Create( "DLabel", parent )
 	l:SetText( text )
 	l:SetWrap( true )
 	l:SetAutoStretchVertical( true )
-	l:SetTextColor( Color( 90, 90, 90 ) )
+	l:SetTextColor( NOTE )
 	l:Dock( TOP )
-	l:DockMargin( 24, 0, 8, 8 )
+	l:DockMargin( indent or 24, 0, 8, 6 )
 	return l
 end
 
@@ -73,51 +165,64 @@ local function Heading( parent, text )
 	local l = vgui.Create( "DLabel", parent )
 	l:SetText( text )
 	l:SetFont( "DermaDefaultBold" )
-	l:SetTextColor( Color( 30, 30, 30 ) )
+	l:SetTextColor( TEXT )
 	l:Dock( TOP )
-	l:DockMargin( 4, 10, 4, 4 )
+	l:DockMargin( 4, 12, 4, 4 )
 	return l
 end
 
--- What an option costs, from the benchmark (pbs_benchmark, High preset): the audio itself is about
--- 1 ms of work per 21 ms block; the wall checks and the reverb run on background threads, so a
--- heavy setting there makes those updates slower, never the sound choppy.
-local COST_COLOR = { none = Color( 90, 140, 90 ), low = Color( 60, 140, 60 ), medium = Color( 190, 130, 20 ), high = Color( 200, 60, 50 ) }
-local function Cost( parent, level, text )
+local function Cost( parent, o )
+	if ( !o.cost ) then return end
 	local l = vgui.Create( "DLabel", parent )
-	l:SetText( "Cost: " .. level .. ( text and ( ", " .. text ) or "" ) )
+	l:SetText( "Cost: " .. o.cost .. ( o.costText and ( ", " .. o.costText ) or "" ) )
 	l:SetWrap( true )
 	l:SetAutoStretchVertical( true )
-	l:SetTextColor( COST_COLOR[ level ] or COST_COLOR.medium )
+	l:SetTextColor( COST_COLOR[ o.cost ] or COST_COLOR.medium )
 	l:Dock( TOP )
-	l:DockMargin( 24, -6, 8, 8 )
-	return l
+	l:DockMargin( 24, -4, 8, 8 )
 end
 
-local function Check( parent, label, cvar, help, server )
-	local c = vgui.Create( "DCheckBoxLabel", parent )
-	c:SetText( label .. ( server and " (host only)" or "" ) )
-	c:SetTextColor( Color( 30, 30, 30 ) )
-	c:SetConVar( cvar )
-	c:Dock( TOP )
-	c:DockMargin( 4, 4, 4, 2 )
-	if ( server and !CanChangeServer() ) then c:SetEnabled( false ) end
-	if ( help ) then Note( parent, help ) end
-	return c
-end
-
-local function Slider( parent, label, cvar, min, max, decimals, help )
-	local s = vgui.Create( "DNumSlider", parent )
-	s:SetText( label )
-	s:SetMin( min )
-	s:SetMax( max )
-	s:SetDecimals( decimals )
-	s:SetConVar( cvar )
-	s:SetDark( true )
-	s:Dock( TOP )
-	s:DockMargin( 4, 2, 4, 0 )
-	if ( help ) then Note( parent, help ) end
-	return s
+-- One option's control, its help and its cost.
+local function Control( parent, o, prefix )
+	local label = ( prefix or "" ) .. o.label .. ( o.server and " (host only)" or "" )
+	if ( o.kind == "check" ) then
+		local c = vgui.Create( "DCheckBoxLabel", parent )
+		c:SetText( label )
+		c:SetTextColor( TEXT )
+		c:SetConVar( o.cvar )
+		c:Dock( TOP )
+		c:DockMargin( 4, 4, 4, 2 )
+		if ( o.server and !Settings.CanChangeServer() ) then c:SetEnabled( false ) end
+	elseif ( o.kind == "slider" ) then
+		local s = vgui.Create( "DNumSlider", parent )
+		s:SetText( label )
+		s:SetMin( o.min )
+		s:SetMax( o.max )
+		s:SetDecimals( o.decimals or 2 )
+		s:SetConVar( o.cvar )
+		s:SetDark( true )
+		s:Dock( TOP )
+		s:DockMargin( 4, 2, 4, 0 )
+	elseif ( o.kind == "choice" ) then
+		local row = vgui.Create( "DPanel", parent )
+		row:SetPaintBackground( false )
+		row:Dock( TOP )
+		row:SetTall( 24 )
+		row:DockMargin( 4, 4, 4, 2 )
+		local l = vgui.Create( "DLabel", row )
+		l:SetText( label )
+		l:SetTextColor( TEXT )
+		l:Dock( LEFT )
+		l:SetWide( 200 )
+		local combo = vgui.Create( "DComboBox", row )
+		combo:Dock( FILL )
+		combo:DockMargin( 0, 0, 120, 0 )
+		local current = GetConVar( o.cvar ) and GetConVar( o.cvar ):GetFloat() or 0
+		for _, choice in ipairs( o.choices ) do combo:AddChoice( choice[ 1 ], choice[ 2 ], math.abs( choice[ 2 ] - current ) < 1e-3 ) end
+		combo.OnSelect = function( _, _, _, value ) RunConsoleCommand( o.cvar, tostring( value ) ) end
+	end
+	if ( o.help ) then Note( parent, o.help ) end
+	Cost( parent, o )
 end
 
 local function Page( sheet, title, icon )
@@ -127,216 +232,227 @@ local function Page( sheet, title, icon )
 	return scroll
 end
 
+-- A tab's options, by section in the list's order.
+local function FillTab( p, tab )
+	local section
+	for _, o in ipairs( OPTIONS ) do
+		if ( o.tab == tab and ( !o.advanced or advanced:GetBool() ) ) then
+			if ( o.section != section ) then section = o.section Heading( p, section ) end
+			Control( p, o )
+		end
+	end
+end
+
+local function Button( parent, label, fn, wide )
+	local b = vgui.Create( "DButton", parent )
+	b:SetText( label )
+	b:Dock( LEFT )
+	b:SetWide( wide or 150 )
+	b:DockMargin( 4, 0, 4, 0 )
+	b.DoClick = fn
+	return b
+end
+
+local function Row( parent )
+	local row = vgui.Create( "DPanel", parent )
+	row:SetPaintBackground( false )
+	row:Dock( TOP )
+	row:SetTall( 28 )
+	row:DockMargin( 0, 4, 0, 4 )
+	return row
+end
+
+local function LiveLabel( parent, think )
+	local l = vgui.Create( "DLabel", parent )
+	l:SetWrap( true )
+	l:SetAutoStretchVertical( true )
+	l:SetTextColor( TEXT )
+	l:Dock( TOP )
+	l:DockMargin( 4, 8, 4, 8 )
+	local nextUpdate = 0
+	l.Think = function()
+		if ( RealTime() < nextUpdate ) then return end
+		nextUpdate = RealTime() + 0.5
+		l:SetText( think() )
+	end
+	l:SetText( think() )
+	return l
+end
+
 --
 -- The window.
 --
-function Settings.Open()
+function Settings.Open( search )
 	if ( IsValid( Settings.window ) ) then Settings.window:Remove() end
 	local f = vgui.Create( "DFrame" )
 	Settings.window = f
 	f:SetTitle( "Physically Based Sound " .. ( PBS.VERSION or "" ) .. "   (" .. string.upper( input.GetKeyName( menuKey:GetInt() ) or "pbs_menu" ) .. " to close)" )
-	f:SetSize( math.min( 640, ScrW() - 40 ), math.min( 620, ScrH() - 40 ) )
+	f:SetSize( math.min( 680, ScrW() - 40 ), math.min( 660, ScrH() - 40 ) )
 	f:Center()
 	f:MakePopup()
 	f:SetKeyboardInputEnabled( true )
 
-	local sheet = vgui.Create( "DPropertySheet", f )
+	-- Top: search and the advanced switch.
+	local top = vgui.Create( "DPanel", f )
+	top:SetPaintBackground( false )
+	top:Dock( TOP )
+	top:SetTall( 26 )
+	top:DockMargin( 0, 0, 0, 4 )
+	local find = vgui.Create( "DTextEntry", top )
+	find:Dock( LEFT )
+	find:SetWide( 260 )
+	find:SetPlaceholderText( "Search settings..." )
+	local adv = vgui.Create( "DCheckBoxLabel", top )
+	adv:SetText( "Show advanced options" )
+	adv:SetTextColor( color_white )
+	adv:SetConVar( "pbs_menu_advanced" )
+	adv:Dock( RIGHT )
+	adv:DockMargin( 8, 4, 4, 0 )
+	adv:SizeToContents()
+	adv.OnChange = function() timer.Simple( 0.05, function() if ( IsValid( f ) ) then Settings.Open( find:GetValue() ) end end ) end
+
+	local body = vgui.Create( "DPanel", f )
+	body:SetPaintBackground( false )
+	body:Dock( FILL )
+
+	local sheet = vgui.Create( "DPropertySheet", body )
 	sheet:Dock( FILL )
+	local results = vgui.Create( "DScrollPanel", body )
+	results:Dock( FILL )
+	results:SetVisible( false )
+	results:DockPadding( 8, 4, 8, 8 )
 
-	-- Sound.
-	local p = Page( sheet, "Sound", "icon16/sound.png" )
-	Check( p, "Physically Based Sound on", "pbs_enable", "Off plays the normal game sound." )
-	Heading( p, "Quality preset" )
-	local combo = vgui.Create( "DComboBox", p )
-	combo:Dock( TOP )
-	combo:DockMargin( 4, 0, 300, 2 )
-	for _, preset in ipairs( PRESETS ) do combo:AddChoice( preset.name ) end
-	combo:SetValue( Settings.CurrentPreset() )
-	combo.OnSelect = function( _, _, value ) Settings.ApplyPreset( value ) end
-	Note( p, "How detailed the reverb and the wall checks are. Higher costs more CPU on background threads; the sound itself never waits for it. Custom means you changed the Quality tab." )
-	Heading( p, "Strength" )
-	Slider( p, "Volume", "pbs_volume", 0, 2, 2, "On top of the game's own volume." )
-	Slider( p, "Reverb and echo", "pbs_reverb_level", 0, 2, 2, "1 is the default (a little under the physical level), 0 is none." )
-	Slider( p, "Through walls", "pbs_occlusion_floor", 0, 4, 2, "How much of a sound behind a wall still comes through. 0 is none, 1 the default." )
-	Slider( p, "Distance", "pbs_distance_scale", 0.5, 3, 2, "Above 1, everything carries further." )
-	Slider( p, "Doppler", "pbs_doppler", 0, 2, 2, "Pitch change of moving sounds. 0 is off." )
-	Heading( p, "Direction" )
-	Slider( p, "Stronger left/right", "pbs_emphasis_side", 0, 1, 2, "A sound to the side gets quieter in the far ear, up to 9 dB. 0 is natural." )
-	Slider( p, "Stronger above/below", "pbs_emphasis_height", 0, 1, 2, "Sounds above get brighter, below duller, up to 6 dB. 0 is natural." )
-
-	-- Features.
-	p = Page( sheet, "Features", "icon16/brick.png" )
-	Heading( p, "Hearing direction" )
-	Check( p, "3D audio for headphones (HRTF)", "pbs_hrtf", "Direction, including above and below. Off plays every sound from the middle." )
-	Cost( p, "low", "most of the ~1 ms of audio work per block" )
-	Check( p, "Far sounds lose their highs", "pbs_air_absorption" )
-	Cost( p, "none" )
-	Heading( p, "Walls" )
-	Check( p, "Walls block sound", "pbs_occlusion" )
-	Cost( p, "medium", "background thread, a few rays per sound" )
-	Check( p, "Thicker walls block more", "pbs_occlusion_thickness" )
-	Cost( p, "low", "one more ray per sound" )
-	Check( p, "Sound bends around corners and through doorways", "pbs_occlusion_bend", "Found from the map as you play, no baking. Bass bends round more easily than treble." )
-	Cost( p, "medium", "background thread; walls and bending together measured 2 to 4 ms per update for 32 sounds" )
-	Check( p, "Sound around corners, baked", "pbs_pathing", "The long way round, through rooms and corridors. Bakes the area around you the first time (5 to 15 s, see the Map tab), then it's saved." )
-	Cost( p, "medium", "a one-off bake per map, then little" )
-	Check( p, "Props block sound", "pbs_props", "Crates, barrels and contraption parts block and reflect sound." )
-	Cost( p, "medium", "rebuilds the scene when props move; heavy with big contraptions" )
-	Heading( p, "Reverb" )
-	Check( p, "Reverb and outdoor echo", "pbs_reverb" )
-	Cost( p, "high", "background thread, 10 to 16 ms per update (the Quality tab sets how often)" )
-	Check( p, "Less reverb on sounds that have their own echo", "pbs_reverb_recorded", "Many weapon sounds have a room or a distant echo recorded in; PBS's echo backs off on those so the two don't stack." )
-	Cost( p, "none" )
-	Slider( p, "Reverb of very loud sounds", "pbs_reverb_loud", 0, 1, 2, "Explosions and gunshots fill a room less than their loudness says; 1 treats them like any sound, lower is drier." )
-	Cost( p, "none" )
-	Slider( p, "Far echo", "pbs_far_echo", 0, 2, 2, "Gunfire and explosions echo back from distant buildings, cliffs and hills, seconds later and duller, from their direction. 0 is off (MW Base guns then keep their own echo layer)." )
-	Cost( p, "low", "a few traces when you move 4 m; audio thread under 0.1 ms per block" )
-	Slider( p, "Far echo from the horizon", "pbs_far_horizon", 0, 2, 2, "Where the map is open sky to its edge, a faint rolling echo from the land beyond, like real tree lines and hills." )
-	Cost( p, "none" )
-	Check( p, "Reverb from where loud sounds are (experimental)", "pbs_reverb_spots", "A shot in a hall keeps the hall's reverb even when you're outside it." )
-	Cost( p, "high", "about 10 ms of background CPU per place, up to 2 places" )
-	Heading( p, "Game" )
-	Check( p, "Physics impacts as loud as they hit", "pbs_impacts", "Heavy and fast hits carry further and sound heavier; metal rings.", true )
-	Cost( p, "none" )
-	Check( p, "Take over NPC speech", "pbs_take_speech", "Lip sync and captions keep working.", true )
-	Cost( p, "none" )
-	Check( p, "Proximity voice chat follows PBS", "pbs_compat_epvc", "With Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles the way PBS hears them." )
-	Cost( p, "low", "one wall check per talker, 5 times a second" )
-	Check( p, "GWater2 water counts as water", "pbs_compat_gwater2", "With your head in GWater2's fluid, you hear as under water." )
-	Cost( p, "low", "one check 10 times a second" )
-
-	-- Real-life effects (round 8).
-	p = Page( sheet, "Real life", "icon16/weather_clouds.png" )
-	Heading( p, "Distance" )
-	local sos = vgui.Create( "DComboBox", p )
-	sos:Dock( TOP )
-	sos:DockMargin( 4, 4, 300, 2 )
-	local SOS = { "Off", "Far loud sounds (gunfire, explosions)", "Every sound" }
-	for i, label in ipairs( SOS ) do sos:AddChoice( label, i - 1 ) end
-	sos:SetValue( SOS[ math.Clamp( GetConVar( "pbs_speed_of_sound" ):GetInt(), 0, 2 ) + 1 ] )
-	sos.OnSelect = function( _, _, _, value ) RunConsoleCommand( "pbs_speed_of_sound", tostring( value ) ) end
-	Note( p, "Speed of sound: a gun 343 m away is heard a second after its flash, like real thunder. \"Far loud sounds\" delays gunfire and explosions further than 20 m; \"every sound\" delays everything, footsteps too." )
-	Cost( p, "none" )
-	Slider( p, "Ground effect", "pbs_ground_effect", 0, 1, 2, "Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection." )
-	Cost( p, "low", "one trace when a far sound starts" )
-	Slider( p, "Gun direction", "pbs_muzzle", 0, 1, 2, "A gun is louder and brighter in front of the barrel than behind the shooter." )
-	Cost( p, "none" )
-	Slider( p, "People block sound", "pbs_body_block", 0, 1, 2, "Players and NPCs between you and a sound take a little of its treble (about 3 dB each)." )
-	Cost( p, "low", "audio thread, under 0.1 ms per block" )
-	Heading( p, "Explosions" )
-	Slider( p, "Explosion bass (dB)", "pbs_blast_bass", 0, 12, 1, "Extra low end on explosions so they have weight." )
-	Cost( p, "none" )
-	Slider( p, "Explosion thump", "pbs_blast_thump", 0, 1, 2, "The pressure wave: a low thump with the bang, felt more than heard." )
-	Cost( p, "low", "one extra sound per explosion" )
-	Slider( p, "Short deafness after a blast", "pbs_deafness", 0, 1, 2, "A blast close by and in the open leaves you half deaf for a moment, without the ringing tone and without damage." )
-	Cost( p, "none" )
-	Slider( p, "Ear ringing when hurt by a blast", "pbs_ear_ringing", 0, 1, 2, "Muffled sound and a high tone that fades, instead of the game's own effect. 0 is off." )
-	Cost( p, "none" )
-	Heading( p, "Moving" )
-	Slider( p, "Wind when moving fast", "pbs_wind", 0, 1, 2, "Air rushing past your ears when falling, in open vehicles or in noclip. Not in closed vehicles or under water." )
-	Cost( p, "low", "audio thread, a few microseconds per block" )
-	Slider( p, "Closed vehicles muffle outside", "pbs_vehicle_muffle", 0, 1, 2, "Inside a car or tank, sound from outside is quieter and duller. Seats and open vehicles don't." )
-	Cost( p, "none" )
-	Heading( p, "Bullets" )
-	Check( p, "Bullets crack and whizz past", "pbs_nearmiss", "Fast bullets crack where they pass closest, slower ones whizz. For everyone on the server.", true )
-	Cost( p, "low", "on the host: a little math per bullet" )
-	Check( p, "Hear bullets crack and whizz past", "pbs_nearmiss_hear", "Your own choice, when the host has it on." )
-	Cost( p, "none" )
-	Check( p, "Replace M9K's own bullet whizz", "pbs_compat_m9k_nearmiss", "On: M9K bullets sound like every other gun's. Off: M9K keeps its own whizz and PBS adds nothing for it." )
-	Cost( p, "none" )
-
-	-- Quality.
-	p = Page( sheet, "Quality", "icon16/cog.png" )
-	Slider( p, "Reverb rays", "pbs_reverb_rays", 512, 16384, 0, "More is smoother and costs more." )
-	Slider( p, "Reverb bounces", "pbs_reverb_bounces", 8, 64, 0, "Fewer cuts long tails short." )
-	Slider( p, "Reverb length (s)", "pbs_reverb_duration", 0.5, 3, 1, "Longer keeps far echoes on big maps; the audio thread's reverb work grows with it." )
-	Slider( p, "Reverb updates per second", "pbs_reverb_rate", 1, 30, 0 )
-	Slider( p, "Rays per sound for walls", "pbs_occlusion_samples", 1, 64, 0 )
-	Slider( p, "Sound around corners: probe spacing (m)", "pbs_pathing_spacing", 1, 10, 1, "Smaller is finer and bakes longer." )
-	local bench = vgui.Create( "DButton", p )
-	bench:SetText( "Test which preset this PC handles (about a minute)" )
-	bench:Dock( TOP )
-	bench:DockMargin( 4, 12, 260, 0 )
-	bench:SetTall( 28 )
-	bench.DoClick = function() f:Remove() RunConsoleCommand( "pbs_benchmark" ) end
-	Note( p, "Plays quiet sounds around you and tries each preset; the result shows in chat and is saved to garrysmod/data/pbs." )
-
-	-- Map.
-	p = Page( sheet, "Map", "icon16/map.png" )
-	local status = vgui.Create( "DLabel", p )
-	status:SetWrap( true )
-	status:SetAutoStretchVertical( true )
-	status:SetTextColor( Color( 30, 30, 30 ) )
-	status:Dock( TOP )
-	status:DockMargin( 4, 8, 4, 8 )
-	local bar = vgui.Create( "DProgress", p )
-	bar:Dock( TOP )
-	bar:SetTall( 16 )
-	bar:DockMargin( 4, 0, 4, 8 )
-	local buttons = vgui.Create( "DPanel", p )
-	buttons:SetPaintBackground( false )
-	buttons:Dock( TOP )
-	buttons:SetTall( 30 )
-	local function MapButton( label, fn )
-		local b = vgui.Create( "DButton", buttons )
-		b:SetText( label )
-		b:Dock( LEFT )
-		b:SetWide( 130 )
-		b:DockMargin( 4, 0, 4, 0 )
-		b.DoClick = fn
-	end
-	MapButton( "Rescan", function() if ( PBS.Map ) then PBS.Map.Start() end end )
-	MapButton( "Cancel", function() if ( PBS.Map ) then PBS.Map.Cancel() end end )
-	MapButton( "Delete saved files", function() if ( PBS.Map ) then PBS.Map.DeleteFiles() end end )
-	Check( p, "Process each map when it loads", "pbs_map_auto" )
-	status.Think = function()
-		local m = PBS.Map
-		if ( !m ) then status:SetText( "Map processing isn't available." ) return end
-		local s = m.state
-		local text = game.GetMap() .. ": " .. ( s.phase == "active" and string.format( "ready (took %.1f s)", s.seconds or 0 ) or ( s.message != "" and s.message or s.phase ) )
-		if ( GetConVar( "pbs_pathing" ):GetBool() and PBS.module and PBS.module.BakeStatus ) then
-			local b = PBS.module.BakeStatus()
-			text = text .. "\n" .. ( b.ready and string.format( "Sound around corners: ready, %d probes (%s)", b.probes, b.fromCache and "saved" or string.format( "baked in %.0f s", b.seconds ) )
-				or string.format( "Sound around corners: %s %d%%", b.phase, math.floor( ( b.progress or 0 ) * 100 ) ) )
-		end
-		status:SetText( text )
-		bar:SetFraction( s.phase == "active" and 1 or ( s.progress or 0 ) )
-	end
-
-	-- Keys and debug.
-	p = Page( sheet, "Keys & debug", "icon16/keyboard.png" )
-	Heading( p, "Key for this window" )
-	local binder = vgui.Create( "DBinder", p )
-	binder:Dock( TOP )
-	binder:DockMargin( 4, 0, 400, 2 )
-	binder:SetConVar( "pbs_menu_key" )
-	Note( p, "Click, then press a key. F10 is also the game's console key; when it opens both, PBS closes the console again." )
-	Check( p, "Hear vanilla instead (A/B)", "pbs_ab", "For comparing. Bind a key to \"toggle pbs_ab\" to switch quickly." )
-	Check( p, "Debug overlay", "pbs_debug", "Engine, map, reverb and voice numbers at the top left." )
-	Heading( p, "Safety" )
-	Note( p, "PBS limits its output below full scale, but software limiting is not hearing protection. Keep your volume at a comfortable level." )
-	local reset = vgui.Create( "DButton", p )
-	reset:SetText( "Reset everything to defaults" )
-	reset:Dock( TOP )
-	reset:DockMargin( 4, 12, 380, 0 )
-	reset:SetTall( 28 )
-	reset.DoClick = function()
-		Derma_Query( "Put every PBS setting back to its default?", "Physically Based Sound", "Reset", function()
-			for _, name in ipairs( RESETTABLE ) do
-				local c = GetConVar( name )
-				if ( c ) then RunConsoleCommand( name, c:GetDefault() ) end
+	-- Search: every option whose label or help has the words, with its tab.
+	local function Search( text )
+		text = string.Trim( string.lower( text or "" ) )
+		results:Clear()
+		if ( text == "" ) then results:SetVisible( false ) sheet:SetVisible( true ) return end
+		results:SetVisible( true )
+		sheet:SetVisible( false )
+		local found = 0
+		for _, o in ipairs( OPTIONS ) do
+			local hay = string.lower( o.label .. " " .. ( o.help or "" ) .. " " .. o.cvar .. " " .. o.section )
+			if ( string.find( hay, text, 1, true ) ) then
+				local tabTitle = o.tab
+				for _, t in ipairs( TABS ) do if ( t.id == o.tab ) then tabTitle = t.title end end
+				Control( results, o, tabTitle .. ": " )
+				found = found + 1
 			end
-			timer.Simple( 0.1, function() if ( IsValid( f ) ) then Settings.Open() end end )
-		end, "Cancel" )
+		end
+		if ( found == 0 ) then Note( results, "Nothing matches \"" .. text .. "\".", 4 ) end
 	end
+	find.OnChange = function() Search( find:GetValue() ) end
 
-	-- Keep the preset box honest when the Quality tab changes things.
-	f.Think = function()
-		if ( !combo:IsMenuOpen() ) then
-			local now = Settings.CurrentPreset()
-			if ( combo:GetValue() != now ) then combo:SetValue( now ) end
+	for _, t in ipairs( TABS ) do
+		local p = Page( sheet, t.title, t.icon )
+		if ( t.id == "quick" ) then
+			-- On/off apart from the A/B comparison: off runs nothing at all.
+			Heading( p, "Physically Based Sound" )
+			local onOff = vgui.Create( "DCheckBoxLabel", p )
+			onOff:SetText( "On" )
+			onOff:SetFont( "DermaDefaultBold" )
+			onOff:SetTextColor( TEXT )
+			onOff:SetConVar( "pbs_enable" )
+			onOff:Dock( TOP )
+			onOff:DockMargin( 4, 4, 4, 2 )
+			Note( p, "Off: nothing of PBS runs and costs nothing; the game's own sound plays." )
+			local ab = vgui.Create( "DCheckBoxLabel", p )
+			ab:SetText( "Compare: hear the game's own sound (A/B)" )
+			ab:SetTextColor( TEXT )
+			ab:SetConVar( "pbs_ab" )
+			ab:Dock( TOP )
+			ab:DockMargin( 4, 8, 4, 2 )
+			Note( p, "PBS keeps running and listening; only what you hear switches. For comparing, not for saving performance (that is Off). Bind a key to \"toggle pbs_ab\" to switch quickly." )
+			Heading( p, "Preset" )
+			local combo = vgui.Create( "DComboBox", p )
+			combo:Dock( TOP )
+			combo:DockMargin( 4, 0, 340, 2 )
+			for _, preset in ipairs( PRESETS ) do combo:AddChoice( preset.name ) end
+			combo:SetValue( Settings.CurrentPreset() )
+			combo.OnSelect = function( _, _, value ) Settings.ApplyPreset( value ) end
+			combo.Think = function()
+				if ( combo:IsMenuOpen() ) then return end
+				local now = Settings.CurrentPreset()
+				if ( combo:GetValue() != now ) then combo:SetValue( now ) end
+			end
+			Note( p, "Light for slower PCs (coarser bake, fewer rays), Detailed for fast ones. Custom means a setting was changed by hand." )
+			FillTab( p, t.id )
+		elseif ( t.id == "map" ) then
+			Heading( p, "This map" )
+			LiveLabel( p, function()
+				local SM = PBS.SoundMap
+				if ( !SM ) then return "The sound map isn't available." end
+				local phase, progress, step, err = SM.Status()
+				local text = game.GetMap() .. ": "
+				if ( phase == "ready" ) then
+					local i = SM.info or {}
+					text = text .. string.format( "sound map ready, %d rooms (%d outdoors), %d doorways (%d with doors), %.0f-unit cubes, baked in %.1f s", i.regions or 0, i.outdoorRegions or 0,
+						i.portals or 0, i.portalsWithDoors or 0, i.voxel or 0, i.seconds or 0 )
+				elseif ( phase == "baking" ) then
+					text = text .. string.format( "baking the sound map, %d%% (%s)", math.floor( ( progress or 0 ) * 100 ), step or "" )
+				elseif ( phase == "failed" ) then
+					text = text .. "the bake failed: " .. tostring( err )
+				else
+					text = text .. "no sound map yet. Sound still works without one (the older reverb and corner search), but it can't travel through the doorways."
+				end
+				local m = PBS.Map and PBS.Map.state
+				if ( m and m.phase != "active" ) then text = text .. "\nMap geometry: " .. ( m.message != "" and m.message or m.phase ) end
+				return text
+			end )
+			local row = Row( p )
+			Button( row, "Bake now", function() local ok, err = PBS.SoundMap.Bake() if ( !ok ) then Derma_Message( "The bake didn't start: " .. tostring( err ), "Physically Based Sound", "OK" ) end end )
+			Button( row, "Cancel the bake", function() if ( PBS.module and PBS.module.SoundMapCancel ) then PBS.module.SoundMapCancel() end end )
+			Button( row, "Delete this map's bake", function()
+				Derma_Query( "Delete the saved sound map of " .. game.GetMap() .. "?", "Physically Based Sound", "Delete", function()
+					file.Delete( "pbs/soundmaps/" .. game.GetMap() .. ".dat" )
+					if ( PBS.module and PBS.module.SoundMapClear ) then PBS.module.SoundMapClear() end
+				end, "Cancel" )
+			end )
+			Note( p, "The bake runs in the background while you play, at low priority, and is saved for next time. Everyone bakes their own.", 4 )
+			FillTab( p, t.id )
+			local row2 = Row( p )
+			Button( row2, "Forget \"never for this map\"", function() file.Delete( "pbs/soundmap_never.txt" ) end, 200 )
+			Button( row2, "Re-read the map's walls", function() if ( PBS.Map ) then PBS.Map.Start() end end, 170 )
+		elseif ( t.id == "perf" ) then
+			Heading( p, "Right now" )
+			LiveLabel( p, function()
+				local text = string.format( "Game: %.1f ms a frame (%.0f fps)", FrameTime() * 1000, 1 / math.max( 1e-4, FrameTime() ) )
+				if ( !PBS.module or !PBS.engineReady ) then return text .. "\nPBS is off: it costs nothing." end
+				local s = PBS.module.Stats()
+				local blockMs = 1000 * ( s.frameSize or 256 ) / ( s.sampleRate or 48000 )
+				text = text .. string.format( "\nAudio: %.2f ms of work per %.1f ms block (worst %.2f), %d late blocks, %d sounds playing", s.lastBlockMs or 0, blockMs, s.maxBlockMs or 0, s.lateBlocks or 0, s.activeVoices or 0 )
+				if ( PBS.module.OcclusionStats ) then
+					local o = PBS.module.OcclusionStats()
+					text = text .. string.format( "\nWalls and travel (background thread): %.2f ms per pass for %d sounds (worst %.2f)", o.lastPassMs or 0, o.sources or 0, o.maxPassMs or 0 )
+				end
+				if ( s.soundMap ) then text = text .. string.format( "\nRoom reverbs ringing: %d (you are in room %d)", s.roomReverbs or 0, s.listenerRoom or 0 ) end
+				return text
+			end )
+			Note( p, "The audio and the background threads never make the game wait. What costs frame time is PBS's game-side work; Off removes all of it.", 4 )
+			local row = Row( p )
+			Button( row, "Test which preset this PC handles (about a minute)", function() f:Remove() RunConsoleCommand( "pbs_benchmark" ) end, 320 )
+		elseif ( t.id == "debug" ) then
+			FillTab( p, t.id )
+			Heading( p, "Key for this window" )
+			local binder = vgui.Create( "DBinder", p )
+			binder:Dock( TOP )
+			binder:DockMargin( 4, 0, 420, 2 )
+			binder:SetConVar( "pbs_menu_key" )
+			Note( p, "Click, then press a key. F10 is also the game's console key; when it opens both, PBS closes the console again." )
+			Heading( p, "Safety" )
+			Note( p, "PBS limits its output below full scale, but software limiting is not hearing protection. Keep your volume at a comfortable level.", 4 )
+			local row = Row( p )
+			Button( row, "Reset everything to defaults", function()
+				Derma_Query( "Put every PBS setting back to its default?", "Physically Based Sound", "Reset", function()
+					Settings.Reset()
+					timer.Simple( 0.1, function() if ( IsValid( f ) ) then Settings.Open() end end )
+				end, "Cancel" )
+			end, 220 )
+		else
+			FillTab( p, t.id )
 		end
 	end
+	if ( search and search != "" ) then find:SetValue( search ) Search( search ) end
 	return f
 end
 
@@ -346,6 +462,18 @@ function Settings.Toggle()
 	if ( IsValid( Settings.window ) ) then Settings.window:Remove() return end
 	Settings.Open()
 end
+
+-- Console help built from the list: pbs_help [words].
+concommand.Add( "pbs_help", function( _, _, args )
+	local filter = string.lower( table.concat( args, " " ) )
+	for _, o in ipairs( OPTIONS ) do
+		local text = o.cvar .. "  " .. o.label .. ( o.help and ( ": " .. o.help ) or "" )
+		if ( filter == "" or string.find( string.lower( text ), filter, 1, true ) ) then
+			local c = GetConVar( o.cvar )
+			MsgN( text, c and ( "  [" .. c:GetString() .. "]" ) or "" )
+		end
+	end
+end )
 
 -- The key. It's read directly, so it works whatever the key is bound to; F10 is the game's
 -- console key by default, so if the console opened with the window, it's closed again.
@@ -374,7 +502,7 @@ end )
 
 hook.Add( "PopulateToolMenu", "pbs_settings", function()
 	spawnmenu.AddToolMenuOption( "Utilities", "Physically Based Sound", "pbs_settings", "Settings", "", "", function( panel )
-		panel:Help( "Physically Based Sound: 3D audio, walls, reverb and echo from the map." )
+		panel:Help( "Physically Based Sound: sound that travels through the map's rooms and doorways, 3D audio, reverb and echo." )
 		panel:Button( "Open the settings window", "pbs_menu" )
 		panel:Help( "Or press " .. string.upper( input.GetKeyName( menuKey:GetInt() ) or "F10" ) .. " in game." )
 	end )

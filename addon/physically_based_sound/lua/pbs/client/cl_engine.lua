@@ -124,24 +124,28 @@ hook.Add( "ShutDown", "pbs_engine", Engine.Stop )
 -- Listener: the actual view (so third person, vehicles and camera tools work), with a
 -- velocity estimate from the view's movement for doppler.
 --
-local lastOrigin, lastTime
-local smoothedVelocity = Vector()
+-- Plain numbers throughout: this runs every frame, and vector maths makes Lua garbage.
+local lastX, lastY, lastZ, lastTime
+local velX, velY, velZ = 0, 0, 0
 
-hook.Add( "RenderScene", "pbs_listener", function( origin, angles )
+PBS.Hook( "RenderScene", "pbs_listener", function( origin, angles )
 	if ( !PBS.engineReady ) then return end
 	local now = SysTime()
-	if ( lastOrigin and lastTime and now > lastTime ) then
-		local v = ( origin - lastOrigin ) / ( now - lastTime )
+	local ox, oy, oz = origin.x, origin.y, origin.z
+	if ( lastTime and now > lastTime ) then
+		local dt = now - lastTime
+		local nx, ny, nz = ( ox - lastX ) / dt, ( oy - lastY ) / dt, ( oz - lastZ ) / dt
 		-- Teleports and respawns would read as huge velocities; ignore those.
-		if ( v:LengthSqr() > 4000 * 4000 ) then v = Vector() end
-		smoothedVelocity = LerpVector( 0.25, smoothedVelocity, v )
+		if ( nx * nx + ny * ny + nz * nz > 4000 * 4000 ) then nx, ny, nz = 0, 0, 0 end
+		velX, velY, velZ = velX + ( nx - velX ) * 0.25, velY + ( ny - velY ) * 0.25, velZ + ( nz - velZ ) * 0.25
 	end
-	lastOrigin, lastTime = origin, now
+	lastX, lastY, lastZ, lastTime = ox, oy, oz, now
 
-	Engine.listenerPos, Engine.listenerSpeed = origin, smoothedVelocity:Length()
-	local f, u = angles:Forward(), angles:Up()
-	local vel = smoothedVelocity
-	PBS.module.SetListener( origin.x, origin.y, origin.z, f.x, f.y, f.z, u.x, u.y, u.z, vel.x, vel.y, vel.z )
+	Engine.listenerPos, Engine.listenerSpeed = origin, math.sqrt( velX * velX + velY * velY + velZ * velZ )
+	-- Forward and up from the angles (Source's AngleVectors).
+	local p, y, r = math.rad( angles.p ), math.rad( angles.y ), math.rad( angles.r )
+	local sp, cp, sy, cy, sr, cr = math.sin( p ), math.cos( p ), math.sin( y ), math.cos( y ), math.sin( r ), math.cos( r )
+	PBS.module.SetListener( ox, oy, oz, cp * cy, cp * sy, -sp, cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp, velX, velY, velZ )
 end )
 
 --
@@ -151,7 +155,7 @@ local volumeCvar = GetConVar( "volume" )
 local muteUnfocused = GetConVar( "snd_mute_losefocus" )
 local lastGain, lastPaused, nextDeviceCheck = -1, nil, 0
 
-hook.Add( "Think", "pbs_engine_state", function()
+PBS.Hook( "Think", "pbs_engine_state", function()
 	if ( !PBS.engineReady ) then return end
 
 	local gain = ( volumeCvar and volumeCvar:GetFloat() or 1 ) * cv.volume:GetFloat()

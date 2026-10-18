@@ -63,7 +63,7 @@ if ( CLIENT ) then
 		if ( #recent > 8 ) then recent[ 9 ] = nil end
 	end
 
-	hook.Add( "EntityRemoved", "pbs_compat_blasts", function( ent, fullUpdate )
+	PBS.Hook( "EntityRemoved", "pbs_compat_blasts", function( ent, fullUpdate )
 		if ( fullUpdate ) then return end
 		local class = ent:GetClass()
 		for _, prefix in ipairs( BOMB_PREFIXES ) do

@@ -123,12 +123,17 @@ end )
 --
 local registered = {}
 
+-- On the client they come and go with PBS (cl_active.lua: off runs nothing).
+local function Add( event, id, fn, priority )
+	if ( CLIENT and PBS.Hook ) then PBS.Hook( event, id, fn, priority ) else hook.Add( event, id, fn, priority ) end
+end
+
 function C.AddHook( event, id, fn )
 	registered[ #registered + 1 ] = { event = event, id = id, fn = fn }
-	hook.Add( event, id, fn, hook.GetULibTable and HOOK_HIGH or nil )
+	Add( event, id, fn, hook.GetULibTable and HOOK_HIGH or nil )
 end
 
 hook.Add( "Initialize", "pbs_capture_hooks", function()
 	if ( !hook.GetULibTable ) then return end
-	for _, h in ipairs( registered ) do hook.Add( h.event, h.id, h.fn, HOOK_HIGH ) end
+	for _, h in ipairs( registered ) do Add( h.event, h.id, h.fn, HOOK_HIGH ) end
 end )

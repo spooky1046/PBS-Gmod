@@ -45,6 +45,11 @@ local function Run()
 		local ok, err = SM.Load()
 		Write( { kind = "load", ok = ok, error = err } )
 	else
+		-- The game's frames for 8 s before the bake, to compare with those during it.
+		frames = {}
+		Wait( 8 )
+		local before = Summary( frames )
+		Write( { kind = "before", framesBeforeBake = before } )
 		frames = {}
 		local t0 = SysTime()
 		local ok, err = SM.Bake()
@@ -81,37 +86,101 @@ local function Run()
 		engine = { soundMap = st.soundMap, listenerRoom = st.listenerRoom, roomReverbs = st.roomReverbs, maxBlockMs = st.maxBlockMs, lateBlocks = st.lateBlocks } } )
 
 	-- Screenshots: stand in front of a few portals (doors first, then the widest indoor ones).
-	if ( config.shots == false ) then Write( { kind = "done" } ) file.Write( "pbs_test/soundmap_done.txt", "done" ) return end
-	RunConsoleCommand( "pbs_show_rooms", "1" )
-	local viewmodelBefore = GetConVar( "r_drawviewmodel" ) and GetConVar( "r_drawviewmodel" ):GetString() or "1"
-	RunConsoleCommand( "r_drawviewmodel", "0" )
-	local picks = {}
-	for i, p in ipairs( portals ) do if ( p.door ) then picks[ #picks + 1 ] = i end end
-	local rest = {}
-	for i, p in ipairs( portals ) do
-		local ra, rb = regions[ p.a ], regions[ p.b ]
-		if ( !p.door and ra and rb and !ra.outdoor and !rb.outdoor ) then rest[ #rest + 1 ] = i end
+	if ( config.shots != false ) then
+		RunConsoleCommand( "pbs_show_rooms", "1" )
+		local viewmodelBefore = GetConVar( "r_drawviewmodel" ) and GetConVar( "r_drawviewmodel" ):GetString() or "1"
+		RunConsoleCommand( "r_drawviewmodel", "0" )
+		local picks = {}
+		for i, p in ipairs( portals ) do if ( p.door ) then picks[ #picks + 1 ] = i end end
+		local rest = {}
+		for i, p in ipairs( portals ) do
+			local ra, rb = regions[ p.a ], regions[ p.b ]
+			if ( !p.door and ra and rb and !ra.outdoor and !rb.outdoor ) then rest[ #rest + 1 ] = i end
+		end
+		table.sort( rest, function( a, b ) return portals[ a ].area > portals[ b ].area end )
+		for _, i in ipairs( rest ) do picks[ #picks + 1 ] = i end
+		local shots = {}
+		for k = 1, math.min( 6, #picks ) do
+			local p = portals[ picks[ k ] ]
+			local c = Vector( p.center.x, p.center.y, p.center.z )
+			local n = Vector( p.normal.x, p.normal.y, p.normal.z )
+			-- Back off into room a, at standing eye height above the portal's bottom.
+			local from = c - n * 180
+			from.z = c.z - p.height * 0.5 + 64
+			local ang = ( c - from ):Angle()
+			Teleport( from - Vector( 0, 0, 64 ), ang )
+			Wait( 1.5 )
+			RunConsoleCommand( "jpeg" )
+			shots[ #shots + 1 ] = { portal = picks[ k ], door = p.doorClass, width = math.Round( p.width ), height = math.Round( p.height ), area = math.Round( p.area, 2 ), room = PBS.module.SoundMapRegionAt( from.x, from.y, from.z ) }
+			Wait( 1 )
+		end
+		Write( { kind = "shots", shots = shots } )
+		RunConsoleCommand( "pbs_show_rooms", "0" )
+		RunConsoleCommand( "r_drawviewmodel", viewmodelBefore )
 	end
-	table.sort( rest, function( a, b ) return portals[ a ].area > portals[ b ].area end )
-	for _, i in ipairs( rest ) do picks[ #picks + 1 ] = i end
-	local shots = {}
-	for k = 1, math.min( 6, #picks ) do
-		local p = portals[ picks[ k ] ]
-		local c = Vector( p.center.x, p.center.y, p.center.z )
-		local n = Vector( p.normal.x, p.normal.y, p.normal.z )
-		-- Back off into room a, at standing eye height above the portal's bottom.
-		local from = c - n * 180
-		from.z = c.z - p.height * 0.5 + 64
-		local ang = ( c - from ):Angle()
-		Teleport( from - Vector( 0, 0, 64 ), ang )
-		Wait( 1.5 )
-		RunConsoleCommand( "jpeg" )
-		shots[ #shots + 1 ] = { portal = picks[ k ], door = p.doorClass, width = math.Round( p.width ), height = math.Round( p.height ), area = math.Round( p.area, 2 ), room = PBS.module.SoundMapRegionAt( from.x, from.y, from.z ) }
-		Wait( 1 )
+
+	-- Doors: open and shut one of the sound map's doors through the game; the state the client
+	-- passes to the module follows.
+	local links, pick = SM.doorLinks or {}, nil
+	for i, link in ipairs( links ) do
+		if ( IsValid( link.ent ) and link.class == "prop_door_rotating" ) then pick = i break end
 	end
-	Write( { kind = "shots", shots = shots } )
-	RunConsoleCommand( "pbs_show_rooms", "0" )
-	RunConsoleCommand( "r_drawviewmodel", viewmodelBefore )
+	if ( pick ) then
+		local ent = links[ pick ].ent
+		local function Fire( input ) net.Start( "pbs_soundmap_test_door" ) net.WriteEntity( ent ) net.WriteString( input ) net.SendToServer() end
+		local before = links[ pick ].open
+		Fire( "Open" )
+		Wait( 3 )
+		local opened = links[ pick ].open
+		Fire( "Close" )
+		Wait( 4 )
+		Write( { kind = "door", door = pick, class = links[ pick ].class, before = before, opened = opened, shut = links[ pick ].open, linked = #links } )
+	else
+		Write( { kind = "door", error = "no linked prop_door_rotating", linked = #links } )
+	end
+
+	-- Deafness: hurt by a big blast; how much you hear over time (2-4 s silent, back by ~20 s).
+	if ( PBS.Deafness ) then
+		local t0 = SysTime()
+		PBS.Deafness.Hurt( 1 )
+		local samples = {}
+		for _, t in ipairs( { 0.5, 2, 3.9, 6, 10, 15, 20 } ) do
+			while ( SysTime() - t0 < t ) do Wait( 0.05 ) end
+			samples[ #samples + 1 ] = { t = t, hearing = math.Round( PBS.module.Hearing(), 4 ) }
+		end
+		Write( { kind = "deafness", samples = samples } )
+	end
+
+	-- The settings window: every tab builds, the search finds, advanced shows more.
+	if ( PBS.Settings ) then
+		local ok, err = pcall( function()
+			local f = PBS.Settings.Open()
+			f:Remove()
+			local g = PBS.Settings.Open( "deaf" )
+			g:Remove()
+			RunConsoleCommand( "pbs_menu_advanced", "1" )
+		end )
+		Wait( 0.5 )
+		local ok2, err2 = pcall( function() local h = PBS.Settings.Open() h:Remove() end )
+		RunConsoleCommand( "pbs_menu_advanced", "0" )
+		Write( { kind = "menu", ok = ok and ok2, error = tostring( err or err2 ), options = #PBS.Settings.OPTIONS } )
+	end
+
+	-- Off really off (the saved setting left alone): which PBS hooks are left.
+	if ( PBS.Active ) then
+		PBS.Active.Set( false )
+		local left = {}
+		for event, list in pairs( hook.GetTable() ) do
+			for id in pairs( list ) do
+				local name = tostring( id )
+				if ( string.find( name, "^pbs" ) and !string.find( name, "test" ) and !string.find( name, "frames" ) ) then left[ #left + 1 ] = event .. "/" .. name end
+			end
+		end
+		local timers = timer.Exists( "pbs_soundmap_doors" )
+		PBS.Active.Set( true )
+		table.sort( left )
+		Write( { kind = "off", hooksLeft = left, doorTimerLeft = timers } )
+	end
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/soundmap_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
 end

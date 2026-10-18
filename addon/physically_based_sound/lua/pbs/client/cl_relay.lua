@@ -284,7 +284,7 @@ end
 -- An entity removed while its sound plays: one-shots play on where it was, as in vanilla (a
 -- bomb plays its explosion and removes itself at once; removal test, 2026-10-12: vanilla kept
 -- the explosion going, PBS had cut it). Loops stop: vanilla would leave them playing forever.
-hook.Add( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
+PBS.Hook( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
 	if ( fullUpdate ) then return end
 	for id, s in pairs( relayed ) do
 		-- (A vanilla copy played while the file was still loading: whether it loops is known by now.)
@@ -296,22 +296,29 @@ hook.Add( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
 	end
 end )
 
--- Follow moving entities, apply volume/pitch changes, forget finished one-shots.
-hook.Add( "Think", "pbs_relay_update", function()
-	local now = SysTime()
-	local function update( tbl )
-		for k, s in pairs( tbl ) do
-			if ( now > s.ends ) then
-				tbl[ k ] = nil
-			elseif ( s.handle and IsValid( s.ent ) and s.attached ) then
+-- Follow moving entities, apply volume/pitch changes, forget finished one-shots. Each sound 30
+-- times a second (the engine eases in between): every update reads the entity's position and
+-- velocity, and those make Lua garbage.
+local UPDATE_INTERVAL = 1 / 30
+local function UpdateSounds( tbl, now )
+	for k, s in pairs( tbl ) do
+		if ( now > s.ends ) then
+			tbl[ k ] = nil
+		elseif ( s.handle and now >= ( s.nextUpdate or 0 ) and IsValid( s.ent ) ) then
+			s.nextUpdate = now + UPDATE_INTERVAL
+			if ( s.attached ) then
 				PBS.Engine.Update( s.handle, vector_origin, vector_origin, s.vol, s.pitch )   -- volume and pitch only: it follows the listener
-			elseif ( s.handle and IsValid( s.ent ) and !s.fixed ) then
+			elseif ( !s.fixed ) then
 				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ), s.ent:GetVelocity(), s.vol, s.pitch )
 			end
 		end
 	end
-	update( relayed )
-	update( locals )
+end
+
+PBS.Hook( "Think", "pbs_relay_update", function()
+	local now = SysTime()
+	UpdateSounds( relayed, now )
+	UpdateSounds( locals, now )
 
 	if ( #pending > 0 ) then
 		for i = #pending, 1, -1 do

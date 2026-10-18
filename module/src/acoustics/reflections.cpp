@@ -283,46 +283,76 @@ namespace pbs
     void Reflections::ApplyObjects()
     {
         if ( !m_scene ) return;
-        bool changed = false;
-        std::lock_guard<std::mutex> lock( m_mutex );
-        for ( auto it = m_objects.begin(); it != m_objects.end(); )
+        // What changed is copied under the lock; the meshes are built and the scene committed
+        // without it. Committing a big map's scene takes tens of ms, and the game thread waits
+        // on this lock for every sound it starts or moves (Fazbear's Forgotten: 65 to 75 ms
+        // stalls in Play, Update and SetListener, perf test 2026-10-18).
+        struct Job
         {
-            Object& o = it->second;
-            if ( o.removed )
+            int key = 0;
+            bool build = false;
+            int model = -1;
+            std::vector<std::vector<Vec3>> hulls;
+            int material = 0;
+            geo::Transform transform;
+            IPLStaticMesh old = nullptr;
+            IPLStaticMesh mesh = nullptr;
+        };
+        std::vector<Job> jobs;
+        {
+            std::lock_guard<std::mutex> lock( m_mutex );
+            for ( auto it = m_objects.begin(); it != m_objects.end(); )
             {
-                if ( o.mesh ) changed = true;
-                ReleaseObjectMesh( m_scene, o.mesh );
-                o.removed = false;
-                if ( o.model == -2 ) { it = m_objects.erase( it ); continue; }
-                o.moved = true;
+                Object& o = it->second;
+                if ( o.removed )
+                {
+                    if ( o.mesh ) { Job j; j.key = it->first; j.old = o.mesh; jobs.push_back( std::move( j ) ); o.mesh = nullptr; }
+                    o.removed = false;
+                    if ( o.model == -2 ) { it = m_objects.erase( it ); continue; }
+                    o.moved = true;
+                }
+                if ( !o.moved && o.mesh ) { ++it; continue; }
+                Job j;
+                j.key = it->first;
+                j.build = true;
+                j.model = o.model;
+                j.hulls = o.hulls;
+                j.material = o.material;
+                j.transform = o.transform;
+                j.old = o.mesh;
+                o.mesh = nullptr;
+                o.moved = false;
+                jobs.push_back( std::move( j ) );
+                ++it;
             }
-            if ( !o.moved && o.mesh ) { ++it; continue; }
+        }
+        if ( jobs.empty() ) return;
 
+        std::vector<IPLMaterial> table;
+        for ( const AcousticMaterial& m : m_materials ) table.push_back( ToIpl( m ) );
+        if ( table.empty() ) table.push_back( ToIpl( AcousticMaterial{} ) );
+        for ( Job& j : jobs )
+        {
+            ReleaseObjectMesh( m_scene, j.old );
+            if ( !j.build ) continue;
             // The object's triangles in its own space, then placed where its entity is.
             geo::TriangleMesh local;
-            if ( o.model > 0 && m_world && o.model < int( m_world->models.size() ) ) local = m_world->models[ size_t( o.model ) ].mesh;
+            if ( j.model > 0 && m_world && j.model < int( m_world->models.size() ) ) local = m_world->models[ size_t( j.model ) ].mesh;
             else
-                for ( const auto& hull : o.hulls )
+                for ( const auto& hull : j.hulls )
                     for ( size_t v = 0; v + 2 < hull.size(); v += 3 ) local.AddPolygon( { hull[ v ], hull[ v + 1 ], hull[ v + 2 ] }, -1 );
-
-            ReleaseObjectMesh( m_scene, o.mesh );
-            o.moved = false;
-            changed = true;
-            if ( local.triangles.empty() ) { ++it; continue; }
+            if ( local.triangles.empty() ) continue;
 
             std::vector<IPLVector3> vertices( local.vertices.size() );
-            for ( size_t i = 0; i < vertices.size(); i++ ) vertices[ i ] = ToSteamAudioPoint( o.transform.Apply( local.vertices[ i ] ) );
+            for ( size_t i = 0; i < vertices.size(); i++ ) vertices[ i ] = ToSteamAudioPoint( j.transform.Apply( local.vertices[ i ] ) );
             std::vector<IPLTriangle> triangles( local.triangles.size() );
             std::vector<IPLint32> indices( local.triangles.size() );
-            std::vector<IPLMaterial> table;
-            for ( const AcousticMaterial& m : m_materials ) table.push_back( ToIpl( m ) );
-            if ( table.empty() ) table.push_back( ToIpl( AcousticMaterial{} ) );
             for ( size_t i = 0; i < triangles.size(); i++ )
             {
                 for ( int k = 0; k < 3; k++ ) triangles[ i ].indices[ k ] = local.triangles[ i ][ size_t( k ) ];
-                const int s = local.surfaces[ i ];
-                int m = o.material;
-                if ( s >= 0 && m_world && s < int( m_world->surfaceMaterial.size() ) ) m = m_world->surfaceMaterial[ size_t( s ) ];
+                const int sf = local.surfaces[ i ];
+                int m = j.material;
+                if ( sf >= 0 && m_world && sf < int( m_world->surfaceMaterial.size() ) ) m = m_world->surfaceMaterial[ size_t( sf ) ];
                 indices[ i ] = ( m >= 0 && m < int( table.size() ) ) ? m : 0;
             }
             IPLStaticMeshSettings settings{};
@@ -333,11 +363,22 @@ namespace pbs
             settings.triangles = triangles.data();
             settings.materialIndices = indices.data();
             settings.materials = table.data();
-            if ( iplStaticMeshCreate( m_scene, &settings, &o.mesh ) == IPL_STATUS_SUCCESS ) iplStaticMeshAdd( o.mesh, m_scene );
-            else o.mesh = nullptr;
-            ++it;
+            if ( iplStaticMeshCreate( m_scene, &settings, &j.mesh ) == IPL_STATUS_SUCCESS ) iplStaticMeshAdd( j.mesh, m_scene );
+            else j.mesh = nullptr;
         }
-        if ( changed ) iplSceneCommit( m_scene );
+        {
+            // Hand the new meshes to their objects (one that moved again meanwhile is rebuilt on
+            // the next pass, releasing this one then).
+            std::lock_guard<std::mutex> lock( m_mutex );
+            for ( Job& j : jobs )
+            {
+                if ( !j.mesh ) continue;
+                const auto it = m_objects.find( j.key );
+                if ( it != m_objects.end() && !it->second.mesh ) it->second.mesh = j.mesh;
+                else ReleaseObjectMesh( m_scene, j.mesh );
+            }
+        }
+        iplSceneCommit( m_scene );
     }
 
     void Reflections::ReleaseScene()

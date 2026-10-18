@@ -89,7 +89,7 @@ concommand.Add( "pbs_benchmark", function()
 	wake = 0
 end )
 
-hook.Add( "Think", "pbs_benchmark", function()
+PBS.Hook( "Think", "pbs_benchmark", function()
 	if ( !co or SysTime() < wake ) then return end
 	local ok, err = coroutine.resume( co )
 	if ( !ok ) then

@@ -60,7 +60,7 @@ function SoundMap.Refresh()
 	SoundMap.info = PBS.module.SoundMapInfo()
 end
 
-hook.Add( "Think", "pbs_soundmap", function()
+PBS.Hook( "Think", "pbs_soundmap", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase = PBS.module.SoundMapStatus()
 	if ( phase == "ready" and !SoundMap.regions ) then SoundMap.Refresh() SoundMap.LinkDoors() end
@@ -92,7 +92,7 @@ function SoundMap.LinkDoors()
 end
 
 local nextRelink = 0
-timer.Create( "pbs_soundmap_doors", 0.1, 0, function()
+PBS.Timer( "pbs_soundmap_doors", 0.1, function()
 	local links = SoundMap.doorLinks
 	if ( !links or !PBS.module or !PBS.module.SoundMapSetDoor ) then return end
 	local relink = CurTime() > nextRelink
@@ -129,7 +129,7 @@ local function RoomColor( i )
 	return COLORS[ i ]
 end
 
-hook.Add( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, sky )
+PBS.Hook( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, sky )
 	if ( depth or sky or !cv.show:GetBool() or !SoundMap.portals ) then return end
 	local eye = EyePos()
 	local here = PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z )
@@ -150,7 +150,7 @@ hook.Add( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, s
 	end
 end )
 
-hook.Add( "HUDPaint", "pbs_show_rooms", function()
+PBS.Hook( "HUDPaint", "pbs_show_rooms", function()
 	if ( !cv.show:GetBool() ) then return end
 	local phase, progress, step, err = SoundMap.Status()
 	local lines = { string.format( "Sound map: %s%s", phase, phase == "baking" and string.format( " %d%% (%s)", math.floor( progress * 100 ), step ) or "" ) }
@@ -224,21 +224,24 @@ function SoundMap.Prompt()
 	Button( "Never for this map", function() AddNever( game.GetMap() ) end )
 end
 
-local tried
-hook.Add( "Think", "pbs_soundmap_join", function()
+local tried, prompted
+PBS.Hook( "Think", "pbs_soundmap_join", function()
 	if ( tried or !PBS.Map or PBS.Map.state.phase != "active" or !PBS.module or !PBS.module.SoundMapLoad ) then return end
 	tried = true
 	local ok, err = SoundMap.Load()
 	if ( ok ) then return end
 	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map for ", game.GetMap(), " (", tostring( err ), ")\n" )
-	-- Tests bake on their own; maps marked "never" are left alone.
-	if ( file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
+	-- Tests bake on their own; maps marked "never" are left alone; once a session is enough.
+	if ( prompted or file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
+	prompted = true
 	timer.Simple( 3, SoundMap.Prompt )
 end )
+-- PBS switched off and on again forgets the map: load it again then.
+hook.Add( "PBS_EngineStopped", "pbs_soundmap", function() tried = false end )
 
 -- A finished bake while playing: tell the player once.
 local lastPhase
-hook.Add( "Think", "pbs_soundmap_done", function()
+PBS.Hook( "Think", "pbs_soundmap_done", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase, _, _, err = PBS.module.SoundMapStatus()
 	if ( phase != lastPhase and lastPhase == "baking" ) then
@@ -253,7 +256,7 @@ hook.Add( "Think", "pbs_soundmap_done", function()
 end )
 
 -- While baking: a small progress line at the top of the screen.
-hook.Add( "HUDPaint", "pbs_soundmap_progress", function()
+PBS.Hook( "HUDPaint", "pbs_soundmap_progress", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase, progress, step = PBS.module.SoundMapStatus()
 	if ( phase != "baking" ) then return end

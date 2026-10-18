@@ -53,4 +53,5 @@ hook.Add( "InitPostEntity", "pbs_loader", function()
 		return
 	end
 	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "module ", PBS.module.Version(), " loaded\n" )
+	PBS.Active.Set( PBS.Active.Wanted() )
 end )

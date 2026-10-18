@@ -299,7 +299,7 @@ function Map.DeleteFiles()
 	return deleted
 end
 
-hook.Add( "Think", "pbs_map_job", function()
+PBS.Hook( "Think", "pbs_map_job", function()
 	if ( !job ) then return end
 	local ok, err = coroutine.resume( job )
 	if ( !ok ) then
@@ -375,9 +375,9 @@ function Map.RefreshObjects()
 	for _, ent in ipairs( ents.GetAll() ) do Track( ent ) end
 end
 
-hook.Add( "NetworkEntityCreated", "pbs_map_objects", function( ent ) timer.Simple( 0, function() Track( ent ) end ) end )
+PBS.Hook( "NetworkEntityCreated", "pbs_map_objects", function( ent ) timer.Simple( 0, function() Track( ent ) end ) end )
 
-hook.Add( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
+PBS.Hook( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
 	if ( fullUpdate ) then return end
 	local index = ent:EntIndex()
 	if ( Map.objects[ index ] ) then
@@ -387,19 +387,24 @@ hook.Add( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
 	end
 end )
 
--- Moving objects are sent at most 20 times a second each, and only when they moved by more
--- than half a unit or turned by more than half a degree.
-hook.Add( "Think", "pbs_map_objects", function()
+-- Moving objects are looked at 20 times a second each (spread over the frames) and sent when
+-- they moved by more than half a unit or turned by more than half a degree. Asleep physics
+-- objects are skipped (each look makes a little Lua garbage: a position and an angle).
+PBS.Hook( "Think", "pbs_map_objects", function()
 	local now = SysTime()
 	for index, o in pairs( Map.objects ) do
 		local ent = o.ent
 		if ( IsValid( ent ) and now >= ( o.next or 0 ) ) then
-			local pos, ang = Pose( ent )
-			local da = ang - o.ang
-			if ( pos:DistToSqr( o.pos ) > 0.25 or math.abs( math.NormalizeAngle( da.p ) ) + math.abs( math.NormalizeAngle( da.y ) ) + math.abs( math.NormalizeAngle( da.r ) ) > 0.5 ) then
-				o.pos, o.ang = pos, ang
-				o.next = now + 0.05
-				PBS.module.ObjectMove( index, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+			o.next = now + 0.05
+			local phys = ent:GetMoveType() == MOVETYPE_VPHYSICS and ent:GetPhysicsObject()
+			if ( !( phys and IsValid( phys ) and phys:IsAsleep() and o.sent ) ) then
+				local pos, ang = Pose( ent )
+				local op, oa = o.pos, o.ang
+				if ( pos:DistToSqr( op ) > 0.25 or math.abs( math.AngleDifference( ang.p, oa.p ) ) + math.abs( math.AngleDifference( ang.y, oa.y ) ) + math.abs( math.AngleDifference( ang.r, oa.r ) ) > 0.5 ) then
+					o.pos, o.ang = pos, ang
+					PBS.module.ObjectMove( index, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+				end
+				o.sent = true
 			end
 		end
 	end
@@ -415,7 +420,7 @@ concommand.Add( "pbs_map_delete", function()
 	MsgN( "[PBS] deleted ", n, " file(s) for ", game.GetMap() )
 end )
 
-hook.Add( "HUDPaint", "pbs_map_progress", function()
+PBS.Hook( "HUDPaint", "pbs_map_progress", function()
 	local s = Map.state
 	if ( s.phase == "idle" or s.phase == "active" or s.phase == "cancelled" ) then return end
 	local text = s.phase == "failed" and ( "PBS: " .. s.message ) or string.format( "PBS: %s %d%%", s.message, math.floor( s.progress * 100 ) )
