@@ -67,6 +67,8 @@ namespace pbs::soundmap
         uint64_t airVoxels = 0;
         uint64_t solidVoxels = 0;
         uint32_t basins = 0;                        // before merging
+        uint32_t skyboxes = 0;                      // 3D skyboxes left out
+        uint32_t openMerges = 0;                    // rooms joined because their opening was most of their boundary
         double seconds = 0.0;
         double phaseSeconds[ 8 ] = {};              // air, distance, rooms, merge, split, portals, acoustics, doors
         uint64_t peakBytes = 0;

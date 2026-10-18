@@ -43,6 +43,7 @@ namespace pbs::soundmap
         float corridorMaxContact = 3.0f;
         float minRegionM3 = 2.0f;
         float finalMinRegionM3 = 6.0f;       // after all cuts, smaller pieces join a neighbour
+        float mergeOpenRatio = 0.25f;        // rooms whose opening is this much of the smaller one's boundary are one (0: never)
         // A tube (corridor, tunnel, vent): at least tubeMinLengthM long along its middle, its
         // volume / length (mean cross-section) at most tubeMaxCrossM2, and slender:
         // length^1.5 / sqrt(volume) at least tubeRatio (a 30 m x 2.4 x 3.3 m corridor: 10.6;
@@ -60,6 +61,9 @@ namespace pbs::soundmap
         const geo::World* world = nullptr;
         std::vector<AcousticMaterial> materials;   // world.surfaceMaterial indexes these
         std::vector<Vec3> seeds;                   // spawn points, entities: where people can be
+        // The 3D skybox's camera (sky_camera): the box of sky walls around it is left out (it is
+        // scenery seen from afar, often as big as the map; no one can be in it).
+        std::vector<Vec3> skyCameras;
         std::vector<Door> doors;
         BakeSettings settings;
         const std::atomic<bool>* cancel = nullptr;

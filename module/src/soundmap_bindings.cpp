@@ -31,7 +31,7 @@ namespace pbs
 {
     namespace
     {
-        constexpr uint32_t kBakeVersion = 1;   // bake settings and algorithm; bump to re-bake old maps
+        constexpr uint32_t kBakeVersion = 2;   // bake settings and algorithm; bump to re-bake old maps
 
         struct SoundMapState
         {
@@ -169,6 +169,7 @@ namespace pbs
             }
             if ( g_source.mapSeeds )
                 for ( const Vec3& seed : g_source.mapSeeds() ) input->seeds.push_back( seed );
+            if ( g_source.skyCameras ) input->skyCameras = g_source.skyCameras();
             if ( input->seeds.empty() ) { LUA->PushBool( false ); LUA->PushString( "no seeds" ); return 2; }
 
             const std::wstring path = FilePath();

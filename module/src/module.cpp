@@ -307,6 +307,28 @@ LUA_FUNCTION( EarRing )
     return 0;
 }
 
+// pbs.Deafen( silence, recovery, [tone 0..1], [depth 0..1] ): deafness after a blast (PBS 2):
+// `silence` seconds of near-total silence under the ringing tone, then hearing comes back over
+// `recovery` seconds, the bass first.
+LUA_FUNCTION( Deafen )
+{
+    if ( !g_engine ) return 0;
+    pbs::DeafParams p;
+    p.silence = float( LUA->CheckNumber( 1 ) );
+    p.recovery = float( LUA->CheckNumber( 2 ) );
+    p.tone = std::clamp( OptNumber( LUA, 3, 1.0f ), 0.0f, 1.0f );
+    p.depth = std::clamp( OptNumber( LUA, 4, 1.0f ), 0.0f, 1.0f );
+    g_engine->Deafen( p );
+    return 0;
+}
+
+// pbs.Hearing() -> 0..1: how much you hear right now (1 when not deaf); voice chat follows it.
+LUA_FUNCTION( Hearing )
+{
+    LUA->PushNumber( g_engine ? g_engine->Hearing() : 1.0 );
+    return 1;
+}
+
 // pbs.SetBodies( { x1, y1, z1, x2, y2, z2, radius, ... } ): people and NPCs near you, as capsules
 LUA_FUNCTION( SetBodies )
 {
@@ -470,6 +492,7 @@ LUA_FUNCTION( Stats )
     LUA->PushBool( s.listenerInWater );         LUA->SetField( -2, "listenerInWater" );
     LUA->PushBool( s.deviceRunning );           LUA->SetField( -2, "deviceRunning" );
     LUA->PushNumber( double( s.soundMemoryBytes ) ); LUA->SetField( -2, "soundMemoryBytes" );
+    LUA->PushNumber( s.hearing );               LUA->SetField( -2, "hearing" );
     LUA->PushBool( s.soundMap );                LUA->SetField( -2, "soundMap" );
     LUA->PushNumber( s.listenerRegion + 1 );    LUA->SetField( -2, "listenerRoom" );   // 0: none
     LUA->PushNumber( s.roomReverbs );           LUA->SetField( -2, "roomReverbs" );
@@ -588,7 +611,7 @@ GMOD_MODULE_OPEN()
     const Entry functions[] = {
         { "Version", Version }, { "Init", Init }, { "Shutdown", Shutdown },
         { "LoadSound", LoadSound }, { "LoadSoundNow", LoadSoundNow }, { "SoundState", SoundState }, { "SoundInfo", SoundInfo },
-        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "SetBodies", SetBodies }, { "VoiceDirection", VoiceDirection }, { "VoiceEnergy", VoiceEnergy }, { "VoiceAlive", VoiceAlive }, { "Meter", Meter }, { "SetSubmerged", SetSubmerged }, { "MadeSound", MadeSound },
+        { "Play", Play }, { "Update", Update }, { "Stop", Stop }, { "StopAll", StopAll }, { "EarRing", EarRing }, { "Deafen", Deafen }, { "Hearing", Hearing }, { "SetBodies", SetBodies }, { "VoiceDirection", VoiceDirection }, { "VoiceEnergy", VoiceEnergy }, { "VoiceAlive", VoiceAlive }, { "Meter", Meter }, { "SetSubmerged", SetSubmerged }, { "MadeSound", MadeSound },
         { "SetListener", SetListener }, { "SetSettings", SetSettings }, { "DefaultSettings", DefaultSettings }, { "SetPaused", SetPaused },
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },

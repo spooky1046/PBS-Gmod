@@ -100,6 +100,17 @@ namespace pbs
         float bodyBlock = 1.0f;
     };
 
+    // Deafness after a blast (PBS 2, milestone 5; the player's numbers): after the bang itself,
+    // near-total silence (70 dB down at depth 1) under the ringing tone, then hearing comes back,
+    // the bass first and the treble last, the tone fading with it.
+    struct DeafParams
+    {
+        float silence = 2.0f;     // s
+        float recovery = 5.0f;    // s
+        float tone = 1.0f;        // ringing tone, 0..1 of its level setting
+        float depth = 1.0f;       // 1: 70 dB down; less is milder
+    };
+
     struct EngineStats
     {
         uint32_t activeVoices = 0;
@@ -114,6 +125,7 @@ namespace pbs
         uint32_t deviceReroutes = 0;
         uint32_t deviceStops = 0;
         float ring = 0.0f;              // ear ringing right now, 0..1
+        float hearing = 1.0f;           // how much you hear right now (mid band, 0..1; deafness)
         bool listenerInWater = false;
         bool deviceRunning = false;
         double deviceLatencyMs = 0.0;   // device buffering (periods x period size) + one engine block
@@ -161,6 +173,10 @@ namespace pbs
         // Ear ringing after an explosion (plan A12): everything muffled and a high tone that
         // fades over 2 to 7 s. intensity 0..1.
         void EarRing( float intensity, float tone = 1.0f );
+        // Deafness (milestone 5). A new blast while deaf keeps whichever leaves you deaf longer.
+        void Deafen( const DeafParams& params );
+        // How much you hear right now, 0..1 (voice chat follows it in Lua). Any thread.
+        float Hearing() const { return m_hearingShared.load( std::memory_order_relaxed ); }
         // People and NPCs near you, for bodyBlock. Game thread, once a frame.
         void SetBodies( const std::vector<Body>& bodies );
         // Diagnostics: the direction a voice was last heard from, in listener space (x right,
@@ -294,17 +310,19 @@ namespace pbs
         // Water and ear ringing (audio thread unless noted).
         bool m_listenerInWater = false;
         std::atomic<bool> m_listenerInWaterShared{ false };
-        float m_ringIntensity = 0.0f;     // of the current ringing, 0..1
-        float m_ringTone = 1.0f;          // its tone, 0..1 (0: deafness only)
+        DeafParams m_deaf;                // the current deafness
+        bool m_deafActive = false;
         float m_windState[ 4 ] = {};      // wind noise filters, per ear
         uint32_t m_windSeed = 12345u;
         float m_windGust = 0.0f;
         static constexpr int kMaxBodies = 24;
         Body m_bodies[ kMaxBodies ];
         int m_bodyCount = 0;              // audio thread
-        double m_ringSeconds = 1e9;       // since it started
-        float m_ringLevel = 0.0f;         // envelope now, 0..1
+        double m_deafSeconds = 1e9;       // since it started
+        float m_hearApplied[ 2 ] = { 1.0f, 1.0f };   // low / high gain at the end of the last block
+        float m_toneApplied = 0.0f;
         std::atomic<float> m_ringShared{ 0.0f };
+        std::atomic<float> m_hearingShared{ 1.0f };
         struct DirectionProbe
         {
             std::atomic<uint32_t> generation{ 0 };

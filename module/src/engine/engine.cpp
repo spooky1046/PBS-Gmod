@@ -47,6 +47,7 @@ namespace pbs
         bool inWater = false;     // Play/Update: the sound; Listener: the listener
         float ring = 0.0f;
         float ringTone = 1.0f;
+        DeafParams deaf;
         Body bodies[ 24 ];
         int bodyCount = 0;
 
@@ -164,21 +165,46 @@ namespace pbs
 
         constexpr int kTailBlocks = 4;   // ~20 ms for the HRTF filters to ring out
 
-        // Ear-ringing envelope, 0..1: nothing for the first 0.2 s (the bang), down in 0.1 s,
-        // held 1 to 2 s, then a return over 5 to 10 s (by intensity): quick at first, the last
-        // bit slow, as hearing recovers.
-        float RingEnvelope( double t, float intensity )
+        // Hearing during a deafness, t seconds after the blast: the bang itself is heard for
+        // 0.15 s, hearing goes in 0.05 s, stays gone for `silence`, then comes back over
+        // `recovery`, the bass in 60 % of that time, the treble last (temporary hearing loss
+        // hits the highs most and they recover last). In dB the loss shrinks fast at first and
+        // slowly at the end. Gains are linear; tone 0..1.
+        constexpr double kDeafOnset = 0.15, kDeafFall = 0.05;
+        struct HearingNow { float low = 1.0f, high = 1.0f, tone = 0.0f; bool done = false; };
+        HearingNow HearingAt( double t, const DeafParams& d )
         {
-            const double onset = 0.2, attack = 0.1, hold = 1.0 + 1.0 * intensity, release = 5.0 + 5.0 * intensity;
-            if ( intensity <= 0.0f || t < onset ) return 0.0f;
-            t -= onset;
-            if ( t < attack ) return float( t / attack );
-            t -= attack;
-            if ( t < hold ) return 1.0f;
-            t -= hold;
-            if ( t >= release ) return 0.0f;
-            const double x = 1.0 - t / release;
-            return float( x * x );
+            HearingNow h;
+            const float floorDb = -70.0f * std::clamp( d.depth, 0.0f, 1.0f );
+            auto gain = []( float db ) { return std::pow( 10.0f, db / 20.0f ); };
+            if ( t < kDeafOnset ) return h;
+            t -= kDeafOnset;
+            if ( t < kDeafFall )
+            {
+                const float x = float( t / kDeafFall );
+                h.low = h.high = gain( floorDb * x );
+                h.tone = x;
+                return h;
+            }
+            t -= kDeafFall;
+            if ( t < d.silence )
+            {
+                h.low = h.high = gain( floorDb );
+                h.tone = 1.0f;
+                return h;
+            }
+            t -= d.silence;
+            const double r = std::max( 0.05, double( d.recovery ) );
+            if ( t >= r )
+            {
+                h.done = true;
+                return h;
+            }
+            const float xl = float( std::min( 1.0, t / ( 0.6 * r ) ) ), xh = float( t / r );
+            h.low = gain( floorDb * ( 1.0f - xl ) * ( 1.0f - xl ) );
+            h.high = gain( floorDb * ( 1.0f - xh ) * ( 1.0f - xh ) );
+            h.tone = ( 1.0f - xh ) * ( 1.0f - xh );
+            return h;
         }
         constexpr float kLowShelfHz = 200.0f, kHighShelfHz = 3500.0f;
 
@@ -711,11 +737,26 @@ namespace pbs
 
     void Engine::EarRing( float intensity, float tone )
     {
+        // The older call: intensity 0..1 to 2 to 4 s of silence and 5 to 15 s back.
+        const float i = std::clamp( intensity, 0.0f, 1.0f );
+        DeafParams p;
+        p.silence = 2.0f + 2.0f * i;
+        p.recovery = 5.0f + 10.0f * i;
+        p.tone = std::clamp( tone, 0.0f, 1.0f );
+        p.depth = std::min( 1.0f, 0.5f + i );
+        Deafen( p );
+    }
+
+    void Engine::Deafen( const DeafParams& params )
+    {
         if ( !m_initialised ) return;
         Command c;
         c.type = CommandType::Ring;
-        c.ring = intensity;
-        c.ringTone = tone;
+        c.deaf = params;
+        c.deaf.silence = std::clamp( params.silence, 0.0f, 30.0f );
+        c.deaf.recovery = std::clamp( params.recovery, 0.05f, 60.0f );
+        c.deaf.tone = std::clamp( params.tone, 0.0f, 1.0f );
+        c.deaf.depth = std::clamp( params.depth, 0.0f, 1.0f );
         PushCommand( c );
     }
 
@@ -791,6 +832,7 @@ namespace pbs
         s.deviceReroutes = m_reroutes.load();
         s.deviceStops = m_deviceStops.load();
         s.ring = m_ringShared.load();
+        s.hearing = m_hearingShared.load();
         s.listenerInWater = m_listenerInWaterShared.load();
         s.deviceRunning = m_device && m_device->initialised && ma_device_is_started( &m_device->device );
         s.soundMemoryBytes = m_sounds.MemoryBytes();
@@ -921,21 +963,27 @@ namespace pbs
                 break;
             case CommandType::Ring:
             {
-                // A new blast restarts the ringing unless a stronger one is still going.
-                const float intensity = std::clamp( c.ring, 0.0f, 1.0f );
-                if ( intensity * 1.001f >= m_ringIntensity * m_ringLevel )
+                // A new blast while deaf: whichever leaves you deaf longer, the deeper and the louder
+                // tone. One that comes while the bang is still being heard just joins it.
+                DeafParams next = c.deaf;
+                if ( m_deafActive )
                 {
-                    // A blast's deafness (no tone) doesn't silence a ringing that's already there.
-                    const float tone = std::clamp( c.ringTone, 0.0f, 1.0f );
-                    m_ringTone = m_ringLevel > 0.01f ? std::max( m_ringTone, tone ) : tone;
-                    m_ringIntensity = intensity;
-                    m_ringSeconds = 0.0;
+                    const double past = std::max( 0.0, m_deafSeconds - kDeafOnset - kDeafFall );
+                    const double silenceLeft = std::max( 0.0, double( m_deaf.silence ) - past );
+                    const double recoveryLeft = std::min( double( m_deaf.recovery ), double( m_deaf.recovery ) + double( m_deaf.silence ) - past );
+                    next.silence = std::max( next.silence, float( silenceLeft ) );
+                    next.recovery = std::max( next.recovery, float( recoveryLeft ) );
+                    next.depth = std::max( next.depth, m_deaf.depth );
+                    next.tone = std::max( next.tone, m_deaf.tone );
+                    if ( m_deafSeconds < kDeafOnset )
+                    {
+                        m_deaf = next;   // keep its own start
+                        break;
+                    }
                 }
-                else if ( c.ringTone > m_ringTone )
-                {
-                    // Hurt while already deafened by the blast: the tone joins in.
-                    m_ringTone = std::clamp( c.ringTone, 0.0f, 1.0f );
-                }
+                m_deaf = next;
+                m_deafActive = true;
+                m_deafSeconds = 0.0;
                 break;
             }
             case CommandType::Bodies:
@@ -1124,19 +1172,18 @@ namespace pbs
         m_masterApplied = masterTarget;
         m_pauseGain = pauseTarget;
 
-        // Ear ringing (plan A12, reworked after test drop 7): the bang itself is heard first;
-        // 0.2 s later everything drops very quiet (up to 25 dB down, highs another 20 dB)
-        // under a high tone, stays there 1 to 2 s, then comes back slowly over 5 to 10 s, longer
-        // for a bigger blast. The tone is capped at ringToneLevel and follows the volume.
-        m_ringLevel = RingEnvelope( m_ringSeconds, m_ringIntensity );
-        m_ringSeconds += double( block ) / m_config.sampleRate;
-        if ( m_ringLevel > 1e-3f )
+        // Deafness (milestone 5): everything PBS plays, reverb included, split at 1 kHz into bass
+        // and treble, each at its hearing gain (ramped across the block), under the ringing
+        // tone. The tone is capped at ringToneLevel and follows the volume.
+        if ( m_deafActive )
         {
-            const float level = m_ringLevel * m_ringIntensity;
+            const HearingNow h = HearingAt( m_deafSeconds, m_deaf );
+            m_deafSeconds += double( block ) / m_config.sampleRate;
+            if ( h.done && m_hearApplied[ 0 ] >= 0.9999f && m_hearApplied[ 1 ] >= 0.9999f && m_toneApplied <= 1e-5f ) m_deafActive = false;
             const float a = Shelf::Coefficient( 1000.0f, m_config.sampleRate );
-            const float g = std::pow( 10.0f, -20.0f * level / 20.0f ) - 1.0f;
-            const float duck = std::pow( 10.0f, -25.0f * level / 20.0f );
-            const float tone = std::min( m_settings.ringToneLevel, 0.126f ) * level * m_ringTone * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
+            const float lowStep = ( h.low - m_hearApplied[ 0 ] ) / float( block ), highStep = ( h.high - m_hearApplied[ 1 ] ) / float( block );
+            const float toneTarget = std::min( m_settings.ringToneLevel, 0.126f ) * h.tone * m_deaf.tone * std::min( 1.0f, m_settings.masterGain ) * pauseTarget;
+            const float toneStep = ( toneTarget - m_toneApplied ) / float( block );
             const double w0 = 6.283185307 * 3700.0 / m_config.sampleRate, w1 = 6.283185307 * 3707.0 / m_config.sampleRate;
             float* outs[ 2 ] = { left, right };
             for ( int ch = 0; ch < 2; ch++ )
@@ -1147,13 +1194,24 @@ namespace pbs
                 {
                     float& x = outs[ ch ][ i ];
                     st += a * ( x - st );
-                    x = ( x + g * ( x - st ) ) * duck + tone * float( std::sin( m_ringPhase[ ch ] ) );
+                    const float lo = m_hearApplied[ 0 ] + lowStep * float( i + 1 ), hi = m_hearApplied[ 1 ] + highStep * float( i + 1 );
+                    const float tone = m_toneApplied + toneStep * float( i + 1 );
+                    x = lo * st + hi * ( x - st ) + tone * float( std::sin( m_ringPhase[ ch ] ) );
                     m_ringPhase[ ch ] += w;
                 }
                 m_ringPhase[ ch ] = std::fmod( m_ringPhase[ ch ], 6.283185307 );
             }
+            m_hearApplied[ 0 ] = h.low;
+            m_hearApplied[ 1 ] = h.high;
+            m_toneApplied = toneTarget;
+            m_ringShared.store( h.tone * m_deaf.tone, std::memory_order_relaxed );
+            m_hearingShared.store( std::sqrt( h.low * h.high ), std::memory_order_relaxed );
         }
-        m_ringShared = m_ringLevel * m_ringIntensity;
+        else
+        {
+            m_ringShared.store( 0.0f, std::memory_order_relaxed );
+            m_hearingShared.store( 1.0f, std::memory_order_relaxed );
+        }
         m_limiter.Process( left, right, block );
         const float reduction = m_limiter.TakeMaxReductionDb();
         if ( reduction < m_limiterDb.load() ) m_limiterDb = reduction;

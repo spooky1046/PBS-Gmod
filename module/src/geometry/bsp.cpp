@@ -45,8 +45,15 @@ namespace pbs::geo
             return true;
         }
 
-        // The entity lump: { "key" "value" ... } blocks. Only brush entities are kept.
-        void ParseEntities( const LumpData& lump, std::vector<BrushEntity>& out )
+        bool IsSpawnClass( const std::string& c )
+        {
+            return c == "info_player_start" || c == "info_player_deathmatch" || c == "info_player_combine" || c == "info_player_rebel" ||
+                   c == "info_player_terrorist" || c == "info_player_counterterrorist" || c == "gmod_player_start" || c == "info_player_teamspawn";
+        }
+
+        // The entity lump: { "key" "value" ... } blocks. Brush entities are kept, and the
+        // positions of the sky camera and the spawn points.
+        void ParseEntities( const LumpData& lump, std::vector<BrushEntity>& out, Bsp& bsp )
         {
             const char* p = reinterpret_cast<const char*>( lump.bytes.data() );
             const char* end = p + lump.bytes.size();
@@ -93,6 +100,8 @@ namespace pbs::geo
                         brush = true;
                     }
                 }
+                if ( e.classname == "sky_camera" ) bsp.skyCameras.push_back( e.origin );
+                else if ( IsSpawnClass( e.classname ) ) bsp.spawnPoints.push_back( e.origin );
                 if ( brush && e.model > 0 ) out.push_back( std::move( e ) );
             }
         }
@@ -387,7 +396,7 @@ namespace pbs::geo
             for ( size_t i = 0; i < n; i++ ) out.dispVerts[ i ] = { vr.GetVec( i * 20 ), vr.Get<float>( i * 20 + 12 ) };
         }
 
-        ParseEntities( lumps[ LUMP_ENTITIES ], out.brushEntities );
+        ParseEntities( lumps[ LUMP_ENTITIES ], out.brushEntities, out );
         ParseStaticProps( lumps[ LUMP_GAME_LUMP ], out );
         return true;
     }

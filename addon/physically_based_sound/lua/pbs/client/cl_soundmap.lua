@@ -63,8 +63,60 @@ end
 hook.Add( "Think", "pbs_soundmap", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase = PBS.module.SoundMapStatus()
-	if ( phase == "ready" and !SoundMap.regions ) then SoundMap.Refresh() end
-	if ( phase != "ready" ) then SoundMap.regions, SoundMap.portals = nil, nil end
+	if ( phase == "ready" and !SoundMap.regions ) then SoundMap.Refresh() SoundMap.LinkDoors() end
+	if ( phase != "ready" ) then SoundMap.regions, SoundMap.portals, SoundMap.doorLinks = nil, nil, nil end
+end )
+
+--
+-- Doors (milestone 2): each door of the sound map is found again among the map's entities (by its
+-- index when baked, else the nearest of its class), and how open it is (the server sends it, see
+-- sv_doors.lua) goes to the module, which opens or shuts the portal it sits in.
+--
+function SoundMap.LinkDoors()
+	SoundMap.doorLinks = {}
+	local doors = PBS.module.SoundMapDoors and PBS.module.SoundMapDoors()
+	if ( !doors ) then return end
+	for i, d in ipairs( doors ) do
+		local centre = ( Vector( d.mins.x, d.mins.y, d.mins.z ) + Vector( d.maxs.x, d.maxs.y, d.maxs.z ) ) * 0.5
+		local ent = Entity( d.ent )
+		if ( !IsValid( ent ) or ent:GetClass() != d.class ) then
+			ent = nil
+			local best = 64 * 64
+			for _, e in ipairs( ents.FindByClass( d.class ) ) do
+				local dd = e:WorldSpaceCenter():DistToSqr( centre )
+				if ( dd < best ) then best, ent = dd, e end
+			end
+		end
+		SoundMap.doorLinks[ i ] = { ent = ent, class = d.class, centre = centre, open = -1 }
+	end
+end
+
+local nextRelink = 0
+timer.Create( "pbs_soundmap_doors", 0.1, 0, function()
+	local links = SoundMap.doorLinks
+	if ( !links or !PBS.module or !PBS.module.SoundMapSetDoor ) then return end
+	local relink = CurTime() > nextRelink
+	if ( relink ) then nextRelink = CurTime() + 5 end
+	for i, link in ipairs( links ) do
+		-- A door the client hasn't seen yet (outside what the server sends) keeps its last state;
+		-- one that is gone (a broken window) is open.
+		local ent = link.ent
+		if ( !IsValid( ent ) and relink ) then
+			ent = nil
+			local best = 64 * 64
+			for _, e in ipairs( ents.FindByClass( link.class ) ) do
+				local dd = e:WorldSpaceCenter():DistToSqr( link.centre )
+				if ( dd < best ) then best, ent = dd, e end
+			end
+			link.ent = ent
+		end
+		local open = link.open < 0 and 1 or link.open
+		if ( IsValid( ent ) and !ent:IsDormant() ) then open = ent:GetNW2Float( "pbs_open", 1 ) elseif ( link.ent == nil and relink ) then open = 1 end
+		if ( math.abs( open - link.open ) > 0.02 ) then
+			link.open = open
+			PBS.module.SoundMapSetDoor( i, open )
+		end
+	end
 end )
 
 --

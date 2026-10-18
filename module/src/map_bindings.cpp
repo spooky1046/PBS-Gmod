@@ -916,6 +916,7 @@ namespace pbs
         {
             std::vector<Vec3> seeds;
             if ( !g_map.bsp ) return seeds;
+            for ( const Vec3& p : g_map.bsp->spawnPoints ) seeds.push_back( p + Vec3{ 0, 0, 40 } );
             for ( const auto& p : g_map.bsp->props ) seeds.push_back( p.origin + Vec3{ 0, 0, 16 } );
             for ( const auto& e : g_map.bsp->brushEntities )
                 if ( e.model > 0 && size_t( e.model ) < g_map.bsp->models.size() )
@@ -925,6 +926,7 @@ namespace pbs
                 }
             return seeds;
         };
+        source.skyCameras = []() { return g_map.bsp ? g_map.bsp->skyCameras : std::vector<Vec3>{}; };
         source.onChange = []( std::shared_ptr<const soundmap::SoundMap> map ) { if ( g_map.engine ) g_map.engine->SetSoundMap( std::move( map ) ); };
         source.setDoor = []( int door, float open ) { if ( g_map.engine ) g_map.engine->SetDoorOpen( door, open ); };
         SetSoundMapSource( source );

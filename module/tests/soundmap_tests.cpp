@@ -8,9 +8,13 @@
 #include "engine/room_reverb.h"
 #include "engine/engine.h"
 #include "engine/sound_bank.h"
+#include "geometry/bsp.h"
 
 #include <random>
 #include <thread>
+#include <numeric>
+#include <fstream>
+#include <iterator>
 
 #include <chrono>
 #include <cmath>
@@ -112,8 +116,8 @@ namespace
         for ( size_t i = 0; i < m.regions.size() && i < 12; i++ )
         {
             const Region& r = m.regions[ i ];
-            std::printf( "      room %zu: %.1f m3, walls %.1f m2 (absorption %.2f), openings %.1f m2, peak %.0f u, T60 %.2f/%.2f/%.2f s, sky %.2f, %zu portals, x %.0f..%.0f y %.0f..%.0f\n", i, r.volume,
-                r.surface, r.absorption[ 1 ], r.openings, r.peak, r.reverbTime[ 0 ], r.reverbTime[ 1 ], r.reverbTime[ 2 ], r.skyFraction, r.portals.size(), r.mins.x, r.maxs.x, r.mins.y, r.maxs.y );
+            std::printf( "      room %zu: %.1f m3, walls %.1f m2 (absorption %.2f), openings %.1f m2, peak %.0f u, T60 %.2f/%.2f/%.2f s, sky %.2f, %zu portals, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f\n", i, r.volume,
+                r.surface, r.absorption[ 1 ], r.openings, r.peak, r.reverbTime[ 0 ], r.reverbTime[ 1 ], r.reverbTime[ 2 ], r.skyFraction, r.portals.size(), r.mins.x, r.maxs.x, r.mins.y, r.maxs.y, r.mins.z, r.maxs.z );
         }
         for ( size_t i = 0; i < m.portals.size() && i < 12; i++ )
         {
@@ -676,6 +680,161 @@ namespace
         rig.engine.Shutdown();
     }
 
+    // Deafness (milestone 5, the plan's pass criteria): during the silence everything is at least
+    // 60 dB down, at the end back within 1 dB; the bass comes back before the treble.
+    void TestDeafness()
+    {
+        std::puts( "deafness after a blast" );
+        EngineRig rig;
+        if ( !rig.Start() ) { Check( false, "engine starts" ); return; }
+        EngineSettings es;
+        es.ringToneLevel = 0.0f;   // the tone apart, to measure the silence
+        rig.engine.SetSettings( es );
+        ListenerState l;
+        rig.engine.SetListener( l );
+        PlayParams p;
+        p.sound = rig.noise;
+        p.position = { 100, 0, 0 };
+        p.loop = true;
+        const VoiceHandle h = rig.engine.Play( p );
+        rig.Render( 0.5f );
+        const auto before = rig.Render( 1.0f );
+        DeafParams d;
+        d.silence = 2.0f;
+        d.recovery = 5.0f;
+        rig.engine.Deafen( d );
+        rig.Render( 0.3f );                                  // the bang, then hearing goes
+        const auto silent = rig.Render( 1.5f );              // 0.3 .. 1.8 s: silent
+        const float hearingSilent = rig.engine.Hearing();
+        rig.Render( 0.5f + 2.0f );                           // to 4.3 s: 2.1 s into the return
+        const auto middle = rig.Render( 0.5f );              // 4.3 .. 4.8 s
+        rig.Render( 2.6f );                                  // past 7.2 s: back
+        const auto after = rig.Render( 1.0f );
+        rig.engine.Stop( h, 0.0f );
+        const double silentDrop = TotalDb( before ) - TotalDb( silent );
+        const double back = TotalDb( before ) - TotalDb( after );
+        const double lowLoss = BandDb( before, 400 ).Both() - BandDb( middle, 400 ).Both();
+        const double highLoss = BandDb( before, 10000 ).Both() - BandDb( middle, 10000 ).Both();
+        Check( silentDrop >= 60.0 && hearingSilent < 0.01f, Fmt( "during the silence everything is %.0f dB down (you hear %.4f)", silentDrop, hearingSilent ) );
+        Check( std::fabs( back ) < 1.0, Fmt( "after silence and return it is back within %.2f dB", std::fabs( back ) ) );
+        Check( highLoss > lowLoss + 6.0, Fmt( "half way back the bass is %.1f dB down and the treble %.1f dB: the bass comes back first", lowLoss, highLoss ) );
+
+        // With the tone: during the silence only the tone (a few kHz, capped).
+        es.ringToneLevel = 0.126f;
+        rig.engine.SetSettings( es );
+        const VoiceHandle h2 = rig.engine.Play( p );
+        rig.Render( 0.5f );
+        rig.engine.Deafen( d );
+        rig.Render( 0.3f );
+        const auto toneOnly = rig.Render( 1.0f );
+        rig.engine.Stop( h2, 0.0f );
+        // A pure tone of amplitude 0.126 in each ear: energy n * 0.126^2 / 2.
+        const double expected = 10.0 * std::log10( double( toneOnly.size() ) * 0.126 * 0.126 / 2.0 );
+        Check( std::fabs( TotalDb( toneOnly ) - expected ) < 0.5, Fmt( "with the ringing tone on, the silence holds only the tone (%.2f dB from a pure tone)", TotalDb( toneOnly ) - expected ) );
+        rig.engine.Shutdown();
+    }
+
+    // A real map from its BSP file (pbs_soundmap_tests map <path> [voxel]): parse, build, bake
+    // with the map's own seeds (static props, brush entities), report. Sky by its tool texture.
+    int BakeMapFile( const std::string& path, float voxel )
+    {
+        std::ifstream file( path, std::ios::binary );
+        if ( !file ) { std::printf( "no %s\n", path.c_str() ); return 2; }
+        const std::vector<uint8_t> bytes( ( std::istreambuf_iterator<char>( file ) ), std::istreambuf_iterator<char>() );
+        geo::Bsp bsp;
+        std::string error;
+        if ( !geo::ParseBspFile( bytes, bsp, error ) ) { std::printf( "parse: %s\n", error.c_str() ); return 2; }
+        auto world = std::make_shared<geo::World>();
+        geo::BuildInput bi;
+        bi.bsp = &bsp;
+        if ( !geo::BuildWorld( bi, *world, error ) ) { std::printf( "build: %s\n", error.c_str() ); return 2; }
+        std::vector<AcousticMaterial> materials( 2 );
+        materials[ 0 ].name = "concrete";
+        for ( int b = 0; b < 3; b++ ) materials[ 0 ].absorption[ b ] = 0.05f;
+        materials[ 1 ].name = "sky";
+        for ( int b = 0; b < 3; b++ ) materials[ 1 ].absorption[ b ] = 1.0f;
+        world->surfaceMaterial.assign( world->surfaces.size(), 0 );
+        int skySurfaces = 0;
+        for ( size_t i = 0; i < world->surfaces.size(); i++ )
+        {
+            std::string up = world->surfaces[ i ];
+            for ( char& c : up ) c = char( std::toupper( static_cast<unsigned char>( c ) ) );
+            if ( up.find( "TOOLS/TOOLSSKY" ) == 0 ) { world->surfaceMaterial[ i ] = 1; skySurfaces++; }
+        }
+        {
+            // The highest solids that aren't sky (they set how high outdoor air reaches).
+            std::vector<size_t> order( world->solids.size() );
+            std::iota( order.begin(), order.end(), size_t( 0 ) );
+            std::sort( order.begin(), order.end(), [ & ]( size_t a, size_t b ) { return world->solids[ a ].maxs.z > world->solids[ b ].maxs.z; } );
+            int shown = 0;
+            for ( size_t i : order )
+            {
+                const auto& so = world->solids[ i ];
+                const int surf = so.surface;
+                if ( surf >= 0 && world->surfaceMaterial[ size_t( surf ) ] == 1 ) continue;
+                if ( so.kind != geo::SolidKind::Block ) continue;
+                std::printf( "  high solid %zu: %s, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f\n", i, surf >= 0 ? world->surfaces[ size_t( surf ) ].c_str() : "?",
+                    so.mins.x, so.maxs.x, so.mins.y, so.maxs.y, so.mins.z, so.maxs.z );
+                if ( ++shown >= 12 ) break;
+            }
+            float tzMax = -1e9f;
+            int high = 0;
+            Vec3 tlo{ 1e9f, 1e9f, 1e9f }, thi{ -1e9f, -1e9f, -1e9f };
+            for ( const Vec3& v : world->terrain.vertices )
+            {
+                tzMax = std::max( tzMax, v.z );
+                if ( v.z > 2000.0f ) high++;
+                tlo = { std::min( tlo.x, v.x ), std::min( tlo.y, v.y ), std::min( tlo.z, v.z ) };
+                thi = { std::max( thi.x, v.x ), std::max( thi.y, v.y ), std::max( thi.z, v.z ) };
+            }
+            std::printf( "  terrain: %zu vertices, %d above z 2000, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f\n", world->terrain.vertices.size(), high, tlo.x, thi.x, tlo.y, thi.y, tlo.z, thi.z );
+            // Solids by footprint: the biggest ones and how high they reach.
+            std::sort( order.begin(), order.end(), [ & ]( size_t a, size_t b )
+            {
+                const auto& sa = world->solids[ a ];
+                const auto& sb = world->solids[ b ];
+                return ( sa.maxs.x - sa.mins.x ) * ( sa.maxs.y - sa.mins.y ) > ( sb.maxs.x - sb.mins.x ) * ( sb.maxs.y - sb.mins.y );
+            } );
+            for ( size_t k = 0; k < 8 && k < order.size(); k++ )
+            {
+                const auto& so = world->solids[ order[ k ] ];
+                std::printf( "  wide solid %zu: %s%s, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f\n", order[ k ], so.surface >= 0 ? world->surfaces[ size_t( so.surface ) ].c_str() : "?",
+                    so.kind == geo::SolidKind::Block ? "" : " (not blocking)", so.mins.x, so.maxs.x, so.mins.y, so.maxs.y, so.mins.z, so.maxs.z );
+            }
+        }
+        std::vector<Vec3> seeds;
+        for ( const Vec3& p : bsp.spawnPoints ) seeds.push_back( p + Vec3{ 0, 0, 40 } );
+        for ( const auto& prop : bsp.props ) seeds.push_back( prop.origin + Vec3{ 0, 0, 16 } );
+        for ( const auto& e : bsp.brushEntities )
+            if ( e.model > 0 && size_t( e.model ) < bsp.models.size() )
+                seeds.push_back( ( bsp.models[ size_t( e.model ) ].mins + bsp.models[ size_t( e.model ) ].maxs ) * 0.5f + e.origin );
+        std::printf( "%s: %zu solids, %zu terrain triangles, %zu surfaces (%d sky), %zu seeds, map %.0f..%.0f x %.0f..%.0f x %.0f..%.0f\n", path.c_str(),
+            world->solids.size(), world->terrain.triangles.size(), world->surfaces.size(), skySurfaces, seeds.size(),
+            world->mins.x, world->maxs.x, world->mins.y, world->maxs.y, world->mins.z, world->maxs.z );
+        BakeInput in;
+        in.world = world.get();
+        in.materials = materials;
+        in.seeds = seeds;
+        in.skyCameras = bsp.skyCameras;
+        in.settings.voxel = voxel;
+        std::string lastStep;
+        in.progress = [ & ]( const char* step, float ) { if ( lastStep != step ) { lastStep = step; std::printf( "  %s\n", step ); } };
+        SoundMap m;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = soundmap::Bake( in, m, error );
+        std::printf( "bake %s in %.1f s%s%s\n", ok ? "done" : "FAILED", std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count(), ok ? "" : ": ", error.c_str() );
+        std::printf( "  %zu spawn points, %zu sky cameras, %u skyboxes left out, %u rooms joined over wide openings\n", bsp.spawnPoints.size(), bsp.skyCameras.size(), m.stats.skyboxes, m.stats.openMerges );
+        int outdoor = 0, ringing = 0;
+        for ( const Region& r : m.regions )
+        {
+            if ( r.outdoor ) outdoor++;
+            if ( r.reverbTime[ 1 ] > 3.0f ) ringing++;
+        }
+        std::printf( "  %d rooms outdoors, %d ringing over 3 s\n", outdoor, ringing );
+        if ( ok ) Describe( m );
+        return ok ? 0 : 1;
+    }
+
     // A town of 100 houses with doors, to time a bake of a real size.
     void TestTown()
     {
@@ -725,10 +884,12 @@ namespace
 
 int main( int argc, char** argv )
 {
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "map" ) return BakeMapFile( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {
         TestEngine();
+        TestDeafness();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
@@ -741,6 +902,7 @@ int main( int argc, char** argv )
     TestDoorway();
     TestRoomReverb();
     TestEngine();
+    TestDeafness();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );
     return g_failed == 0 ? 0 : 1;

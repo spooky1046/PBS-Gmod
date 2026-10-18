@@ -130,6 +130,10 @@ namespace pbs::geo
         std::vector<std::string> propModels;
         std::vector<StaticProp> props;
         std::vector<BrushEntity> brushEntities;
+        // Point entities the sound map needs: where the 3D skybox's camera is (that box of scenery
+        // is not a place anyone can be) and where players spawn.
+        std::vector<Vec3> skyCameras;
+        std::vector<Vec3> spawnPoints;
         int staticPropVersion = 0;
         std::vector<std::string> warnings;   // non-fatal problems (e.g. compressed static props)
 

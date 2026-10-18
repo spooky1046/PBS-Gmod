@@ -3,6 +3,8 @@
 #include "../engine/coords.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -96,9 +98,8 @@ namespace pbs::soundmap
                 {
                     const uint16_t m = MaterialOf( m_world.solids[ i ].surface );
                     m_solidMaterial[ i ] = m;
-                    m_solidSky[ i ] = m != kNoMaterial && IsSky( m );
+                    m_solidSky[ i ] = ( m != kNoMaterial && IsSky( m ) ) || Unseen( m_world.solids[ i ].surface );
                 }
-                BuildCap();
             }
 
             float voxel;
@@ -106,6 +107,39 @@ namespace pbs::soundmap
             int nx = 0, ny = 0, nz = 0, bx = 0, by = 0, bz = 0;
             std::vector<std::unique_ptr<Brick>> bricks;
             uint64_t airBricks = 0;
+
+            // The 3D skybox around a sky camera: along each axis the nearest sky solid it looks at
+            // (the box's sky walls), any blocking solid if no sky. False when it isn't closed.
+            bool SkyboxAround( Vec3 cam, Vec3& lo, Vec3& hi ) const
+            {
+                float near[ 6 ];
+                for ( int d = 0; d < 6; d++ )
+                {
+                    const int axis = d / 2;
+                    const float sign = ( d % 2 ) ? 1.0f : -1.0f;
+                    float bestSky = 1e30f, bestAny = 1e30f;
+                    for ( size_t i = 0; i < m_world.solids.size(); i++ )
+                    {
+                        const geo::ConvexSolid& s = m_world.solids[ i ];
+                        if ( s.kind != geo::SolidKind::Block ) continue;
+                        const float c[ 3 ] = { cam.x, cam.y, cam.z };
+                        const float mn[ 3 ] = { s.mins.x, s.mins.y, s.mins.z }, mx[ 3 ] = { s.maxs.x, s.maxs.y, s.maxs.z };
+                        bool across = true;
+                        for ( int k = 0; k < 3; k++ )
+                            if ( k != axis && ( c[ k ] < mn[ k ] || c[ k ] > mx[ k ] ) ) across = false;
+                        if ( !across ) continue;
+                        const float dist = sign > 0 ? mn[ axis ] - c[ axis ] : c[ axis ] - mx[ axis ];
+                        if ( dist < 0.0f ) continue;
+                        if ( m_solidSky[ i ] ) bestSky = std::min( bestSky, dist );
+                        bestAny = std::min( bestAny, dist );
+                    }
+                    near[ d ] = bestSky < 1e29f ? bestSky : bestAny;
+                    if ( near[ d ] > 1e29f ) return false;
+                }
+                lo = { cam.x - near[ 0 ], cam.y - near[ 2 ], cam.z - near[ 4 ] };
+                hi = { cam.x + near[ 1 ], cam.y + near[ 3 ], cam.z + near[ 5 ] };
+                return true;
+            }
 
             bool In( int x, int y, int z ) const { return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz; }
 
@@ -158,6 +192,21 @@ namespace pbs::soundmap
 
             Vec3 Center( int x, int y, int z ) const { return { origin.x + ( x + 0.5f ) * voxel, origin.y + ( y + 0.5f ) * voxel, origin.z + ( z + 0.5f ) * voxel }; }
 
+            // A brush that is nodraw on every face (a solid takes its visible material when it has
+            // one) is never seen: maps seal themselves with these, often as a ceiling far above
+            // the outdoors (gm_construct: 10,000 units up). It is no real surface, so it counts as
+            // sky, as an edge of the world.
+            bool Unseen( int surface ) const
+            {
+                if ( surface < 0 || size_t( surface ) >= m_world.surfaces.size() ) return false;
+                const std::string& name = m_world.surfaces[ size_t( surface ) ];
+                static const char kNodraw[] = "TOOLS/TOOLSNODRAW";
+                if ( name.size() != sizeof( kNodraw ) - 1 ) return false;
+                for ( size_t k = 0; k < name.size(); k++ )
+                    if ( std::toupper( static_cast<unsigned char>( name[ k ] ) ) != kNodraw[ k ] ) return false;
+                return true;
+            }
+
             bool IsSky( uint16_t material ) const
             {
                 if ( material >= m_in.materials.size() ) return false;
@@ -180,11 +229,16 @@ namespace pbs::soundmap
             std::vector<uint16_t> m_solidMaterial;
             std::vector<int32_t> m_cap;   // per column: highest voxel z kept as air
 
-            void BuildCap()
+        public:
+            // The column cap; surfaces inside a 3D skybox (world units) don't count.
+            void BuildCap( const std::vector<std::pair<Vec3, Vec3>>& skyboxes )
             {
                 std::vector<int32_t> top( size_t( nx ) * ny, -1 );
                 auto raise = [ & ]( Vec3 lo, Vec3 hi )
                 {
+                    const Vec3 c = ( lo + hi ) * 0.5f;
+                    for ( const auto& [ bl, bh ] : skyboxes )
+                        if ( c.x >= bl.x && c.x <= bh.x && c.y >= bl.y && c.y <= bh.y && c.z >= bl.z && c.z <= bh.z ) return;
                     const int x0 = std::clamp( int( std::floor( ( lo.x - origin.x ) / voxel ) ), 0, nx - 1 );
                     const int x1 = std::clamp( int( std::floor( ( hi.x - origin.x ) / voxel ) ), 0, nx - 1 );
                     const int y0 = std::clamp( int( std::floor( ( lo.y - origin.y ) / voxel ) ), 0, ny - 1 );
@@ -227,6 +281,7 @@ namespace pbs::soundmap
                     }
             }
 
+        private:
             void Rasterize( Brick& b )
             {
                 const Vec3 lo = Center( b.x0, b.y0, b.z0 ) - Vec3{ voxel * 0.5f, voxel * 0.5f, voxel * 0.5f };
@@ -328,6 +383,28 @@ namespace pbs::soundmap
             progress( "air", 0.0f );
             std::vector<uint32_t> air;
             air.reserve( 1 << 20 );
+            // The 3D skybox, as voxel ranges, left out (and out of the column cap).
+            struct Box { int lo[ 3 ], hi[ 3 ]; };
+            std::vector<Box> skyboxes;
+            std::vector<std::pair<Vec3, Vec3>> skyboxWorld;
+            for ( const Vec3& cam : in.skyCameras )
+            {
+                Vec3 lo, hi;
+                if ( !g.SkyboxAround( cam, lo, hi ) ) continue;
+                skyboxWorld.push_back( { lo, hi } );
+                Box b;
+                const float l[ 3 ] = { lo.x - g.origin.x, lo.y - g.origin.y, lo.z - g.origin.z }, h[ 3 ] = { hi.x - g.origin.x, hi.y - g.origin.y, hi.z - g.origin.z };
+                for ( int k = 0; k < 3; k++ ) { b.lo[ k ] = int( std::floor( l[ k ] / v ) ); b.hi[ k ] = int( std::floor( h[ k ] / v ) ); }
+                skyboxes.push_back( b );
+                stats.skyboxes++;
+            }
+            g.BuildCap( skyboxWorld );
+            auto inSkybox = [ & ]( int x, int y, int z )
+            {
+                for ( const Box& b : skyboxes )
+                    if ( x >= b.lo[ 0 ] && x <= b.hi[ 0 ] && y >= b.lo[ 1 ] && y <= b.hi[ 1 ] && z >= b.lo[ 2 ] && z <= b.hi[ 2 ] ) return true;
+                return false;
+            };
             auto tryAir = [ & ]( int x, int y, int z ) -> bool
             {
                 if ( !g.In( x, y, z ) ) return false;
@@ -335,7 +412,7 @@ namespace pbs::soundmap
                 Brick* b = g.Get( x, y, z );
                 uint8_t& s = b->state[ size_t( Local( x, y, z ) ) ];
                 if ( s != kUnknown ) return false;
-                if ( cap < 0 || z > cap ) { s = kOpen; return false; }
+                if ( cap < 0 || z > cap || ( !skyboxes.empty() && inSkybox( x, y, z ) ) ) { s = kOpen; return false; }
                 s = kAir;
                 g.MakeAirBrick( *b );
                 air.push_back( Grid::Pack( g.BrickIndex( x, y, z ), Local( x, y, z ) ) );
@@ -364,7 +441,24 @@ namespace pbs::soundmap
                 int x, y, z;
                 g.Unpack( air[ head ], x, y, z );
                 for ( const auto& f : kFace ) tryAir( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] );
-                if ( air.size() > set.maxAirVoxels ) { error = "too big"; return false; }
+                if ( air.size() > set.maxAirVoxels )
+                {
+                    // Where the air got to (a leak out of the map shows as a box much bigger than it).
+                    int lo[ 3 ] = { 1 << 30, 1 << 30, 1 << 30 }, hi[ 3 ] = { -1, -1, -1 };
+                    for ( size_t k = 0; k < air.size(); k += 7 )
+                    {
+                        int ax, ay, az;
+                        g.Unpack( air[ k ], ax, ay, az );
+                        const int c[ 3 ] = { ax, ay, az };
+                        for ( int d = 0; d < 3; d++ ) { lo[ d ] = std::min( lo[ d ], c[ d ] ); hi[ d ] = std::max( hi[ d ], c[ d ] ); }
+                    }
+                    char buf[ 256 ];
+                    std::snprintf( buf, sizeof( buf ), "too big: over %llu air cubes of %.0f units, reaching x %.0f..%.0f, y %.0f..%.0f, z %.0f..%.0f",
+                        (unsigned long long)set.maxAirVoxels, v, g.origin.x + lo[ 0 ] * v, g.origin.x + ( hi[ 0 ] + 1 ) * v, g.origin.y + lo[ 1 ] * v, g.origin.y + ( hi[ 1 ] + 1 ) * v,
+                        g.origin.z + lo[ 2 ] * v, g.origin.z + ( hi[ 2 ] + 1 ) * v );
+                    error = buf;
+                    return false;
+                }
                 if ( ( head & 0xFFFFF ) == 0 )
                 {
                     if ( cancelled() ) { error = "cancelled"; return false; }
@@ -953,6 +1047,57 @@ namespace pbs::soundmap
                     lab = remap[ lab ];
                 }
             }
+            // Rooms joined by an opening that is a large part of the smaller one's whole boundary are
+            // one space, not two (a doorway is a few percent of a room's boundary, a corridor's joint
+            // under a tenth of a stretch's): above all outdoors, where the open air above the ground
+            // otherwise comes apart in layers, the lowest one counted as a closed room.
+            if ( set.mergeOpenRatio > 0.0f )
+            {
+                for ( int pass = 0; pass < 4; pass++ )
+                {
+                    std::vector<uint64_t> boundary( rooms + 1, 0 );
+                    std::unordered_map<uint64_t, uint64_t> contact;   // (low, high) -> faces
+                    for ( uint32_t id : air )
+                    {
+                        const uint32_t room = labelOf( id );
+                        int x, y, z;
+                        g.Unpack( id, x, y, z );
+                        for ( const auto& f : kFace )
+                        {
+                            const int xx = x + f[ 0 ], yy = y + f[ 1 ], zz = z + f[ 2 ];
+                            Brick* b = nullptr;
+                            const int l = stateAt( xx, yy, zz ) == kAir ? at( xx, yy, zz, b ) : -1;
+                            const uint32_t other = l >= 0 ? b->label[ size_t( l ) ] : 0;
+                            if ( other == room ) continue;
+                            boundary[ room ]++;
+                            if ( other != 0 && room < other ) contact[ ( uint64_t( room ) << 32 ) | other ]++;
+                        }
+                    }
+                    UnionFind together( size_t( rooms ) + 1 );
+                    bool any = false;
+                    for ( const auto& [ key, faces ] : contact )
+                    {
+                        const uint32_t a = uint32_t( key >> 32 ), b = uint32_t( key & 0xFFFFFFFFu );
+                        if ( double( faces ) >= double( set.mergeOpenRatio ) * double( std::min( boundary[ a ], boundary[ b ] ) ) )
+                        {
+                            const uint32_t ra = together.Find( a ), rb = together.Find( b );
+                            if ( ra != rb ) { together.parent[ rb ] = ra; any = true; }
+                        }
+                    }
+                    if ( !any ) break;
+                    std::vector<uint32_t> remap( size_t( rooms ) + 1, 0 );
+                    uint32_t next = 0;
+                    for ( uint32_t id : air )
+                    {
+                        uint32_t& lab = labelOf( id );
+                        const uint32_t root = together.Find( lab );
+                        if ( remap[ root ] == 0 ) remap[ root ] = ++next;
+                        lab = remap[ root ];
+                    }
+                    stats.openMerges += rooms - next;
+                    rooms = next;
+                }
+            }
             stats.phaseSeconds[ 4 ] = Since( t0 );
 
             //
@@ -1246,9 +1391,9 @@ namespace pbs::soundmap
             out = SoundMap{};
             error.clear();
             if ( BakeAt( in, voxel, out, error ) ) return true;
-            if ( error != "too big" ) return false;
+            if ( error.rfind( "too big", 0 ) != 0 ) return false;
             voxel *= 1.33f;   // too much air at this size: coarser
-            if ( voxel > in.settings.maxVoxel ) { error = "the map is too big to bake"; return false; }
+            if ( voxel > in.settings.maxVoxel ) { error = "the map is too big to bake (" + error + ")"; return false; }
         }
     }
 }

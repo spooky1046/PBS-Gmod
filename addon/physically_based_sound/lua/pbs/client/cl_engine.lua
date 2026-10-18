@@ -388,7 +388,7 @@ function Engine.Blast( pos, level )
 				through = 0.3
 			end
 			local intensity = 0.6 * near * near * loud * math.Clamp( through, 0, 1 ) * deaf
-			if ( intensity > 0.05 ) then PBS.module.EarRing( intensity, 0 ) end
+			if ( intensity > 0.05 and PBS.Deafness ) then PBS.Deafness.Close( intensity ) end
 		end
 	end
 end
@@ -516,5 +516,5 @@ end
 -- Explosion ear ringing (plan A12): the server sends it instead of the game's DSP effect.
 net.Receive( "pbs_ring", function()
 	local intensity = net.ReadFloat()
-	if ( PBS.engineReady and cv.ringing:GetFloat() > 0 ) then PBS.module.EarRing( intensity * cv.ringing:GetFloat() ) end
+	if ( PBS.engineReady and cv.ringing:GetFloat() > 0 and PBS.Deafness ) then PBS.Deafness.Hurt( intensity ) end
 end )
