@@ -270,7 +270,9 @@ local function LiveLabel( parent, think )
 	l:Dock( TOP )
 	l:DockMargin( 4, 8, 4, 8 )
 	local nextUpdate = 0
-	l.Think = function()
+	local base = l.Think   -- the label's own (it grows wrapped text to fit)
+	l.Think = function( self )
+		if ( base ) then base( self ) end
 		if ( RealTime() < nextUpdate ) then return end
 		nextUpdate = RealTime() + 0.5
 		l:SetText( think() )
@@ -309,7 +311,14 @@ function Settings.Open( search )
 	adv:Dock( RIGHT )
 	adv:DockMargin( 8, 4, 4, 0 )
 	adv:SizeToContents()
-	adv.OnChange = function() timer.Simple( 0.05, function() if ( IsValid( f ) ) then Settings.Open( find:GetValue() ) end end ) end
+	-- Rebuilt when the switch really changes: a checkbox also reports a change on its first frame,
+	-- when it reads its setting (drop 9 reopened the window on that, every frame: it flashed).
+	local builtAdvanced = advanced:GetBool()
+	adv.OnChange = function( _, value )
+		if ( tobool( value ) == builtAdvanced ) then return end
+		builtAdvanced = tobool( value )
+		timer.Simple( 0.05, function() if ( IsValid( f ) ) then Settings.Open( find:GetValue() ) end end )
+	end
 
 	local body = vgui.Create( "DPanel", f )
 	body:SetPaintBackground( false )
@@ -370,8 +379,11 @@ function Settings.Open( search )
 			for _, preset in ipairs( PRESETS ) do combo:AddChoice( preset.name ) end
 			combo:SetValue( Settings.CurrentPreset() )
 			combo.OnSelect = function( _, _, value ) Settings.ApplyPreset( value ) end
-			combo.Think = function()
-				if ( combo:IsMenuOpen() ) then return end
+			local comboThink, nextCheck = combo.Think, 0
+			combo.Think = function( self )
+				if ( comboThink ) then comboThink( self ) end
+				if ( combo:IsMenuOpen() or RealTime() < nextCheck ) then return end
+				nextCheck = RealTime() + 0.25
 				local now = Settings.CurrentPreset()
 				if ( combo:GetValue() != now ) then combo:SetValue( now ) end
 			end

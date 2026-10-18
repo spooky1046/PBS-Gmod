@@ -151,19 +151,26 @@ local function Run()
 		Write( { kind = "deafness", samples = samples } )
 	end
 
-	-- The settings window: every tab builds, the search finds, advanced shows more.
+	-- The settings window: every tab builds, the search finds, advanced shows more, and it stays
+	-- put while open (drop 9's window reopened itself every frame: it flashed).
 	if ( PBS.Settings ) then
-		local ok, err = pcall( function()
-			local f = PBS.Settings.Open()
-			f:Remove()
-			local g = PBS.Settings.Open( "deaf" )
-			g:Remove()
-			RunConsoleCommand( "pbs_menu_advanced", "1" )
-		end )
-		Wait( 0.5 )
-		local ok2, err2 = pcall( function() local h = PBS.Settings.Open() h:Remove() end )
-		RunConsoleCommand( "pbs_menu_advanced", "0" )
-		Write( { kind = "menu", ok = ok and ok2, error = tostring( err or err2 ), options = #PBS.Settings.OPTIONS } )
+		local result = { options = #PBS.Settings.OPTIONS, steady = {} }
+		local advancedBefore = GetConVar( "pbs_menu_advanced" ):GetString()
+		for _, adv in ipairs( { "0", "1" } ) do
+			RunConsoleCommand( "pbs_menu_advanced", adv )
+			Wait( 0.3 )
+			local ok, f = pcall( PBS.Settings.Open )
+			if ( !ok ) then result.error = tostring( f ) break end
+			Wait( 1.5 )
+			result.steady[ #result.steady + 1 ] = IsValid( f ) and PBS.Settings.window == f
+			if ( IsValid( PBS.Settings.window ) ) then PBS.Settings.window:Remove() end
+		end
+		local ok, g = pcall( PBS.Settings.Open, "deaf" )
+		if ( ok ) then Wait( 0.5 ) if ( IsValid( g ) ) then g:Remove() end else result.error = tostring( g ) end
+		RunConsoleCommand( "pbs_menu_advanced", advancedBefore )
+		result.ok = result.error == nil and result.steady[ 1 ] == true and result.steady[ 2 ] == true
+		result.kind = "menu"
+		Write( result )
 	end
 
 	-- Off really off (the saved setting left alone): which PBS hooks are left.
@@ -180,6 +187,56 @@ local function Run()
 		PBS.Active.Set( true )
 		table.sort( left )
 		Write( { kind = "off", hooksLeft = left, doorTimerLeft = timers } )
+	end
+
+	-- Sound travel in game: a looping noise in the next room, behind the wall beside an opening;
+	-- you in front of the opening. What comes through the opening (the "way") should carry most
+	-- of it, from the opening's side, and the room reverbs ring.
+	if ( PBS.module.MadeSound and PBS.module.VoiceEnergy ) then
+		local noise = PBS.module.MadeSound( "noise" )
+		local regionAt = PBS.module.SoundMapRegionAt
+		local function V( t ) return Vector( t.x, t.y, t.z ) end
+		local tried, result = 0, { kind = "travel", error = "no opening with room on both sides" }
+		for _, p in ipairs( portals ) do
+			local ra, rb = regions[ p.a ], regions[ p.b ]
+			if ( !p.door and ra and rb and !ra.outdoor and !rb.outdoor and p.width >= 40 and p.width <= 240 and p.height >= 60 ) then
+				local c, n, u = V( p.center ), V( p.normal ), V( p.u )
+				local floor = c.z - p.height * 0.5
+				local listener, source
+				for _, back in ipairs( { 150, 110, 200 } ) do
+					local at = c - n * back
+					at.z = floor + 64
+					if ( regionAt( at.x, at.y, at.z ) == p.a ) then listener = at break end
+				end
+				for _, side in ipairs( { 1, -1 } ) do
+					for _, depth in ipairs( { 200, 280, 140 } ) do
+						for _, off in ipairs( { 120, 180, 80 } ) do
+							local at = c + n * depth + u * ( side * ( p.width * 0.5 + off ) )
+							at.z = floor + 48
+							if ( !source and regionAt( at.x, at.y, at.z ) == p.b ) then source = at end
+						end
+					end
+				end
+				if ( listener and source ) then
+					tried = tried + 1
+					Teleport( listener - Vector( 0, 0, 64 ), ( c - listener ):Angle() )
+					Wait( 1.5 )
+					local h = PBS.module.Play( noise, source.x, source.y, source.z, 0, 0, 0, 0.6, 1, 85, 0, true, false )
+					Wait( 3 )
+					local dl, dr, pl, pr, occ = PBS.module.VoiceEnergy( h )
+					local st = PBS.module.Stats()
+					PBS.module.Stop( h, 0.05 )
+					-- Which ear the opening is on (facing it it's ahead; the source is to one side).
+					local right = ( source - listener ):Dot( ( c - listener ):Angle():Right() ) > 0
+					result = { kind = "travel", portal = _, width = math.Round( p.width ), roomYou = st.listenerRoom, roomSource = regionAt( source.x, source.y, source.z ),
+						directDb = dl and math.Round( 10 * math.log10( math.max( 1e-12, dl + dr ) ), 1 ), wayDb = pl and math.Round( 10 * math.log10( math.max( 1e-12, pl + pr ) ), 1 ),
+						occlusion = occ and math.Round( occ, 2 ), sourceRight = right, wayRightMinusLeftDb = pl and math.Round( 10 * math.log10( math.max( 1e-12, pr ) / math.max( 1e-12, pl ) ), 1 ),
+						roomReverbs = st.roomReverbs }
+					if ( tried >= 1 and dl ) then break end
+				end
+			end
+		end
+		Write( result )
 	end
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/soundmap_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
