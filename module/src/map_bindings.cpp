@@ -38,6 +38,7 @@ namespace pbs
             std::string name;
             std::array<geo::LumpData, geo::kNumLumps> lumps;
             std::unique_ptr<geo::Bsp> bsp;
+            uint64_t mapHash = 0;   // the map file's version: its lumps PBS reads, hashed when parsed
             std::unordered_map<std::string, geo::PropModel> props;
             std::shared_ptr<geo::World> world;
             std::vector<AcousticMaterial> materials;
@@ -209,6 +210,7 @@ namespace pbs
         if ( Occlusion* o = Occ() ) o->ClearWorld();
         if ( Reflections* r = Refl() ) r->ClearWorld();
         g_map.bsp.reset();
+        g_map.mapHash = 0;
         g_map.props.clear();
         g_map.world.reset();
         g_map.materials.clear();
@@ -257,6 +259,10 @@ namespace pbs
                 LUA->PushString( error.c_str() );
                 return 2;
             }
+            // The map file's version (for saved sound maps), before the raw bytes go.
+            g_map.mapHash = 0x5042534D41503031ull;   // "PBSMAP01"
+            for ( size_t i = 0; i < g_map.lumps.size(); i++ )
+                if ( !g_map.lumps[ i ].bytes.empty() ) g_map.mapHash = cache::Hash( g_map.lumps[ i ].bytes.data(), g_map.lumps[ i ].bytes.size(), g_map.mapHash ^ uint64_t( i ) );
             for ( auto& l : g_map.lumps ) l = geo::LumpData{};   // parsed: the raw bytes aren't needed
             g_map.bsp = std::move( bsp );
             g_map.props.clear();
@@ -956,11 +962,15 @@ namespace pbs
         source.materials = []() { return g_map.materials; };
         source.mapName = []() { return g_map.name; };
         source.dataFolder = []( const char* sub ) { return DataFolderW( sub ); };
+        // The map file's own version: the lumps PBS reads from it (geometry, props, textures),
+        // hashed when parsed. Drop 9 hashed the built world, which also holds prop shapes loaded
+        // from the game; those can differ between sessions, so a saved sound map was thrown away as
+        // "made for a different version of this map" (in-game test on Fazbear's Forgotten,
+        // 2026-10-18).
         source.checksum = []( const geo::World& w )
         {
-            uint64_t h = cache::Hash( reinterpret_cast<const uint8_t*>( w.mesh.vertices.data() ), w.mesh.vertices.size() * sizeof( Vec3 ) );
-            h = cache::Hash( reinterpret_cast<const uint8_t*>( w.mesh.triangles.data() ), w.mesh.triangles.size() * sizeof( w.mesh.triangles[ 0 ] ), h );
-            return cache::Hash( reinterpret_cast<const uint8_t*>( w.surfaceMaterial.data() ), w.surfaceMaterial.size() * sizeof( int ), h );
+            if ( g_map.mapHash ) return g_map.mapHash;
+            return cache::Hash( reinterpret_cast<const uint8_t*>( w.mesh.vertices.data() ), w.mesh.vertices.size() * sizeof( Vec3 ) );
         };
         source.mapSeeds = []()
         {
