@@ -75,11 +75,15 @@ local function Run()
 		maxVolume = math.max( maxVolume, v )
 	end
 	local eye = EyePos()
-	Write( { kind = "map", map = game.GetMap(), info = info, sizes = sizes, outdoor = outdoor, largestM3 = math.Round( maxVolume ), spawnRoom = PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z ) } )
+	Wait( 0.5 )   -- the engine takes the map over on the next frame
+	local st = PBS.module.Stats and PBS.module.Stats() or {}
+	Write( { kind = "map", map = game.GetMap(), info = info, sizes = sizes, outdoor = outdoor, largestM3 = math.Round( maxVolume ), spawnRoom = PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z ),
+		engine = { soundMap = st.soundMap, listenerRoom = st.listenerRoom, roomReverbs = st.roomReverbs, maxBlockMs = st.maxBlockMs, lateBlocks = st.lateBlocks } } )
 
 	-- Screenshots: stand in front of a few portals (doors first, then the widest indoor ones).
 	if ( config.shots == false ) then Write( { kind = "done" } ) file.Write( "pbs_test/soundmap_done.txt", "done" ) return end
 	RunConsoleCommand( "pbs_show_rooms", "1" )
+	local viewmodelBefore = GetConVar( "r_drawviewmodel" ) and GetConVar( "r_drawviewmodel" ):GetString() or "1"
 	RunConsoleCommand( "r_drawviewmodel", "0" )
 	local picks = {}
 	for i, p in ipairs( portals ) do if ( p.door ) then picks[ #picks + 1 ] = i end end
@@ -107,7 +111,7 @@ local function Run()
 	end
 	Write( { kind = "shots", shots = shots } )
 	RunConsoleCommand( "pbs_show_rooms", "0" )
-	RunConsoleCommand( "r_drawviewmodel", "1" )
+	RunConsoleCommand( "r_drawviewmodel", viewmodelBefore )
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/soundmap_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
 end
