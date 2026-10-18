@@ -36,5 +36,6 @@ end
 
 -- On with the setting (and the module there to run it).
 local enable = CreateClientConVar( "pbs_enable", "1", true, false, "Use Physically Based Sound (needs the 64-bit client and the DLL).", 0, 1 )
-function Active.Wanted() return enable:GetBool() and PBS.module != nil end
+-- PBS.testEngineOff: a test that wants the module loaded but nothing of PBS running (mapswitch).
+function Active.Wanted() return enable:GetBool() and PBS.module != nil and !PBS.testEngineOff end
 cvars.AddChangeCallback( "pbs_enable", function() Active.Set( Active.Wanted() ) end, "pbs_active" )

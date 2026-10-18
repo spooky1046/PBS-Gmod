@@ -72,6 +72,8 @@ add_library(pbs SHARED
     src/map_bindings.h
     src/soundmap_bindings.cpp
     src/soundmap_bindings.h
+    src/diagnostics.cpp
+    src/diagnostics.h
     src/loader.cpp
     src/version.h
     src/loader.h

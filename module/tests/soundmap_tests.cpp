@@ -10,6 +10,7 @@
 #include "engine/sound_bank.h"
 #include "geometry/bsp.h"
 
+#include <atomic>
 #include <random>
 #include <thread>
 #include <numeric>
@@ -856,6 +857,192 @@ namespace
         return ok ? 0 : 1;
     }
 
+    // A 16-bit WAV of noise, for the sound bank's decoder (the game hands it file bytes).
+    std::vector<uint8_t> MakeWavBytes( int rate, float seconds, unsigned seed )
+    {
+        const uint32_t frames = uint32_t( float( rate ) * seconds ), data = frames * 2;
+        std::vector<uint8_t> b;
+        auto u32 = [ & ]( uint32_t v ) { for ( int k = 0; k < 4; k++ ) b.push_back( uint8_t( v >> ( 8 * k ) ) ); };
+        auto u16 = [ & ]( uint16_t v ) { b.push_back( uint8_t( v ) ); b.push_back( uint8_t( v >> 8 ) ); };
+        auto tag = [ & ]( const char* t ) { b.insert( b.end(), t, t + 4 ); };
+        tag( "RIFF" ); u32( 36 + data ); tag( "WAVE" );
+        tag( "fmt " ); u32( 16 ); u16( 1 ); u16( 1 ); u32( uint32_t( rate ) ); u32( uint32_t( rate ) * 2 ); u16( 2 ); u16( 16 );
+        tag( "data" ); u32( data );
+        std::mt19937 rng( seed );
+        std::uniform_int_distribution<int> d( -12000, 12000 );
+        for ( uint32_t i = 0; i < frames; i++ ) u16( uint16_t( int16_t( d( rng ) ) ) );
+        return b;
+    }
+
+    // A whole game session as the module lives it, over and over (hunting the map-change crash,
+    // 2026-10-18): the map built and handed to occlusion and reverb, the sound map baked on its
+    // own thread, sounds started, moved and stopped on the game thread while an audio thread
+    // renders, moving props, doors, deafness; then everything shut down in the module's order
+    // (module.cpp ShutdownEngine). Built with AddressSanitizer (tools/build-asan.ps1) it stops
+    // at the first bad memory access. pbs_soundmap_tests life <bsp> [rounds] [seconds]
+    int Lifecycle( const std::string& path, int rounds, float seconds )
+    {
+        std::ifstream file( path, std::ios::binary );
+        if ( !file ) { std::printf( "no %s\n", path.c_str() ); return 2; }
+        const std::vector<uint8_t> bytes( ( std::istreambuf_iterator<char>( file ) ), std::istreambuf_iterator<char>() );
+        for ( int round = 1; round <= rounds; round++ )
+        {
+            const auto roundStart = std::chrono::steady_clock::now();
+            geo::Bsp bsp;
+            std::string error;
+            if ( !geo::ParseBspFile( bytes, bsp, error ) ) { std::printf( "parse: %s\n", error.c_str() ); return 2; }
+            auto world = std::make_shared<geo::World>();
+            geo::BuildInput bi;
+            bi.bsp = &bsp;
+            if ( !geo::BuildWorld( bi, *world, error ) ) { std::printf( "build: %s\n", error.c_str() ); return 2; }
+            std::vector<AcousticMaterial> materials( 2 );
+            materials[ 0 ].name = "concrete";
+            for ( int b = 0; b < 3; b++ ) materials[ 0 ].absorption[ b ] = 0.05f;
+            materials[ 1 ].name = "sky";
+            for ( int b = 0; b < 3; b++ ) materials[ 1 ].absorption[ b ] = 1.0f;
+            world->surfaceMaterial.assign( world->surfaces.size(), 0 );
+            for ( size_t i = 0; i < world->surfaces.size(); i++ )
+            {
+                std::string up = world->surfaces[ i ];
+                for ( char& c : up ) c = char( std::toupper( static_cast<unsigned char>( c ) ) );
+                if ( up.find( "TOOLS/TOOLSSKY" ) == 0 ) world->surfaceMaterial[ i ] = 1;
+            }
+            std::vector<Vec3> seeds;
+            for ( const Vec3& p : bsp.spawnPoints ) seeds.push_back( p + Vec3{ 0, 0, 40 } );
+            for ( const auto& prop : bsp.props ) seeds.push_back( prop.origin + Vec3{ 0, 0, 16 } );
+            if ( seeds.empty() ) { std::printf( "no seeds in the map\n" ); return 2; }
+
+            auto engine = std::make_unique<Engine>();
+            EngineConfig config;
+            config.openDevice = false;
+            if ( !engine->Init( config, error ) ) { std::printf( "engine: %s\n", error.c_str() ); return 2; }
+            const int rate = engine->SampleRate();
+            const SoundId noise = engine->Sounds().AddMade( "noise", MakeNoise( rate ) );
+            std::vector<SoundId> files;
+            for ( unsigned k = 0; k < 6; k++ ) files.push_back( engine->Sounds().Request( "file" + std::to_string( k ) + ".wav", MakeWavBytes( rate, 0.1f + 0.2f * float( k ), k ) ) );
+
+            // The device's thread, as in the game.
+            std::atomic<bool> stopAudio{ false };
+            std::thread audio( [ & ]
+            {
+                std::vector<float> block( size_t( config.frameSize ) * 2 );
+                while ( !stopAudio ) { engine->Render( block.data(), config.frameSize ); std::this_thread::sleep_for( std::chrono::milliseconds( 3 ) ); }
+            } );
+
+            // MapActivate: reverb (with the spots, so they run too) and occlusion get the world.
+            ReflectionSettings rs;
+            rs.perSource = true;
+            engine->GetReflections()->SetSettings( rs );
+            engine->GetReflections()->SetWorld( world, materials );
+            engine->GetOcclusion()->SetWorld( world, materials );
+
+            // SoundMapBake: its own thread; every other round is cut short by the shutdown.
+            std::atomic<bool> cancel{ false }, bakeDone{ false };
+            std::shared_ptr<SoundMap> baked;
+            std::thread bake( [ & ]
+            {
+                BakeInput in;
+                in.world = world.get();
+                in.materials = materials;
+                in.seeds = seeds;
+                in.skyCameras = bsp.skyCameras;
+                in.settings.voxel = 32.0f;
+                in.cancel = &cancel;
+                auto m = std::make_shared<SoundMap>();
+                std::string e;
+                if ( soundmap::Bake( in, *m, e ) ) baked = m;
+                bakeDone = true;
+            } );
+            const float playFor = ( round % 2 == 0 ) ? seconds * 0.3f : seconds;
+
+            std::mt19937 rng{ unsigned( round ) };
+            std::uniform_real_distribution<float> u( 0.0f, 1.0f );
+            auto pick = [ & ]() { return seeds[ size_t( u( rng ) * float( seeds.size() - 1 ) ) ]; };
+            std::vector<std::vector<Vec3>> hull( 1 );
+            {
+                const Vec3 lo{ -16, -16, -16 }, hi{ 16, 16, 16 };
+                const Vec3 c[ 8 ] = { { lo.x, lo.y, lo.z }, { hi.x, lo.y, lo.z }, { hi.x, hi.y, lo.z }, { lo.x, hi.y, lo.z }, { lo.x, lo.y, hi.z }, { hi.x, lo.y, hi.z }, { hi.x, hi.y, hi.z }, { lo.x, hi.y, hi.z } };
+                const int f[ 12 ][ 3 ] = { { 0, 2, 1 }, { 0, 3, 2 }, { 4, 5, 6 }, { 4, 6, 7 }, { 0, 1, 5 }, { 0, 5, 4 }, { 1, 2, 6 }, { 1, 6, 5 }, { 2, 3, 7 }, { 2, 7, 6 }, { 3, 0, 4 }, { 3, 4, 7 } };
+                for ( const auto& t : f ) for ( int k = 0; k < 3; k++ ) hull[ 0 ].push_back( c[ t[ k ] ] );
+            }
+            std::vector<VoiceHandle> voices;
+            bool handed = false;
+            int frames = 0, plays = 0, doors = 0;
+            Vec3 at = pick(), to = pick();
+            const auto start = std::chrono::steady_clock::now();
+            while ( std::chrono::duration<float>( std::chrono::steady_clock::now() - start ).count() < playFor )
+            {
+                frames++;
+                // Walk between places on the map.
+                const Vec3 d = to - at;
+                const float len = std::sqrt( Dot( d, d ) );
+                if ( len < 40.0f ) to = pick();
+                else at = at + d * ( 12.0f / len );
+                ListenerState l;
+                l.position = at;
+                engine->SetListener( l );
+
+                if ( u( rng ) < 0.3f )
+                {
+                    PlayParams p;
+                    p.sound = u( rng ) < 0.3f ? noise : files[ size_t( u( rng ) * 5.99f ) ];
+                    p.position = u( rng ) < 0.5f ? pick() : at + Vec3{ 200.0f * u( rng ), 200.0f * u( rng ), 0.0f };
+                    p.level = u( rng ) < 0.1f ? 140 : 60 + int( 40.0f * u( rng ) );
+                    p.loop = u( rng ) < 0.1f;
+                    p.attached = u( rng ) < 0.1f;
+                    const VoiceHandle h = engine->Play( p );
+                    if ( h != kNoVoice ) { voices.push_back( h ); plays++; }
+                }
+                for ( VoiceHandle& h : voices )
+                {
+                    if ( !engine->VoiceAlive( h ) ) { h = kNoVoice; continue; }
+                    if ( u( rng ) < 0.2f ) engine->Update( h, pick(), {}, 0.5f + 0.5f * u( rng ), 1.0f );
+                    if ( u( rng ) < 0.02f ) { engine->Stop( h, 0.05f ); h = kNoVoice; }
+                }
+                voices.erase( std::remove( voices.begin(), voices.end(), kNoVoice ), voices.end() );
+
+                // Moving props (Lua tracks them at 20 Hz) and the people around.
+                for ( int key = 1; key <= 6; key++ )
+                {
+                    const geo::Transform t = geo::Transform::FromAngles( at + Vec3{ 100.0f * float( key ), 0, 0 }, { 0, float( frames * key % 360 ), 0 } );
+                    if ( frames % 50 == key ) { engine->GetOcclusion()->RemoveObject( key ); engine->GetReflections()->RemoveObject( key ); }
+                    else if ( frames % 50 == key + 1 || frames == 1 ) { engine->GetOcclusion()->SetHullObject( key, hull, 0, t ); engine->GetReflections()->SetHullObject( key, hull, 0, t ); }
+                    else if ( frames % 3 == 0 ) { engine->GetOcclusion()->MoveObject( key, t ); engine->GetReflections()->MoveObject( key, t ); }
+                }
+                engine->SetBodies( { Body{ at + Vec3{ 60, 0, -40 }, at + Vec3{ 60, 0, 20 } }, Body{ at + Vec3{ -80, 30, -40 }, at + Vec3{ -80, 30, 20 } } } );
+
+                // The bake's result reaches the engine on the game thread (Sync), then the doors.
+                if ( !handed && bakeDone && baked ) { engine->SetSoundMap( baked ); handed = true; }
+                if ( handed && !baked->doors.empty() && u( rng ) < 0.2f ) { engine->SetDoorOpen( int( u( rng ) * float( baked->doors.size() - 1 ) ), u( rng ) ); doors++; }
+                if ( handed && u( rng ) < 0.05f ) (void)engine->Travel( at, pick() );
+                if ( u( rng ) < 0.01f ) { DeafParams dp; dp.silence = 0.5f; dp.recovery = 1.0f; engine->Deafen( dp ); }
+                if ( u( rng ) < 0.005f ) engine->EndDeafness( 0.5f );
+                if ( u( rng ) < 0.01f ) { EngineSettings es; es.masterGain = u( rng ); es.otherRooms = u( rng ) * 3.0f; engine->SetSettings( es ); }
+                if ( u( rng ) < 0.002f ) { engine->SetPaused( true ); engine->SetPaused( false ); }
+                (void)engine->Stats();
+                std::this_thread::sleep_for( std::chrono::milliseconds( 16 ) );
+            }
+
+            // ShutdownEngine: ShutdownMaps (the bake joined, the sound map gone, the worlds
+            // cleared), then the engine, whose first step stops the device's thread.
+            const EngineStats st = engine->Stats();
+            cancel = true;
+            bake.join();
+            engine->SetSoundMap( nullptr );
+            engine->GetOcclusion()->ClearWorld();
+            engine->GetReflections()->ClearWorld();
+            stopAudio = true;
+            audio.join();
+            engine->Shutdown();
+            engine.reset();
+            std::printf( "round %d: %.1f s, %d frames, %d sounds, %llu blocks, sound map %s (%zu rooms), %d door changes, shut down\n", round,
+                std::chrono::duration<double>( std::chrono::steady_clock::now() - roundStart ).count(), frames, plays, (unsigned long long)st.blocks,
+                handed ? "used" : ( bakeDone ? "not used" : "cut short" ), baked ? baked->regions.size() : size_t( 0 ), doors );
+        }
+        std::printf( "%d rounds without a bad memory access\n", rounds );
+        return 0;
+    }
+
     // A town of 100 houses with doors, to time a bake of a real size.
     void TestTown()
     {
@@ -906,6 +1093,7 @@ namespace
 int main( int argc, char** argv )
 {
     if ( argc > 2 && std::string( argv[ 1 ] ) == "map" ) return BakeMapFile( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "life" ) return Lifecycle( argv[ 2 ], argc > 3 ? std::atoi( argv[ 3 ] ) : 4, argc > 4 ? float( std::atof( argv[ 4 ] ) ) : 20.0f );
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {

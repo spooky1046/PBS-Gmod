@@ -6,6 +6,7 @@
 // stops the audio thread and releases Steam Audio objects), then phonon.dll.
 
 #include "GarrysMod/Lua/Interface.h"
+#include "diagnostics.h"
 #include "engine/engine.h"
 #include "engine/loopback.h"
 #include "loader.h"
@@ -17,6 +18,8 @@
 #include <phonon.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -585,6 +588,24 @@ LUA_FUNCTION( ContextCycle )
     return 1;
 }
 
+// pbs.HeapCheck( [log] ) -> { heaps, bad, ms, threads, moduleThreads, phononThreads }: are the
+// game's heaps intact right now (tests; diagnostics.h). With `log` (a path under
+// garrysmod/data), every module close and open from now on also checks and appends a line there.
+LUA_FUNCTION( HeapCheck )
+{
+    if ( LUA->IsType( 1, Type::String ) ) pbs::diag::SetLog( LUA->GetString( 1 ) );
+    const pbs::diag::HeapReport h = pbs::diag::CheckHeaps();
+    const pbs::diag::ThreadReport t = pbs::diag::CountThreads();
+    LUA->CreateTable();
+    LUA->PushNumber( h.heaps );    LUA->SetField( -2, "heaps" );
+    LUA->PushNumber( h.bad );      LUA->SetField( -2, "bad" );
+    LUA->PushNumber( h.ms );       LUA->SetField( -2, "ms" );
+    LUA->PushNumber( t.total );    LUA->SetField( -2, "threads" );
+    LUA->PushNumber( t.module );   LUA->SetField( -2, "moduleThreads" );
+    LUA->PushNumber( t.phonon );   LUA->SetField( -2, "phononThreads" );
+    return 1;
+}
+
 // pbs.Info() -> table
 LUA_FUNCTION( Info )
 {
@@ -624,7 +645,7 @@ GMOD_MODULE_OPEN()
         { "RestartDevice", RestartDevice }, { "Stats", Stats },
         { "LoopbackStart", LoopbackStart }, { "LoopbackReset", LoopbackReset },
         { "LoopbackRead", LoopbackRead }, { "LoopbackStop", LoopbackStop },
-        { "ContextCycle", ContextCycle }, { "Info", Info },
+        { "ContextCycle", ContextCycle }, { "Info", Info }, { "HeapCheck", HeapCheck },
     };
 
     LUA->PushSpecial( SPECIAL_GLOB );
@@ -637,13 +658,37 @@ GMOD_MODULE_OPEN()
     pbs::RegisterMapFunctions( LUA );
     LUA->SetField( -2, "pbs" );
     LUA->Pop();
+
+    if ( !pbs::diag::Log().empty() )
+    {
+        // Tests: the heaps as the next map's PBS finds them (the previous one logged its close).
+        const pbs::diag::HeapReport h = pbs::diag::CheckHeaps();
+        pbs::diag::Append( "{\"realm\":\"DLL\",\"phase\":\"open\",\"opens\":" + std::to_string( g_processOpens ) + ",\"heap\":" + pbs::diag::ToJson( h ) +
+                           ",\"threads\":" + pbs::diag::ToJson( pbs::diag::CountThreads() ) + "}" );
+    }
     return 0;
 }
 
 GMOD_MODULE_CLOSE()
 {
     (void)LUA;
+    if ( pbs::diag::Log().empty() )
+    {
+        ShutdownEngine();
+        pbs::UnloadSteamAudio();
+        return 0;
+    }
+    // Tests: was the heap intact before PBS shut down and after, and did every thread of this
+    // module end (GMod unloads the DLL right after this)?
+    const pbs::diag::HeapReport before = pbs::diag::CheckHeaps();
+    const auto t0 = std::chrono::steady_clock::now();
     ShutdownEngine();
     pbs::UnloadSteamAudio();
+    const double shutdownMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+    const pbs::diag::HeapReport after = pbs::diag::CheckHeaps();
+    char ms[ 32 ];
+    std::snprintf( ms, sizeof( ms ), "%.1f", shutdownMs );
+    pbs::diag::Append( "{\"realm\":\"DLL\",\"phase\":\"close\",\"opens\":" + std::to_string( g_processOpens ) + ",\"before\":" + pbs::diag::ToJson( before ) +
+                       ",\"after\":" + pbs::diag::ToJson( after ) + ",\"shutdownMs\":" + ms + ",\"threads\":" + pbs::diag::ToJson( pbs::diag::CountThreads() ) + "}" );
     return 0;
 }
