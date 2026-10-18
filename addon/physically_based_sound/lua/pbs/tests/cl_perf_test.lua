@@ -144,6 +144,7 @@ local function Run()
 			enableBefore = PBS.Engine.Start
 			PBS.Engine.Stop()
 			PBS.Engine.Start = function() return false end
+			if ( PBS.Active ) then PBS.Active.Set( false ) end   -- what pbs_enable 0 does: no hooks
 		elseif ( mode == "ab" ) then
 			RunConsoleCommand( "pbs_ab", "1" )
 		end
@@ -199,7 +200,11 @@ local function Run()
 	end
 	rec.fresh = config.fresh == true
 	Write( rec )
-	if ( enableBefore ) then PBS.Engine.Start = enableBefore PBS.Engine.Start() end
+	if ( enableBefore ) then
+		PBS.Engine.Start = enableBefore
+		if ( PBS.Active ) then PBS.Active.Set( true ) end
+		PBS.Engine.Start()
+	end
 	if ( mode == "ab" ) then RunConsoleCommand( "pbs_ab", "0" ) end
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/perf_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )

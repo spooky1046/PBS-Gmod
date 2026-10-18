@@ -183,8 +183,17 @@ namespace pbs
             }
             g_sm.thread = std::thread( [ input, world, path, key ]()
             {
-                // Below the game's threads: a bake must never make it stutter.
+                // Below the game's threads: a bake must never make it stutter. Background mode also
+                // lowers its memory and disk priority, and as an "efficiency" thread (EcoQoS) Windows 11
+                // runs it on the efficiency cores of a hybrid CPU, away from the game's. Measured on
+                // Fazbear's Forgotten with only the lowest priority: 31 ms a frame before, 39 during.
+                SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
                 SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_LOWEST );
+                THREAD_POWER_THROTTLING_STATE eco{};
+                eco.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+                eco.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+                eco.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+                SetThreadInformation( GetCurrentThread(), ThreadPowerThrottling, &eco, sizeof( eco ) );
                 input->world = world.get();
                 input->cancel = &g_sm.cancel;
                 input->progress = []( const char* step, float p )

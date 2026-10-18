@@ -232,7 +232,8 @@ PBS.Hook( "Think", "pbs_soundmap_join", function()
 	if ( ok ) then return end
 	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map for ", game.GetMap(), " (", tostring( err ), ")\n" )
 	-- Tests bake on their own; maps marked "never" are left alone; once a session is enough.
-	if ( prompted or file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
+	local wanted = GetConVar( "pbs_bake_prompt" )
+	if ( prompted or ( wanted and !wanted:GetBool() ) or file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
 	prompted = true
 	timer.Simple( 3, SoundMap.Prompt )
 end )

@@ -181,6 +181,29 @@ normal within 1 dB at the end; tested offline and in TTT and Sandbox (as the rin
 - The **perf test** (built this round) runs before and after every milestone on gm_construct
   and on your map, with the same scene each time.
 
+### Milestone 0: 0.7 on your map (measured 2026-10-18)
+
+gm_fazbears_forgotten (7,194 brushes, 1,533 props, 237,168 triangles), the perf test's busy
+scene (60 props shoving, 8 NPCs), 20 s, i5-12600KF. Average time per frame:
+
+| 0.7 | ms per frame | Lua garbage per frame |
+|---|---|---|
+| PBS on | 35.5 (p95 80) | 109 KB |
+| PBS on, debug overlay off | 28.2 | 107 KB |
+| F9 (A/B: vanilla heard, PBS still running) | 29.7 | 93 KB |
+| PBS switched off | 14.9 | 84 KB |
+| PBS not installed | 10.1 | 55 KB |
+
+Where it went (measured with timing wrappers, PBS on):
+- The debug overlay rebuilt its text and called the module four times every frame: about 7 ms.
+- Every call into the module now and then stalled **65 to 75 ms** (Play, Update, SetListener):
+  the reverb thread rebuilt moving props' meshes and committed the scene while holding the lock
+  those calls wait on. Fixed: built and committed outside the lock.
+- Switched off, PBS's hooks still ran every frame (4.8 ms and 29 KB of garbage). Fixed: off
+  removes every hook (cl_active.lua).
+- Per-frame garbage from vector maths in the listener, relay and moving-object hooks. Reduced:
+  plain numbers, 30 and 20 updates a second instead of every frame.
+
 ## 9. Milestones
 
 | # | What | Ends with |
