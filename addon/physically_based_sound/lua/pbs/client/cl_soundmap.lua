@@ -44,7 +44,8 @@ end
 function SoundMap.Load()
 	if ( !PBS.module or !PBS.module.SoundMapLoad ) then return false, "no module" end
 	local ok, err = PBS.module.SoundMapLoad()
-	if ( ok ) then SoundMap.Refresh() end
+	-- Doors linked again too (each sends its state anew: the module starts a loaded map all open).
+	if ( ok ) then SoundMap.Refresh() SoundMap.LinkDoors() end
 	return ok, err
 end
 
@@ -63,7 +64,12 @@ end
 PBS.Hook( "Think", "pbs_soundmap", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase = PBS.module.SoundMapStatus()
-	if ( phase == "ready" and !SoundMap.regions ) then SoundMap.Refresh() SoundMap.LinkDoors() end
+	-- By the door links, not the rooms: a loaded map fetched its rooms already (in-game test
+	-- 2026-10-19: a saved sound map loaded with no door linked, so doors never shut anything).
+	if ( phase == "ready" and !SoundMap.doorLinks ) then
+		if ( !SoundMap.regions ) then SoundMap.Refresh() end
+		SoundMap.LinkDoors()
+	end
 	if ( phase != "ready" ) then SoundMap.regions, SoundMap.portals, SoundMap.doorLinks = nil, nil, nil end
 end )
 
