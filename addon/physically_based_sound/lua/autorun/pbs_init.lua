@@ -96,6 +96,7 @@ else
 	include( "pbs/server/sv_nearmiss.lua" )
 	include( "pbs/server/sv_relay.lua" )
 	include( "pbs/server/sv_doors.lua" )
+	include( "pbs/server/sv_status.lua" )
 	include( "pbs/tests/sv_m1_test.lua" )
 	include( "pbs/tests/sv_m2_test.lua" )
 	include( "pbs/tests/sv_m2ab_test.lua" )

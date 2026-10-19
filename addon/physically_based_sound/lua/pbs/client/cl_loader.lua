@@ -60,8 +60,34 @@ function PBS.LoadErrorMessage()
 	return PBS.loadError and MESSAGES[ PBS.loadError ] or nil
 end
 
+-- The host can see who runs PBS and why someone doesn't (pbs_players, server/sv_status.lua).
+local function TellServer()
+	if ( !PBS.Net or !PBS.Net.STATE ) then return end
+	net.Start( PBS.Net.STATE )
+	net.WriteString( PBS.loadError or "" )
+	net.WriteString( PBS.dllVersion or "" )
+	net.WriteString( jit.arch )
+	net.SendToServer()
+end
+
+-- pbs_status: everything about this game's PBS in one place, to paste when asking for help.
+concommand.Add( "pbs_status", function()
+	local function line( k, v ) MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, k, ": ", tostring( v ), "\n" ) end
+	line( "version (Lua from the host)", PBS.VERSION )
+	line( "game", jit.os .. " " .. jit.arch .. ( BRANCH and ( ", branch " .. BRANCH ) or "" ) )
+	line( "DLL installed", util.IsBinaryModuleInstalled( MODULE_NAME ) )
+	line( "DLL version", PBS.dllVersion or "not loaded" )
+	line( "problem", PBS.loadError and ( PBS.loadError .. ( PBS.loadErrorDetail and ( " (" .. PBS.loadErrorDetail .. ")" ) or "" ) ) or "none" )
+	if ( PBS.loadError ) then line( "what to do", PBS.LoadErrorMessage() ) end
+	local enable = GetConVar( "pbs_enable" )
+	line( "switched on (pbs_enable)", enable and enable:GetBool() )
+	line( "running", PBS.engineReady == true )
+end )
+
 hook.Add( "InitPostEntity", "pbs_loader", function()
-	if ( !PBS.LoadModule() ) then
+	local loaded = PBS.LoadModule()
+	TellServer()
+	if ( !loaded ) then
 		local text = PBS.LoadErrorMessage() or "unknown error"
 		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, text, "\n" )
 		if ( PBS.loadErrorDetail ) then MsgN( "[PBS] ", PBS.loadErrorDetail ) end

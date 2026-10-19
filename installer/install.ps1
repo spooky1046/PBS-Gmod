@@ -24,26 +24,52 @@ $here = $PSScriptRoot
 $moduleFiles = @("gmcl_pbs_win64.dll", "phonon.dll", "pbs_baker.exe")
 $addonName = "physically_based_sound"
 
+# Everything shown is also written to install_log.txt next to this file (or in TEMP), so a
+# friend can send it when something goes wrong.
+$logPath = Join-Path $here "install_log.txt"
+try { Start-Transcript -LiteralPath $logPath -Force | Out-Null }
+catch { $logPath = Join-Path $env:TEMP "pbs_install_log.txt"; try { Start-Transcript -LiteralPath $logPath -Force | Out-Null } catch { $logPath = $null } }
+
 function Say($text, $color = "Gray") { Write-Host $text -ForegroundColor $color }
 function Pause() { if (-not $NoPause) { Read-Host "Press Enter to close" | Out-Null } }
-function Fail($text) { Say $text "Red"; Say ""; Pause; exit 1 }
+# Exit code 3: the reason was shown and the window waited (Install.bat explains any other code).
+function Fail($text) {
+    Say $text "Red"
+    if ($logPath) { Say "(This is also in $logPath)" "DarkGray" }
+    Say ""
+    try { Stop-Transcript | Out-Null } catch {}
+    Pause
+    exit 3
+}
+# Anything unexpected: say what and where, and keep the window open.
+trap {
+    Fail ("Something went wrong: " + $_.Exception.Message + "`n  at line " + $_.InvocationInfo.ScriptLineNumber + ": " + $_.InvocationInfo.Line.Trim())
+}
 
-# Garry's Mod: the folder given, else every Steam library.
+# Garry's Mod: the folder given, else the Steam library the game is installed in (Steam keeps
+# appmanifest_4000.acf there). A library can still hold an old garrysmod folder after the game
+# was moved or uninstalled (Steam leaves data, cfg and cache behind), so that comes last.
 function Find-GMod {
-    $candidates = New-Object System.Collections.Generic.List[string]
+    $libraries = New-Object System.Collections.Generic.List[string]
     $steam = (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name SteamPath -ErrorAction SilentlyContinue).SteamPath
     if ($steam) {
         $steam = $steam -replace "/", "\"
-        $candidates.Add($steam)
+        $libraries.Add($steam)
         $vdf = Join-Path $steam "steamapps\libraryfolders.vdf"
         if (Test-Path -LiteralPath $vdf) {
-            foreach ($m in [regex]::Matches((Get-Content -LiteralPath $vdf -Raw), '"path"\s+"([^"]+)"')) { $candidates.Add(($m.Groups[1].Value -replace "\\\\", "\")) }
+            foreach ($m in [regex]::Matches((Get-Content -LiteralPath $vdf -Raw), '"path"\s+"([^"]+)"')) { $libraries.Add(($m.Groups[1].Value -replace "\\\\", "\")) }
         }
     }
-    $candidates.Add("C:\Program Files (x86)\Steam")
-    foreach ($lib in $candidates | Select-Object -Unique) {
-        $root = Join-Path $lib "steamapps\common\GarrysMod"
-        if (Test-Path -LiteralPath (Join-Path $root "garrysmod")) { return $root }
+    $libraries.Add("C:\Program Files (x86)\Steam")
+    $libraries = @($libraries | ForEach-Object { $_.TrimEnd("\") } | Select-Object -Unique)
+    foreach ($test in @(
+        { param($lib, $root) (Test-Path -LiteralPath (Join-Path $lib "steamapps\appmanifest_4000.acf")) -and (Test-Path -LiteralPath (Join-Path $root "garrysmod")) },
+        { param($lib, $root) (Test-Path -LiteralPath (Join-Path $root "bin\win64\gmod.exe")) -or (Test-Path -LiteralPath (Join-Path $root "gmod.exe")) -or (Test-Path -LiteralPath (Join-Path $root "hl2.exe")) },
+        { param($lib, $root) Test-Path -LiteralPath (Join-Path $root "garrysmod") })) {
+        foreach ($lib in $libraries) {
+            $root = Join-Path $lib "steamapps\common\GarrysMod"
+            if (& $test $lib $root) { return $root }
+        }
     }
     return $null
 }
@@ -57,6 +83,7 @@ if (-not $GModRoot) { $GModRoot = Find-GMod }
 if (-not $GModRoot) {
     $GModRoot = Read-Host "Garry's Mod wasn't found in your Steam libraries. Paste its folder (the one with gmod.exe)"
 }
+$GModRoot = $GModRoot.Trim().Trim('"').TrimEnd("\")   # "Copy as path" adds quotes
 if (-not (Test-Path -LiteralPath (Join-Path $GModRoot "garrysmod"))) { Fail "That isn't a Garry's Mod folder: $GModRoot" }
 $gmod = Join-Path $GModRoot "garrysmod"
 $bin = Join-Path $gmod "lua\bin"
@@ -75,7 +102,7 @@ if (-not $Mode) {
     Say "  2  Module only (you join a friend who has the full install)"
     Say "  3  Uninstall"
     Say ""
-    switch (Read-Host "Choose 1, 2 or 3") {
+    switch ((Read-Host "Choose 1, 2 or 3").Trim()) {
         "1" { $Mode = "Full" }
         "2" { $Mode = "ModuleOnly" }
         "3" { $Mode = "Uninstall" }
@@ -96,6 +123,7 @@ if ($Mode -eq "Uninstall") {
     }
     Say "Your PBS settings and saved map data stay in garrysmod\data\pbs; delete that folder too if you want them gone." "DarkGray"
     Say "Uninstalled." "Green"
+    try { Stop-Transcript | Out-Null } catch {}
     Pause
     exit 0
 }
@@ -150,5 +178,10 @@ if ($Mode -eq "Full") {
 
 Say ""
 Say "Done: PBS $version. Start Garry's Mod (64-bit); F10 in game opens the settings." "Cyan"
+if ($Mode -eq "ModuleOnly") {
+    Say "Module only: PBS runs when you join a game hosted by someone with the full install. On your own, the game sounds as before." "Cyan"
+}
 Say "Playing together: everyone needs this same release. The host needs the full install." "DarkGray"
+try { Stop-Transcript | Out-Null } catch {}
 Pause
+exit 0

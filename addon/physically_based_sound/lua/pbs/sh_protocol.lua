@@ -7,12 +7,15 @@
 --   pbs_evr   (server -> client, reliable)   lifecycle events (loop starts, stops)
 --   pbs_live  (server -> client, reliable)   instances still alive (watchdog)
 --   pbs_loops (client -> server, reliable)   which sound files loop (from their cue points)
+--   pbs_state (client -> server, reliable)   once on joining: why PBS can't run there ("" when
+--                                            it can), the DLL's version, the game's bitness
 
 PBS.Net = PBS.Net or {}
 local N = PBS.Net
 
 N.VERSION = 2   -- 2: impacts carry the mass that hit
 N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS = "pbs_ready", "pbs_reg", "pbs_ev", "pbs_evr", "pbs_live", "pbs_loops"
+N.STATE = "pbs_state"
 
 N.START, N.UPDATE, N.STOP = 0, 1, 2
 
@@ -81,5 +84,5 @@ function N.ReadEvent()
 end
 
 if ( SERVER ) then
-	for _, name in ipairs( { N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS } ) do util.AddNetworkString( name ) end
+	for _, name in ipairs( { N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS, N.STATE } ) do util.AddNetworkString( name ) end
 end
