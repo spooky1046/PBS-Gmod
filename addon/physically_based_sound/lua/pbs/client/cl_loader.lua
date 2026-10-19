@@ -66,7 +66,10 @@ hook.Add( "InitPostEntity", "pbs_loader", function()
 		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, text, "\n" )
 		if ( PBS.loadErrorDetail ) then MsgN( "[PBS] ", PBS.loadErrorDetail ) end
 		if ( notice:GetBool() ) then
-			timer.Simple( 8, function() chat.AddText( Color( 255, 180, 60 ), "[PBS] ", color_white, text ) end )
+			timer.Simple( 8, function()
+				chat.AddText( Color( 255, 180, 60 ), "[PBS] ", color_white, text )
+				PBS.noticeShown = true   -- tests
+			end )
 		end
 		return
 	end

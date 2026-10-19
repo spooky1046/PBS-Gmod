@@ -39,4 +39,11 @@ hook.Add( "InitPostEntity", "pbs_m1_test", function()
 		file.Append( "pbs_test/m1_results.txt", util.TableToJSON( result ) .. "\n" )
 		MsgN( "[PBS M1] ", util.TableToJSON( result ) )
 	end )
+	-- When PBS can't run, the player is told in chat too (after 8 s).
+	timer.Simple( 12, function()
+		if ( PBS.module ) then return end
+		local rec = { notice = PBS.noticeShown == true, message = PBS.LoadErrorMessage and PBS.LoadErrorMessage() }
+		file.Append( "pbs_test/m1_results.txt", util.TableToJSON( rec ) .. "\n" )
+		MsgN( "[PBS M1] ", util.TableToJSON( rec ) )
+	end )
 end )
