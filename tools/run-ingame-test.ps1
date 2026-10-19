@@ -25,6 +25,8 @@ param(
     [string]$Session = "",
     [switch]$NoWorkshop,
     [string[]]$ExtraArgs = @(),
+    # Run with whatever is installed now (tests of an install made some other way).
+    [switch]$NoInstall,
     [ValidateSet("kill", "watch-alive", "watch-exit")][string]$AfterDone = "kill"
 )
 
@@ -34,7 +36,7 @@ $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $gmod = Join-Path $GModRoot "garrysmod"
 $testDir = Join-Path $gmod "data\pbs_test"
 
-& (Join-Path $PSScriptRoot "install-dev.ps1") -GModRoot $GModRoot
+if (-not $NoInstall) { & (Join-Path $PSScriptRoot "install-dev.ps1") -GModRoot $GModRoot }
 
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
 foreach ($f in @("$Name.json", "${Name}_results.txt", "${Name}_done.txt", "${Name}_state.json")) { Remove-Item -LiteralPath (Join-Path $testDir $f) -ErrorAction SilentlyContinue }

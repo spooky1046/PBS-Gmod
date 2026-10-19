@@ -13,11 +13,15 @@ local function Blocker()
 end
 
 local MESSAGES = {
-	os = "Physically Based Sound only runs on Windows for now. Normal game sound stays on.",
-	arch = "Physically Based Sound needs the 64-bit Garry's Mod client. In Steam, start Garry's Mod with the 64-bit launch option. Normal game sound stays on.",
-	missing = "Physically Based Sound: the DLL is not installed in garrysmod/lua/bin. Run the installer (Full or DLL only). Normal game sound stays on.",
-	require = "Physically Based Sound: the DLL failed to load. Normal game sound stays on.",
+	os = "Physically Based Sound only runs on Windows for now. You hear the normal game sound.",
+	arch = "Physically Based Sound needs the 64-bit Garry's Mod: in Steam, start it with the 64-bit option. You hear the normal game sound for now.",
+	missing = "This game uses Physically Based Sound. To hear it too, close the game and run its installer (\"Module only\" if you just join). You hear the normal game sound for now.",
+	require = "Physically Based Sound's DLL didn't load (an antivirus may have taken it). Close the game and run the installer again. You hear the normal game sound for now.",
+	version = "Physically Based Sound: your installed version (%s) doesn't match this game's (%s). Close the game and run the installer from the same release as the host. You hear the normal game sound for now.",
 }
+
+-- Shown once in chat too (not everyone opens the console). pbs_notice 0 hides it.
+local notice = CreateClientConVar( "pbs_notice", "1", true, false, "Say in chat when Physically Based Sound can't run.", 0, 1 )
 
 function PBS.LoadModule()
 	if ( PBS.module ) then return true end
@@ -37,19 +41,33 @@ function PBS.LoadModule()
 		return false
 	end
 
+	-- The DLL and this Lua must come from one release. A friend who installed only the DLL runs
+	-- the host's Lua, and a DLL from another release may lack functions it calls.
+	PBS.dllVersion = isfunction( pbs.Version ) and tostring( pbs.Version() ) or "?"
+	if ( PBS.dllVersion != PBS.VERSION ) then
+		PBS.loadError = "version"
+		PBS.loadErrorDetail = "DLL " .. PBS.dllVersion .. ", game " .. tostring( PBS.VERSION )
+		return false
+	end
+
 	PBS.module = pbs
 	PBS.loadError = nil
 	return true
 end
 
 function PBS.LoadErrorMessage()
+	if ( PBS.loadError == "version" ) then return string.format( MESSAGES.version, PBS.dllVersion or "?", tostring( PBS.VERSION ) ) end
 	return PBS.loadError and MESSAGES[ PBS.loadError ] or nil
 end
 
 hook.Add( "InitPostEntity", "pbs_loader", function()
 	if ( !PBS.LoadModule() ) then
-		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, PBS.LoadErrorMessage() or "unknown error", "\n" )
+		local text = PBS.LoadErrorMessage() or "unknown error"
+		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, text, "\n" )
 		if ( PBS.loadErrorDetail ) then MsgN( "[PBS] ", PBS.loadErrorDetail ) end
+		if ( notice:GetBool() ) then
+			timer.Simple( 8, function() chat.AddText( Color( 255, 180, 60 ), "[PBS] ", color_white, text ) end )
+		end
 		return
 	end
 	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "module ", PBS.module.Version(), " loaded\n" )

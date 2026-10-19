@@ -5,7 +5,8 @@
 .DESCRIPTION
   Full       the addon and the module: for whoever hosts the game (or plays alone).
   ModuleOnly only the module (three files in garrysmod/lua/bin): for friends who join a host
-             that has the full install; the server sends them the addon's Lua.
+             that has the full install; the server sends them the addon's Lua. An addon
+             already installed here is updated too, so the two always come from one release.
   Uninstall  removes both.
 
   It finds Garry's Mod in your Steam libraries, refuses to run while the game is open (it locks
@@ -47,8 +48,10 @@ function Find-GMod {
     return $null
 }
 
-Say "Physically Based Sound $(Get-Content -LiteralPath (Join-Path $here 'version.txt') -ErrorAction SilentlyContinue)" "Cyan"
+$version = "$(Get-Content -LiteralPath (Join-Path $here 'version.txt') -ErrorAction SilentlyContinue)".Trim()
+Say "Physically Based Sound $version" "Cyan"
 Say ""
+if (-not (Test-Path -LiteralPath (Join-Path $here "SHA256SUMS.txt"))) { Fail "The installer's files aren't all here. Extract the whole zip first, then run Install.bat from the extracted folder." }
 
 if (-not $GModRoot) { $GModRoot = Find-GMod }
 if (-not $GModRoot) {
@@ -59,6 +62,12 @@ $gmod = Join-Path $GModRoot "garrysmod"
 $bin = Join-Path $gmod "lua\bin"
 $addon = Join-Path $gmod "addons\$addonName"
 Say "Garry's Mod: $GModRoot"
+# What's there now (the addon says its version; the module alone doesn't, without loading it).
+$installedAddon = $null
+$initFile = Join-Path $addon "lua\autorun\pbs_init.lua"
+if ((Test-Path -LiteralPath $initFile) -and ((Get-Content -LiteralPath $initFile -Raw) -match 'PBS\.VERSION\s*=\s*"([^"]+)"')) { $installedAddon = $matches[1] }
+if ($installedAddon) { Say "Installed now: $installedAddon (full install)" }
+elseif (Test-Path -LiteralPath (Join-Path $bin "gmcl_pbs_win64.dll")) { Say "Installed now: the module only" }
 
 if (-not $Mode) {
     Say ""
@@ -93,8 +102,8 @@ if ($Mode -eq "Uninstall") {
 
 # The 64-bit client: PBS's module is 64-bit only.
 if (-not (Test-Path -LiteralPath (Join-Path $GModRoot "bin\win64\gmod.exe"))) {
-    Say "Warning: the 64-bit Garry's Mod client isn't installed here. PBS only runs in it; the game plays with normal sound otherwise." "Yellow"
-    Say "In Steam, start Garry's Mod with its 64-bit option (Play > choose the 64-bit version, or the launch options)." "Yellow"
+    Say "Warning: the 64-bit Garry's Mod isn't installed here. PBS only runs in it; the game plays with normal sound otherwise." "Yellow"
+    Say "Let Steam update Garry's Mod, then start it with its 64-bit option." "Yellow"
 }
 
 # Every file in the release is checked against SHA256SUMS.txt before and after copying.
@@ -108,12 +117,20 @@ function Check-Copy($source, $target, $relative) {
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLower() -ne $want) { Fail "$relative is damaged in the download. Download the release again." }
     New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
     Copy-Item -LiteralPath $source -Destination $target -Force
+    # Downloaded files carry Windows' "from the internet" mark; the installed ones don't need it.
+    Unblock-File -LiteralPath $target -ErrorAction SilentlyContinue
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower() -ne $want) { Fail "Copying $relative failed (the copy doesn't match). Is the disk full?" }
 }
 
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 foreach ($f in $moduleFiles) { Check-Copy (Join-Path $here "bin\$f") (Join-Path $bin $f) "bin/$f" }
 Say "Installed the module into garrysmod\lua\bin." "Green"
+
+# The module and the addon must come from one release: an addon already here is updated too.
+if ($Mode -eq "ModuleOnly" -and (Test-Path -LiteralPath $addon)) {
+    Say "The full install was here before: updating its addon too, so both match."
+    $Mode = "Full"
+}
 
 if ($Mode -eq "Full") {
     # A development install is a link to a work folder: replace it, never delete through it.
@@ -132,5 +149,6 @@ if ($Mode -eq "Full") {
 }
 
 Say ""
-Say "Done. Start Garry's Mod (64-bit) and press F10 in game for the settings." "Cyan"
+Say "Done: PBS $version. Start Garry's Mod (64-bit); F10 in game opens the settings." "Cyan"
+Say "Playing together: everyone needs this same release. The host needs the full install." "DarkGray"
 Pause

@@ -27,6 +27,12 @@ if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $out "bin"), (Join-Path $out "addon"), (Join-Path $out "licenses") | Out-Null
 
 Copy-Item -Path (Join-Path $repo "installer\*") -Destination $out
+# Windows line endings for the files people open or run (the repository keeps LF).
+foreach ($f in @("Install.bat", "README.txt")) {
+    $p = Join-Path $out $f
+    $text = [IO.File]::ReadAllText($p) -replace "`r?`n", "`r`n"
+    [IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding $false))
+}
 Copy-Item -LiteralPath (Join-Path $repo "addon\physically_based_sound") -Destination (Join-Path $out "addon") -Recurse
 $build = Join-Path $repo "module\build\$Config"
 foreach ($f in @("gmcl_pbs_win64.dll", "pbs_baker.exe")) {
