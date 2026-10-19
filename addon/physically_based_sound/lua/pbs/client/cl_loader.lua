@@ -86,7 +86,7 @@ end )
 
 hook.Add( "InitPostEntity", "pbs_loader", function()
 	local loaded = PBS.LoadModule()
-	TellServer()
+	pcall( TellServer )   -- a report must never stop PBS from starting
 	if ( !loaded ) then
 		local text = PBS.LoadErrorMessage() or "unknown error"
 		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, text, "\n" )
