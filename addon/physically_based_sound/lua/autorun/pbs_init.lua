@@ -40,6 +40,7 @@ AddCSLuaFile( "pbs/tests/cl_perf_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_soundmap_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_mapswitch_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_loops_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_pill_test.lua" )
 
 -- Tests: the performance baseline ("bare") loads nothing of PBS but the performance test.
 if ( string.find( file.Read( "pbs_test/perf.json", "DATA" ) or "", "\"bare\"", 1, true ) ) then
@@ -53,7 +54,7 @@ if ( string.find( file.Read( "pbs_test/mapswitch.json", "DATA" ) or "", "\"bare\
 end
 
 PBS = PBS or {}
-PBS.VERSION = "2.0.0-beta2"
+PBS.VERSION = "2.0.0-beta3"
 
 if ( CLIENT ) then include( "pbs/client/cl_active.lua" ) end
 include( "pbs/sh_rules.lua" )
@@ -94,6 +95,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_soundmap_test.lua" )
 	include( "pbs/tests/cl_mapswitch_test.lua" )
 	include( "pbs/tests/cl_loops_test.lua" )
+	include( "pbs/tests/cl_pill_test.lua" )
 else
 	include( "pbs/server/sv_impacts.lua" )
 	include( "pbs/server/sv_ringing.lua" )
@@ -124,4 +126,5 @@ else
 	include( "pbs/tests/sv_mapswitch_test.lua" )
 	include( "pbs/tests/sv_loops_test.lua" )
 	include( "pbs/tests/sv_mover_test.lua" )
+	include( "pbs/tests/sv_pill_test.lua" )
 end

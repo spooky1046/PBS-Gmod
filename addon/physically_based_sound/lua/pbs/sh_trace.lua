@@ -39,9 +39,9 @@ function T.Note( decision, data, extra )
 	local dist = ( pos and eye ) and string.format( "%.0f m", pos:Distance( eye ) * 0.0254 ) or "?"
 	local ctx = PBS.Capture and PBS.Capture.Context and PBS.Capture.Context()
 	local src = data.src or ( ctx and ctx.src ) or ( ctx and ctx.route ) or "engine"
-	T.lines[ #T.lines + 1 ] = string.format( "%7.2f  %s  %-22s %-52s %-40s chan %-3s level %-4s %-8s %s%s",
+	T.lines[ #T.lines + 1 ] = string.format( "%7.2f  %s  %-22s %-52s %-40s chan %-3s level %-4s flags %-3s %-8s %s%s",
 		SysTime() - T.t0, CLIENT and "CL" or "SV", decision, tostring( data.SoundName or "?" ), Describe( data.Entity ),
-		tostring( data.Channel or "?" ), tostring( data.SoundLevel or "?" ), dist, src, extra and ( "  " .. extra ) or "" )
+		tostring( data.Channel or "?" ), tostring( data.SoundLevel or "?" ), tostring( data.Flags or 0 ), dist, src, extra and ( "  " .. extra ) or "" )
 end
 
 -- Where a Lua sound call came from (called inside the capture wrappers, only while recording).

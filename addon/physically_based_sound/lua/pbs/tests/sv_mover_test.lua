@@ -35,11 +35,19 @@ local function Run()
 	ply:GodEnable()
 	local target = ents.FindByName( config.target or "" )[ 1 ]
 	if ( !IsValid( target ) ) then Write( { kind = "error", error = "no entity named " .. tostring( config.target ) } ) return end
-	-- Next to it, flying, so the player doesn't ride along.
+	-- Next to it, flying, so the player doesn't ride along; in open air inside the map (a spot in
+	-- a wall or the void hears nothing: the first run stood in the shaft's wall).
 	ply:SetMoveType( MOVETYPE_NOCLIP )
-	ply:SetPos( target:WorldSpaceCenter() + Vector( 0, 0, 16 ) + ( config.offset and Vector( unpack( config.offset ) ) or Vector( 160, 0, 0 ) ) )
+	local c = target:WorldSpaceCenter()
+	local spot = c
+	for _, off in ipairs( { Vector( 0, 0, 0 ), Vector( 0, 0, 48 ), Vector( 96, 0, 0 ), Vector( -96, 0, 0 ), Vector( 0, 96, 0 ), Vector( 0, -96, 0 ), Vector( 160, 0, 0 ), Vector( -160, 0, 0 ), Vector( 0, 160, 0 ), Vector( 0, -160, 0 ) } ) do
+		local p = c + off
+		if ( util.IsInWorld( p ) and !util.TraceHull( { start = p, endpos = p, mins = Vector( -16, -16, 0 ), maxs = Vector( 16, 16, 64 ), mask = MASK_PLAYERSOLID_BRUSHONLY } ).StartSolid ) then spot = p break end
+	end
+	ply:SetPos( spot )
 	Wait( 3 )
-	Write( { kind = "start", class = target:GetClass(), loops = PBS.Rules.Loops( config.sound or "" ), playing = Ask( ply, config.sound ) } )
+	Write( { kind = "start", class = target:GetClass(), movetype = target:GetMoveType(), loops = PBS.Rules.Loops( config.sound or "" ), playing = Ask( ply, config.sound ) } )
+	if ( PBS.Trace ) then PBS.Trace.Start() end   -- what the server's sound hook saw: data/pbs_test/mover_trace.txt
 	for _, step in ipairs( config.inputs or {} ) do
 		target:Fire( step[ 1 ] )
 		Wait( step[ 2 ] or 3 )
@@ -48,6 +56,7 @@ local function Run()
 		Write( { kind = "input", input = step[ 1 ], moving = moving, speed = math.Round( target:GetVelocity():Length() ), playing = Ask( ply, config.sound ),
 			watcherStops = PBS.RelayStats.engineLoopStops or 0, kept = PBS.RelayStats.engineLoopsVanilla or 0 } )
 	end
+	if ( PBS.Trace ) then PBS.Trace.Stop( "pbs_test/mover_trace.txt" ) end
 	Write( { kind = "done" } )
 	file.Write( "pbs_test/mover_done.txt", os.date( "%Y-%m-%d %H:%M:%S" ) )
 end

@@ -61,6 +61,11 @@ Map.state = { phase = "idle", progress = 0, message = "", stats = nil, startTime
 local job       -- coroutine while reading and measuring
 
 local function SetPhase( phase, message, progress )
+	-- Each step in the console as it starts, with the time so far: a map that hangs or crashes
+	-- the game shows where (round 10: gm_boreas froze while PBS processed it).
+	if ( phase != Map.state.phase and phase != "idle" ) then
+		MsgN( string.format( "[PBS] %s: %s (%.1f s)", game.GetMap(), message or phase, SysTime() - ( Map.state.startTime or SysTime() ) ) )
+	end
 	Map.state.phase = phase
 	Map.state.message = message or ""
 	if ( progress ) then Map.state.progress = progress end
@@ -174,9 +179,24 @@ local function BoxHull( mins, maxs )
 end
 
 -- Collision hulls of a model in model space: { { x, y, z, ... }, ... }, and its surfaceprop.
+-- A model bigger than this is left out: gm_boreas puts whole stretches of forest into single
+-- models 16,000 units across, and spawning one with physics to read its shape froze the game
+-- (round 10). Its size is read first from a model without physics.
+local MAX_MEASURED_SIZE = 4096
 function Map.ModelHulls( model, solid )
 	local cached = hullCache[ model ]
 	if ( cached != nil ) then return cached end
+	local probe = ClientsideModel( model, RENDERGROUP_OTHER )
+	if ( IsValid( probe ) ) then
+		local mins, maxs = probe:GetModelBounds()
+		probe:Remove()
+		local size = ( mins and maxs ) and math.max( maxs.x - mins.x, maxs.y - mins.y, maxs.z - mins.z ) or 0
+		if ( size > MAX_MEASURED_SIZE ) then
+			MsgN( string.format( "[PBS] %s: left out of the sound geometry, %d units across (too big to measure)", model, size ) )
+			hullCache[ model ] = false
+			return false
+		end
+	end
 	local result = false
 	local ent = ents.CreateClientProp( model )
 	if ( IsValid( ent ) ) then
@@ -206,11 +226,14 @@ function Map.ModelHulls( model, solid )
 	return result
 end
 
+local debugMap = CreateClientConVar( "pbs_debug_map", "0", false, false, "Tests: print each step of reading the map, down to each prop model.", 0, 1 )
 local function MeasureProps( models )
 	local names = table.GetKeys( models )
 	table.sort( names )
 	local n = 0
+	if ( debugMap:GetBool() ) then MsgN( "[PBS] ", #names, " prop models to measure" ) end
 	for i, model in ipairs( names ) do
+		if ( debugMap:GetBool() ) then MsgN( "[PBS] prop ", i, ": ", model ) end
 		local h = Map.ModelHulls( model, models[ model ] )
 		if ( h ) then PBS.module.MapPropModel( model, h.surface, h.hulls ) end
 		n = n + 1

@@ -10,6 +10,7 @@ local LOG = "pbs_test/mapswitch_results.txt"
 
 PBS = PBS or {}
 if ( config.pbs == "module" ) then PBS.testEngineOff = true end
+if ( config.debugMap ) then RunConsoleCommand( "pbs_debug_map", "1" ) end   -- every step of reading the map, in the console
 
 local function Write( rec )
 	rec.realm = "CL"

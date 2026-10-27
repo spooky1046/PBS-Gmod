@@ -167,6 +167,7 @@ local function OnEmit( data )
 	local entIndex = Rules.EntityIndex( data.Entity )
 	local name = data.SoundName or ""
 	local key = entIndex .. "|" .. name
+	local T = PBS.Trace and PBS.Trace.on and PBS.Trace or nil   -- pbs_trace (sh_trace.lua)
 
 	-- A stop ends every copy of that sound on the entity, as in Source (only the newest one
 	-- stopped before, and a pill's footsteps piled up; round 10).
@@ -175,6 +176,7 @@ local function OnEmit( data )
 		for _, inst in ipairs( OnEntity( entIndex ) ) do
 			if ( Named( inst, name ) or Named( inst, data.OriginalSoundName ) ) then StopInstance( inst, 0 ) any = true end
 		end
+		if ( T ) then T.Note( any and "stop" or "vanilla: stop", data ) end
 		if ( any ) then return false end
 		return
 	end
@@ -201,13 +203,12 @@ local function OnEmit( data )
 				end
 			end
 		end
-		if ( !any ) then return end   -- a vanilla sound changing: leave it to vanilla
+		if ( !any ) then if ( T ) then T.Note( "vanilla: change", data, "a sound PBS isn't playing (a game patch starts like this)" ) end return end   -- a vanilla sound changing: leave it to vanilla
 		return false
 	end
 
 	local class = Rules.Classify( data )
 	local speech = class == "speech" and Rules.TakeSpeech()
-	local T = PBS.Trace and PBS.Trace.on and PBS.Trace or nil   -- pbs_trace (sh_trace.lua)
 	if ( class != "take" and !speech ) then if ( T ) then T.Note( "vanilla: " .. class, data ) end return end
 
 	local loops = Rules.Loops( name ) or loopingNames[ name ] == true
