@@ -123,4 +123,5 @@ else
 	include( "pbs/tests/sv_changelevel_test.lua" )
 	include( "pbs/tests/sv_mapswitch_test.lua" )
 	include( "pbs/tests/sv_loops_test.lua" )
+	include( "pbs/tests/sv_mover_test.lua" )
 end

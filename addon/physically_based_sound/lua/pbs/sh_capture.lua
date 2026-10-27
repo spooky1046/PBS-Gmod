@@ -118,9 +118,16 @@ Wrap( PATCH, "FadeOut", function( orig )
 end )
 
 --
--- Hook registration. With ULib (which replaces the hook library), HOOK_HIGH runs before
--- normal hooks and can still return false (monitor priorities can't). ULib loads after
--- this file, so hooks are registered again once every autorun file has run.
+-- Hook registration. PBS answers EntityEmitSound last: other addons' hooks run first, so
+-- nextbots and monsters that hear through it still hear (DrGBase, Evil Crawling Thing), lights
+-- that flash with explosions still flash, and an addon that mutes a sound (a pill muting its
+-- player's footsteps, DrGBase muting a possessing player, vFire its default fire) mutes it
+-- for PBS too. Round 10: PBS answered first (HOOK_HIGH) and took those sounds before anyone
+-- else saw them; pills' muted steps played anyway, doubling their own. A hook that changes a
+-- sound and returns true ends the hook chain before PBS: that sound stays vanilla.
+-- With ULib (which replaces the hook library) HOOK_LOW still runs before the gamemode and can
+-- return false; ULib loads after this file, so hooks are registered again once every autorun
+-- file has run.
 --
 local registered = {}
 
@@ -131,10 +138,10 @@ end
 
 function C.AddHook( event, id, fn )
 	registered[ #registered + 1 ] = { event = event, id = id, fn = fn }
-	Add( event, id, fn, hook.GetULibTable and HOOK_HIGH or nil )
+	Add( event, id, fn, hook.GetULibTable and HOOK_LOW or nil )
 end
 
 hook.Add( "Initialize", "pbs_capture_hooks", function()
 	if ( !hook.GetULibTable ) then return end
-	for _, h in ipairs( registered ) do Add( h.event, h.id, h.fn, HOOK_HIGH ) end
+	for _, h in ipairs( registered ) do Add( h.event, h.id, h.fn, HOOK_LOW ) end
 end )

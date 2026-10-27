@@ -38,7 +38,11 @@ while you play and is saved for next time. Everyone bakes their own.
 
 If something's wrong
 --------------------
-- No PBS sound: open the console (~ or F10) and look for lines starting with [PBS].
+- No PBS sound: open the console (~ or F10) and look for lines starting with [PBS], or type
+  pbs_status. The host can type pbs_players to see who runs PBS.
+- A sound that seems to skip PBS (no direction, not muffled by walls): type pbs_trace 1 in the
+  console, make the sound happen, then pbs_trace 0. Send garrysmod/data/pbs/trace.txt (and
+  trace_server.txt if you host) to whoever gave you PBS.
 - "doesn't match this game's": you and the host have different releases; install the
   host's release.
 - "DLL didn't load": an antivirus may have removed garrysmod/lua/bin/gmcl_pbs_win64.dll.

@@ -10,6 +10,7 @@ local Sounds = PBS.Sounds
 local CHUNK_BYTES = 256 * 1024       -- read at most this much per frame
 local MAX_FILE_BYTES = 64 * 1024 * 1024
 local NOW_MAX_FILE = 256 * 1024      -- WAVs up to this size are decoded on first play...
+local NOW_MAX_PACKED = 96 * 1024     -- ...MP3s and OGGs up to this (decoding them costs more)...
 local NOW_FRAME_BUDGET = 1024 * 1024 -- ...within this many bytes per frame
 
 -- Source sound characters (Source SDK soundchars.h) -> engine flags.
@@ -53,18 +54,22 @@ local cache = {}       -- path -> { id = number|nil, state = "reading"|"queued"|
 local readQueue = {}   -- paths waiting to be read
 local reading          -- the file being read a chunk at a time: { path, file, parts, size, done }
 
--- Small WAVs are read and decoded on the spot, so a sound's first play isn't a miss.
--- Larger files and other formats (OGG, MP3 take longer to decode) go through the queue.
+-- Small files are read and decoded on the spot, so a sound's first play isn't a miss (it would
+-- play as plain game sound: a stereo file then has no direction at all, round 10's pill steps
+-- and voice lines). Larger files go through the queue; MP3 and OGG take longer to decode, so
+-- only short ones are done on the spot.
 local nowFrame, nowUsed = -1, 0
 local function LoadNow( path, entry )
-	if ( !PBS.module.LoadSoundNow or string.lower( string.GetExtensionFromFilename( path ) or "" ) != "wav" ) then return false end
+	local ext = string.lower( string.GetExtensionFromFilename( path ) or "" )
+	local limit = ( ext == "wav" and NOW_MAX_FILE ) or ( ( ext == "mp3" or ext == "ogg" ) and NOW_MAX_PACKED ) or nil
+	if ( !PBS.module.LoadSoundNow or !limit ) then return false end
 	local frame = FrameNumber()
 	if ( frame != nowFrame ) then nowFrame, nowUsed = frame, 0 end
 	if ( nowUsed >= NOW_FRAME_BUDGET ) then return false end
 	local f = file.Open( "sound/" .. path, "rb", "GAME" )
 	if ( !f ) then return false end   -- the queued read reports it
 	local size = f:Size()
-	if ( size <= 0 or size > NOW_MAX_FILE or nowUsed + size > NOW_FRAME_BUDGET ) then f:Close() return false end
+	if ( size <= 0 or size > limit or nowUsed + size > NOW_FRAME_BUDGET ) then f:Close() return false end
 	local bytes = f:Read( size ) or ""
 	f:Close()
 	nowUsed = nowUsed + size
@@ -260,12 +265,32 @@ local function PreloadClass( ent )
 		end
 	end
 end
+-- Pills (Parakeet's Pill Pack and the packs built on it): each pill form's own sounds, which
+-- live in the form's table, not the entity's (round 10: Bon's and Nosey's).
+local scannedPills = {}
+local function PreloadPill( ent )
+	if ( !IsValid( ent ) or !PBS.module or !isfunction( ent.GetPillForm ) or !pk_pills or !isfunction( pk_pills.getPillTable ) ) then return end
+	local form = ent:GetPillForm()
+	if ( !isstring( form ) or form == "" or scannedPills[ form ] ) then return end
+	local t = pk_pills.getPillTable( form )
+	if ( !istable( t ) ) then return end
+	scannedPills[ form ] = true
+	local names = {}
+	Scan( t, 0, {}, names )
+	for name in pairs( names ) do
+		for _, wave in ipairs( Sounds.Waves( name ) ) do
+			if ( isstring( wave ) ) then Sounds.Get( ( Sounds.Parse( wave ) ) ) end
+		end
+	end
+end
+
 PBS.Hook( "OnEntityCreated", "pbs_preload_entities", function( ent )
 	timer.Simple( 0, function() PreloadClass( ent ) end )
+	timer.Simple( 0.5, function() PreloadPill( ent ) end )   -- the form arrives a little later
 end )
 -- Switched on (or loaded) after the map's entities were made: those too.
 hook.Add( "PBS_Activated", "pbs_preload_entities", function()
-	for _, ent in ipairs( ents.GetAll() ) do PreloadClass( ent ) end
+	for _, ent in ipairs( ents.GetAll() ) do PreloadClass( ent ) PreloadPill( ent ) end
 end )
 
 PBS.Hook( "Think", "pbs_preload_weapons", function()

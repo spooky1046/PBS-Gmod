@@ -413,6 +413,9 @@ function Engine.Play( name, pos, vel, opts )
 	opts = opts or {}
 	local wave, level, pitch, volume = PBS.Sounds.Resolve( name, opts.level or 75, opts.pitch or 100, opts.volume or 1 )
 	if ( !isstring( wave ) ) then return nil, "noname" end
+	-- The game caps a sound's volume at 1; addons pass more (round 10: a chainsaw played its saw
+	-- with PlayEx( 100, 50 ), and PBS played it 40 dB too loud).
+	volume = math.Clamp( tonumber( volume ) or 1, 0, 1 )
 	local path, flags = PBS.Sounds.Parse( wave )
 	local id = PBS.Sounds.Get( path, true )
 	if ( !id ) then return nil, "notloaded" end
@@ -463,7 +466,7 @@ end
 function Engine.Update( handle, pos, vel, volume, pitch )
 	if ( !handle or !PBS.engineReady ) then return end
 	vel = vel or vector_origin
-	PBS.module.Update( handle, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, volume or 1, ( pitch or 100 ) / 100, bit.band( util.PointContents( pos ), CONTENTS_WATER ) != 0 )
+	PBS.module.Update( handle, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, math.Clamp( tonumber( volume ) or 1, 0, 1 ), ( pitch or 100 ) / 100, bit.band( util.PointContents( pos ), CONTENTS_WATER ) != 0 )
 end
 
 function Engine.Stop( handle, fade )

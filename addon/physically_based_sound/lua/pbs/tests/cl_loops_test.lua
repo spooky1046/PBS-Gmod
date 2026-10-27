@@ -1,8 +1,11 @@
 -- Loop test, client side (sv_loops_test.lua): preloads the loops and says how many copies of a
 -- sound play through PBS when the server asks.
 
-if ( !file.Exists( "pbs_test/loops.json", "DATA" ) ) then return end
-local config = util.JSONToTable( file.Read( "pbs_test/loops.json", "DATA" ) or "" ) or {}
+-- Also answers the mover test (sv_mover_test.lua).
+local CONFIG = file.Exists( "pbs_test/loops.json", "DATA" ) and "pbs_test/loops.json" or file.Exists( "pbs_test/mover.json", "DATA" ) and "pbs_test/mover.json" or nil
+if ( !CONFIG ) then return end
+local config = util.JSONToTable( file.Read( CONFIG, "DATA" ) or "" ) or {}
+if ( config.sound ) then config.loop = config.sound end
 
 hook.Add( "InitPostEntity", "pbs_loops_test", function()
 	timer.Simple( 1, function()

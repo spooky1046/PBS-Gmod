@@ -65,12 +65,12 @@ local function StopSoundRecord( s, fade )
 		PBS.Engine.Stop( s.handle, fade or 0.02 )
 	elseif ( s.vanilla and IsValid( s.ent ) ) then
 		C.reemitting = true
-		s.ent:StopSound( s.name )
+		s.ent:StopSound( s.vanillaName or s.name )
 		C.reemitting = false
 	elseif ( s.vanilla and s.entIndex ) then
 		-- The entity is gone: stop the copy by its index, as the server does for its vanilla copies.
 		C.reemitting = true
-		EmitSound( s.name, s.pos or vector_origin, s.entIndex, s.chan or CHAN_AUTO, 0, 75, 4 --[[ SND_STOP ]], 100 )
+		EmitSound( s.vanillaName or s.name, s.pos or vector_origin, s.entIndex, s.chan or CHAN_AUTO, 0, 75, 4 --[[ SND_STOP ]], 100 )
 		C.reemitting = false
 	end
 	stats.stops = stats.stops + 1
@@ -147,11 +147,16 @@ local function PlayRelayed( e, name )
 		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime(), attached = attached }
 		stats.relayed = stats.relayed + 1
 	else
-		-- Not decoded yet: play this one vanilla, locally (plan A9).
+		-- Not decoded yet: play this one vanilla, locally (plan A9). A file's name gets ')' so the
+		-- game places a stereo file in the world too; without it a stereo file plays from no
+		-- direction at all, right on top of you (round 10). Soundscripts keep their name.
+		local vanillaName = name
+		local ext = string.lower( string.GetExtensionFromFilename( name ) or "" )
+		if ( !string.match( name, "^[%*%?!#><%^@%)}]" ) and ( ext == "wav" or ext == "mp3" or ext == "ogg" ) ) then vanillaName = ")" .. name end
 		C.reemitting = true
-		EmitSound( name, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
+		EmitSound( vanillaName, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
 		C.reemitting = false
-		relayed[ e.inst ] = { vanilla = true, ent = ent, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
+		relayed[ e.inst ] = { vanilla = true, ent = ent, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, vanillaName = vanillaName, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
 		stats.vanillaFallback = stats.vanillaFallback + 1
 		Trace( "fallback", name, e.ent, traced, "vanilla: not decoded yet" )
 	end
