@@ -21,3 +21,6 @@ dist/
 # the Lua syntax checker's package (tools/luacheck: npm install)
 tools/luacheck/node_modules/
 tools/luacheck/package-lock.json
+
+# Python caches of the tools
+__pycache__/
