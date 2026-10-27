@@ -31,6 +31,7 @@ end
 
 local function Call( newCtx, orig, ... )
 	newCtx.t = SysTime()
+	if ( PBS.Trace and PBS.Trace.on ) then newCtx.src = PBS.Trace.Caller( 3 ) end   -- pbs_trace: who played it
 	local prev = ctx
 	ctx = newCtx
 	return Restore( prev, orig( ... ) )

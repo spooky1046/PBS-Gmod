@@ -69,3 +69,50 @@ function Rules.EntityIndex( ent )
 	if ( IsValid( ent ) ) then return ent:EntIndex() end
 	return 0
 end
+
+-- Does this sound loop? A wave loops when it has cue points or a sampler loop, as Source plays
+-- it (the module reads the same chunks: sound_bank.cpp ReadLoopPoints). The server reads only
+-- the chunk headers, once per file. A soundscript loops when any of its waves does.
+local loopCache = {}
+local function WaveLoops( path )
+	local cached = loopCache[ path ]
+	if ( cached != nil ) then return cached end
+	local loops = false
+	local f = file.Open( "sound/" .. path, "rb", "GAME" )
+	if ( f ) then
+		local size = f:Size()
+		if ( size >= 12 and f:Read( 4 ) == "RIFF" ) then
+			f:Seek( 12 )
+			local guard = 0
+			while ( f:Tell() + 8 <= size and guard < 64 ) do
+				guard = guard + 1
+				local id, len = f:Read( 4 ), f:ReadULong()
+				if ( !id or !len ) then break end
+				local body = f:Tell()
+				if ( id == "cue " and len >= 4 and f:ReadULong() > 0 ) then loops = true break end
+				if ( id == "smpl" and len >= 32 ) then
+					f:Seek( body + 28 )
+					if ( f:ReadULong() > 0 ) then loops = true break end
+				end
+				f:Seek( body + len + len % 2 )
+			end
+		end
+		f:Close()
+	end
+	loopCache[ path ] = loops
+	return loops
+end
+
+function Rules.Loops( name )
+	if ( !isstring( name ) or name == "" ) then return false end
+	local clean = string.gsub( string.gsub( name, "^[%*%?!#><%^@%)}]+", "" ), "\\", "/" )
+	if ( string.match( string.lower( clean ), "%.wav$" ) ) then return WaveLoops( string.lower( clean ) ) end
+	if ( string.find( clean, ".", 1, true ) ) then return false end   -- mp3 and ogg don't loop in Source
+	local props = sound.GetProperties( clean )
+	local waves = props and props.sound
+	if ( isstring( waves ) ) then waves = { waves } end
+	for _, w in ipairs( istable( waves ) and waves or {} ) do
+		if ( isstring( w ) and Rules.Loops( w ) ) then return true end
+	end
+	return false
+end

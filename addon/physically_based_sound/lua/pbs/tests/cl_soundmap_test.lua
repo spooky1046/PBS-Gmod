@@ -119,24 +119,32 @@ local function Run()
 		RunConsoleCommand( "r_drawviewmodel", viewmodelBefore )
 	end
 
-	-- Doors: open and shut one of the sound map's doors through the game; the state the client
-	-- passes to the module follows.
-	local links, pick = SM.doorLinks or {}, nil
-	for i, link in ipairs( links ) do
-		if ( IsValid( link.ent ) and link.class == "prop_door_rotating" ) then pick = i break end
+	-- Doors: open and shut one of the sound map's doors through the game. Its state reaches the
+	-- module, and the sound through its doorway follows (round 10: after a saved map was loaded,
+	-- doors had stopped blocking). Measured across the doorway, 64 units each side.
+	local linked, pick = SM.doorLinks or {}, nil
+	for _, p in ipairs( portals ) do
+		if ( p.door and p.doorClass == "prop_door_rotating" and linked[ p.door ] ) then pick = p break end
 	end
 	if ( pick ) then
-		local ent = links[ pick ].ent
-		local function Fire( input ) net.Start( "pbs_soundmap_test_door" ) net.WriteEntity( ent ) net.WriteString( input ) net.SendToServer() end
-		local before = links[ pick ].open
+		local id = pick.door
+		local function Fire( input ) net.Start( "pbs_soundmap_test_door" ) net.WriteUInt( id, 32 ) net.WriteString( input ) net.SendToServer() end
+		local c, n = Vector( pick.center.x, pick.center.y, pick.center.z ), Vector( pick.normal.x, pick.normal.y, pick.normal.z )
+		local a, b = c - n * 64, c + n * 64
+		local function Through()
+			local w = PBS.module.SoundWhy( a.x, a.y, a.z, b.x, b.y, b.z ) or {}
+			local way = w.ways and w.ways[ 1 ]
+			return way and way.loss and math.Round( way.loss[ 2 ], 1 ) or "no way"
+		end
 		Fire( "Open" )
 		Wait( 3 )
-		local opened = links[ pick ].open
+		local openState, openLoss = SM.doorStates[ id ], Through()
 		Fire( "Close" )
 		Wait( 4 )
-		Write( { kind = "door", door = pick, class = links[ pick ].class, before = before, opened = opened, shut = links[ pick ].open, linked = #links } )
+		local shutState, shutLoss = SM.doorStates[ id ], Through()
+		Write( { kind = "door", id = id, linked = table.Count( linked ), opened = openState, shut = shutState, sentShut = SM.doorSent[ linked[ id ] ], openWayDb = openLoss, shutWayDb = shutLoss } )
 	else
-		Write( { kind = "door", error = "no linked prop_door_rotating", linked = #links } )
+		Write( { kind = "door", error = "no linked prop_door_rotating", linked = table.Count( linked ) } )
 	end
 
 	-- Deafness: hurt by a big blast; how much you hear over time (2-4 s silent, back by ~20 s).

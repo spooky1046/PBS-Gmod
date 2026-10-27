@@ -21,7 +21,7 @@ net.Receive( "pbs_soundmap_test_respawn", function( _, ply )
 end )
 
 net.Receive( "pbs_soundmap_test_door", function()
-	local ent, input = net.ReadEntity(), net.ReadString()
+	local ent, input = ents.GetMapCreatedEntity( net.ReadUInt( 32 ) ), net.ReadString()
 	if ( !IsValid( ent ) ) then return end
 	ent:Fire( "Unlock" )
 	ent:Fire( input )

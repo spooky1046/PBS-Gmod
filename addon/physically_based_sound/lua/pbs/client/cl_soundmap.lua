@@ -11,9 +11,6 @@ local cv = {
 }
 local VOXEL = { [ 0 ] = 32, [ 1 ] = 24, [ 2 ] = 16 }
 
--- Doors, windows and breakables: linked to the portal they sit in, so they can open and shut it.
-local DOOR_CLASSES = { "prop_door_rotating", "func_door", "func_door_rotating", "func_movelinear", "func_breakable", "func_breakable_surf", "func_wall_toggle", "func_brush" }
-
 local function Seeds()
 	local seeds = {}
 	local function add( p ) seeds[ #seeds + 1 ] = p.x seeds[ #seeds + 1 ] = p.y seeds[ #seeds + 1 ] = p.z end
@@ -25,19 +22,28 @@ local function Seeds()
 	return seeds
 end
 
+-- The map's doors as the server lists them (sv_doors.lua), by their map creation ID: the same
+-- in every session, so a saved sound map finds its doors again.
+SoundMap.serverDoors = SoundMap.serverDoors or nil   -- { { id, class, mins, maxs }, ... }
+SoundMap.doorStates = SoundMap.doorStates or {}      -- [id] = how open, 0 .. 1
+net.Receive( "pbs_doorlist", function()
+	if ( net.ReadBool() or !SoundMap.serverDoors ) then SoundMap.serverDoors = {} end
+	for i = 1, net.ReadUInt( 16 ) do
+		SoundMap.serverDoors[ #SoundMap.serverDoors + 1 ] = { id = net.ReadUInt( 32 ), class = net.ReadString(), mins = net.ReadVector(), maxs = net.ReadVector() }
+	end
+end )
+
 local function Doors()
 	local doors = {}
-	for _, class in ipairs( DOOR_CLASSES ) do
-		for _, ent in ipairs( ents.FindByClass( class ) ) do
-			local lo, hi = ent:WorldSpaceAABB()
-			doors[ #doors + 1 ] = { ent:EntIndex(), class, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z }
-		end
+	for _, d in ipairs( SoundMap.serverDoors or {} ) do
+		doors[ #doors + 1 ] = { d.id, d.class, d.mins.x, d.mins.y, d.mins.z, d.maxs.x, d.maxs.y, d.maxs.z }
 	end
 	return doors
 end
 
 function SoundMap.Bake()
 	if ( !PBS.module or !PBS.module.SoundMapBake ) then return false, "no module" end
+	if ( !SoundMap.serverDoors ) then return false, "the server hasn't sent the map's doors yet" end
 	return PBS.module.SoundMapBake( { voxel = VOXEL[ cv.quality:GetInt() ] or 24, seeds = Seeds(), doors = Doors() } )
 end
 
@@ -74,56 +80,39 @@ PBS.Hook( "Think", "pbs_soundmap", function()
 end )
 
 --
--- Doors (milestone 2): each door of the sound map is found again among the map's entities (by its
--- index when baked, else the nearest of its class), and how open it is (the server sends it, see
--- sv_doors.lua) goes to the module, which opens or shuts the portal it sits in.
+-- Doors (milestone 2): each door of the sound map is linked by its map ID, and how open it is
+-- (the server sends every change, sv_doors.lua) goes to the module, which opens or shuts the
+-- portal it sits in.
 --
-function SoundMap.LinkDoors()
-	SoundMap.doorLinks = {}
-	local doors = PBS.module.SoundMapDoors and PBS.module.SoundMapDoors()
-	if ( !doors ) then return end
-	for i, d in ipairs( doors ) do
-		local centre = ( Vector( d.mins.x, d.mins.y, d.mins.z ) + Vector( d.maxs.x, d.maxs.y, d.maxs.z ) ) * 0.5
-		local ent = Entity( d.ent )
-		if ( !IsValid( ent ) or ent:GetClass() != d.class ) then
-			ent = nil
-			local best = 64 * 64
-			for _, e in ipairs( ents.FindByClass( d.class ) ) do
-				local dd = e:WorldSpaceCenter():DistToSqr( centre )
-				if ( dd < best ) then best, ent = dd, e end
-			end
-		end
-		SoundMap.doorLinks[ i ] = { ent = ent, class = d.class, centre = centre, open = -1 }
-	end
+SoundMap.doorSent = SoundMap.doorSent or {}   -- [module index] = how open, as last passed on (tests)
+
+local function SetDoor( i, open )
+	if ( !PBS.module or !PBS.module.SoundMapSetDoor ) then return end
+	PBS.module.SoundMapSetDoor( i, open )
+	SoundMap.doorSent[ i ] = open
 end
 
-local nextRelink = 0
-PBS.Timer( "pbs_soundmap_doors", 0.1, function()
+function SoundMap.LinkDoors()
+	SoundMap.doorLinks, SoundMap.doorSent = {}, {}   -- [map ID] = the door's index in the module
+	local doors = PBS.module.SoundMapDoors and PBS.module.SoundMapDoors()
+	if ( !doors ) then return end
+	for i, d in ipairs( doors ) do SoundMap.doorLinks[ d.ent ] = i end
+	-- The module starts a map with every door open; each gets its state again.
+	for id, i in pairs( SoundMap.doorLinks ) do SetDoor( i, SoundMap.doorStates[ id ] or 1 ) end
+end
+
+net.Receive( "pbs_doorstate", function()
 	local links = SoundMap.doorLinks
-	if ( !links or !PBS.module or !PBS.module.SoundMapSetDoor ) then return end
-	local relink = CurTime() > nextRelink
-	if ( relink ) then nextRelink = CurTime() + 5 end
-	for i, link in ipairs( links ) do
-		-- A door the client hasn't seen yet (outside what the server sends) keeps its last state;
-		-- one that is gone (a broken window) is open.
-		local ent = link.ent
-		if ( !IsValid( ent ) and relink ) then
-			ent = nil
-			local best = 64 * 64
-			for _, e in ipairs( ents.FindByClass( link.class ) ) do
-				local dd = e:WorldSpaceCenter():DistToSqr( link.centre )
-				if ( dd < best ) then best, ent = dd, e end
-			end
-			link.ent = ent
-		end
-		local open = link.open < 0 and 1 or link.open
-		if ( IsValid( ent ) and !ent:IsDormant() ) then open = ent:GetNW2Float( "pbs_open", 1 ) elseif ( link.ent == nil and relink ) then open = 1 end
-		if ( math.abs( open - link.open ) > 0.02 ) then
-			link.open = open
-			PBS.module.SoundMapSetDoor( i, open )
-		end
+	for k = 1, net.ReadUInt( 16 ) do
+		local id, open = net.ReadUInt( 32 ), net.ReadUInt( 8 ) / 255
+		SoundMap.doorStates[ id ] = open
+		local i = links and links[ id ]
+		if ( i ) then SetDoor( i, open ) end
 	end
 end )
+
+-- A restarted engine starts the map with every door open again: link and send them anew.
+hook.Add( "PBS_EngineStarted", "pbs_soundmap_doors", function() SoundMap.doorLinks = nil end )
 
 --
 -- The room view.

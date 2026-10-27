@@ -55,7 +55,41 @@ local function Register( ply, id )
 end
 
 local function Lifecycle( inst )
-	return inst.patch != nil or loopingNames[ inst.name ] == true
+	return inst.patch != nil or inst.loops or loopingNames[ inst.name ] == true
+end
+
+-- The instances playing on an entity.
+local function OnEntity( entIndex )
+	local list = {}
+	for id in pairs( byEnt[ entIndex ] or {} ) do
+		local inst = instances[ id ]
+		if ( inst ) then list[ #list + 1 ] = inst end
+	end
+	return list
+end
+
+local function Named( inst, name )
+	return name != nil and name != "" and ( inst.name == name or inst.origName == name )
+end
+
+-- Loops the game starts from its own code are stopped from there too, and that never reaches
+-- Lua (M0 audit, H-11): an elevator's hum played on forever (round 10). PBS takes such a loop
+-- only when it can tell from the entity when the game would stop it: a moving brush (doors,
+-- elevators, trains, fans) plays its loop while it moves, an ambient_generic while active.
+-- Anything else stays vanilla.
+local function Watcher( ent )
+	if ( !IsValid( ent ) ) then return nil end
+	if ( ent:GetClass() == "ambient_generic" ) then
+		if ( ent:GetInternalVariable( "m_fActive" ) == nil ) then return nil end
+		return function( e ) return e:GetInternalVariable( "m_fActive" ) == true end
+	end
+	if ( ent:GetMoveType() == MOVETYPE_PUSH ) then
+		return function( e )
+			local a = e:GetLocalAngularVelocity()
+			return e:GetVelocity():LengthSqr() > 1 or math.abs( a.p ) + math.abs( a.y ) + math.abs( a.r ) > 0.5
+		end
+	end
+	return nil
 end
 
 local function Forget( inst )
@@ -134,9 +168,14 @@ local function OnEmit( data )
 	local name = data.SoundName or ""
 	local key = entIndex .. "|" .. name
 
+	-- A stop ends every copy of that sound on the entity, as in Source (only the newest one
+	-- stopped before, and a pill's footsteps piled up; round 10).
 	if ( Rules.IsStop( flags ) ) then
-		local inst = byKey[ key ] or byKey[ entIndex .. "|" .. ( data.OriginalSoundName or "" ) ]
-		if ( inst ) then StopInstance( inst, 0 ) return false end
+		local any = false
+		for _, inst in ipairs( OnEntity( entIndex ) ) do
+			if ( Named( inst, name ) or Named( inst, data.OriginalSoundName ) ) then StopInstance( inst, 0 ) any = true end
+		end
+		if ( any ) then return false end
 		return
 	end
 
@@ -145,25 +184,42 @@ local function OnEmit( data )
 	local ctx = C.Context()
 	local patch = ctx and ctx.patch
 	if ( Rules.IsChange( flags ) and !patch ) then
-		local inst = byKey[ key ]
-		if ( !inst ) then return end   -- a vanilla sound changing: leave it to vanilla
+		local any = false
 		local now = SysTime()
-		if ( now - ( inst.lastChange or 0 ) >= CHANGE_INTERVAL ) then
-			inst.lastChange = now
-			local e = { type = N.UPDATE, inst = inst.id, vol = data.Volume, pitch = data.Pitch }
-			for ply in pairs( inst.players ) do
-				if ( IsValid( ply ) and ready[ ply ] ) then
-					local q = Queue( ply )
-					q.ev[ #q.ev + 1 ] = { e = e, prio = 1000 }
+		for _, inst in ipairs( OnEntity( entIndex ) ) do
+			if ( Named( inst, name ) or Named( inst, data.OriginalSoundName ) ) then
+				any = true
+				if ( now - ( inst.lastChange or 0 ) >= CHANGE_INTERVAL ) then
+					inst.lastChange = now
+					local e = { type = N.UPDATE, inst = inst.id, vol = data.Volume, pitch = data.Pitch }
+					for ply in pairs( inst.players ) do
+						if ( IsValid( ply ) and ready[ ply ] ) then
+							local q = Queue( ply )
+							q.ev[ #q.ev + 1 ] = { e = e, prio = 1000 }
+						end
+					end
 				end
 			end
 		end
+		if ( !any ) then return end   -- a vanilla sound changing: leave it to vanilla
 		return false
 	end
 
 	local class = Rules.Classify( data )
 	local speech = class == "speech" and Rules.TakeSpeech()
-	if ( class != "take" and !speech ) then return end
+	local T = PBS.Trace and PBS.Trace.on and PBS.Trace or nil   -- pbs_trace (sh_trace.lua)
+	if ( class != "take" and !speech ) then if ( T ) then T.Note( "vanilla: " .. class, data ) end return end
+
+	local loops = Rules.Loops( name ) or loopingNames[ name ] == true
+	local watch
+	if ( loops and !ctx ) then
+		watch = Watcher( data.Entity )
+		if ( !watch ) then
+			stats.engineLoopsVanilla = ( stats.engineLoopsVanilla or 0 ) + 1
+			if ( T ) then T.Note( "engine_loop", data, "vanilla: the game stops it where PBS can't see" ) end
+			return
+		end
+	end
 
 	local pos = Rules.Position( data )
 	-- Physics impacts are as loud as they were hard (sv_impacts.lua); vanilla copies stay vanilla.
@@ -175,26 +231,32 @@ local function OnEmit( data )
 	for _, ply in ipairs( Audience( data, pos, level ) ) do
 		if ( ready[ ply ] ) then pbsPlayers[ #pbsPlayers + 1 ] = ply else vanillaPlayers[ #vanillaPlayers + 1 ] = ply end
 	end
-	if ( #pbsPlayers == 0 ) then return end
+	if ( #pbsPlayers == 0 ) then if ( T ) then T.Note( "vanilla: nobody with PBS hears it", data ) end return end
 	-- Addon stand-ins for what PBS simulates (sh_compat.lua): players running PBS don't get them.
 	if ( PBS.Compat and PBS.Compat.DropForPBS( data ) ) then
 		if ( #vanillaPlayers > 0 ) then Reemit( data, pos, entIndex, vanillaPlayers ) end
 		stats.compatDropped = ( stats.compatDropped or 0 ) + 1
+		if ( T ) then T.Note( "compat_drop", data ) end
 		return false
 	end
 	-- Speech keeps a quiet vanilla copy for everyone (lip sync, captions), so with anyone
 	-- who doesn't run PBS in earshot it stays fully vanilla.
-	if ( speech and #vanillaPlayers > 0 ) then return end
+	if ( speech and #vanillaPlayers > 0 ) then if ( T ) then T.Note( "vanilla: speech, a listener without PBS", data ) end return end
 
-	-- Same entity and channel replaces the previous sound, except CHAN_STATIC (plan A7).
-	local old = byKey[ key ]
-	if ( old and data.Channel != CHAN_STATIC ) then StopInstance( old, 0.02 ) end
+	-- A sound on an entity's channel replaces what played on that channel, as in Source
+	-- (CHAN_STATIC never does, CHAN_AUTO only the same sound; plan A7). A patch replaces itself.
+	local chan = data.Channel or CHAN_AUTO
+	if ( chan != CHAN_STATIC ) then
+		for _, other in ipairs( OnEntity( entIndex ) ) do
+			if ( other.chan != CHAN_STATIC and ( chan == CHAN_AUTO and other.name == name or chan != CHAN_AUTO and other.chan == chan ) ) then StopInstance( other, 0.02 ) end
+		end
+	end
 	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
 
 	local inst = {
-		id = nextInst, key = key, name = name, entIndex = entIndex, pos = pos, chan = data.Channel,
+		id = nextInst, key = key, name = name, origName = data.OriginalSoundName, entIndex = entIndex, pos = pos, chan = chan,
 		keyOrig = data.OriginalSoundName and ( entIndex .. "|" .. data.OriginalSoundName ) or nil,
-		patch = patch, players = {}, created = CurTime(),
+		patch = patch, loops = loops, watch = watch, ent = data.Entity, lastActive = CurTime(), players = {}, created = CurTime(),
 	}
 	nextInst = nextInst % 65535 + 1
 	instances[ inst.id ] = inst
@@ -232,6 +294,7 @@ local function OnEmit( data )
 	end
 
 	stats.taken = stats.taken + 1
+	if ( T ) then T.Note( "relayed", data, ( watch and "follows its entity " or "" ) .. #pbsPlayers .. " with PBS, " .. #vanillaPlayers .. " vanilla" ) end
 	if ( speech ) then
 		stats.speech = ( stats.speech or 0 ) + 1
 		data.Volume = ( data.Volume or 1 ) * Rules.SPEECH_VANILLA_VOLUME
@@ -242,12 +305,29 @@ end
 
 C.AddHook( "EntityEmitSound", "pbs_relay", OnEmit )
 
--- Stops that never reach the hook.
+-- Stops that never reach the hook: every copy of the sound on the entity.
 function C.OnStopSound( ent, name )
-	local entIndex = Rules.EntityIndex( ent )
-	local inst = byKey[ entIndex .. "|" .. name ]
-	if ( inst ) then StopInstance( inst, 0 ) end
+	for _, inst in ipairs( OnEntity( Rules.EntityIndex( ent ) ) ) do
+		if ( Named( inst, name ) ) then StopInstance( inst, 0 ) end
+	end
 end
+
+-- Loops the game started itself end when their entity says so (Watcher).
+timer.Create( "pbs_relay_watch", 0.1, 0, function()
+	local now = CurTime()
+	for _, inst in pairs( instances ) do
+		if ( inst.watch ) then
+			if ( !IsValid( inst.ent ) ) then
+				StopInstance( inst, 0.05 )
+			elseif ( inst.watch( inst.ent ) ) then
+				inst.lastActive = now
+			elseif ( now - inst.lastActive > 0.3 ) then
+				StopInstance( inst, 0.15 )
+				stats.engineLoopStops = ( stats.engineLoopStops or 0 ) + 1
+			end
+		end
+	end
+end )
 
 function C.OnPatchStop( patch, fade )
 	local inst = byPatch[ patch ]
@@ -358,8 +438,10 @@ net.Receive( N.READY, function( _, ply )
 	local version = net.ReadUInt( 16 )
 	local isReady = net.ReadBool()
 	if ( version == N.VERSION and isReady ) then
+		local was = ready[ ply ]
 		ready[ ply ] = true
 		registered[ ply ] = {}   -- the client starts with an empty name table
+		if ( !was ) then hook.Run( "PBS_ClientReady", ply ) end   -- sv_doors.lua sends the doors
 	else
 		ready[ ply ] = nil
 		queues[ ply ] = nil

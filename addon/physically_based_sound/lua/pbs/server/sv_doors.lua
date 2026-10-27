@@ -1,6 +1,18 @@
--- Door states for the sound map (PBS 2, milestone 2): how open each door, window and breakable
--- is, 0 shut .. 1 open, sent to the clients on the entity (they can't read a door's state
--- themselves). A door ajar already lets most sound through, so 45 degrees counts as open.
+-- Doors for the sound map (PBS 2, milestone 2): every door, window and breakable of the map and
+-- how open it is, 0 shut .. 1 open, sent to the clients running PBS. A door ajar already lets
+-- most sound through, so 45 degrees counts as open.
+--
+-- Doors go by their map creation ID, which is the same in every session. Round 10: the client
+-- used to find them by entity index, and indices move between sessions (a game for more players
+-- reserves more of the first ones), so a saved sound map's doors were linked to the wrong
+-- doors. The states come from here for every door, not only those near the player (a door the
+-- client hadn't seen counted as open).
+--
+--   pbs_doorlist  (server -> client) the doors: id, class, bounds (what the bake uses)
+--   pbs_doorstate (server -> client) id and how open, for every door that changed
+
+util.AddNetworkString( "pbs_doorlist" )
+util.AddNetworkString( "pbs_doorstate" )
 
 local CLASSES = {
 	prop_door_rotating = true, func_door = true, func_door_rotating = true, func_movelinear = true,
@@ -37,33 +49,94 @@ local function Openness( ent, class )
 	elseif ( class == "func_breakable_surf" ) then
 		return ent:GetInternalVariable( "m_bIsBroken" ) == true and 1 or 0
 	elseif ( class == "func_breakable" ) then
-		return 0   -- once broken it is gone, and a missing entity counts as open
+		return 0   -- once broken it is gone, and a missing door counts as open
 	end
 	-- func_wall_toggle, func_brush: a wall while solid and drawn.
 	return ( ent:IsSolid() and !ent:GetNoDraw() ) and 0 or 1
 end
 
-local doors = {}
+local doors = {}    -- [id] = { ent, class, mins, maxs }
+local states = {}   -- [id] = how open, as last sent
+
 local function Collect()
-	doors = {}
+	doors, states = {}, {}
 	for class in pairs( CLASSES ) do
-		for _, ent in ipairs( ents.FindByClass( class ) ) do doors[ #doors + 1 ] = ent end
+		for _, ent in ipairs( ents.FindByClass( class ) ) do
+			local id = ent:MapCreationID()
+			if ( id and id >= 0 ) then
+				local lo, hi = ent:WorldSpaceAABB()
+				doors[ id ] = { ent = ent, class = class, mins = lo, maxs = hi }
+			end
+		end
 	end
 end
+
+local function SendList( ply )
+	local ids = table.GetKeys( doors )
+	table.sort( ids )
+	-- In parts of 200, to stay well inside a net message.
+	for first = 1, math.max( 1, #ids ), 200 do
+		net.Start( "pbs_doorlist" )
+		net.WriteBool( first == 1 )   -- a new list
+		local last = math.min( #ids, first + 199 )
+		net.WriteUInt( math.max( 0, last - first + 1 ), 16 )
+		for i = first, last do
+			local d = doors[ ids[ i ] ]
+			net.WriteUInt( ids[ i ], 32 )
+			net.WriteString( d.class )
+			net.WriteVector( d.mins )
+			net.WriteVector( d.maxs )
+		end
+		net.Send( ply )
+	end
+end
+
+local function SendStates( list, recipients )
+	for first = 1, #list, 500 do
+		net.Start( "pbs_doorstate" )
+		local last = math.min( #list, first + 499 )
+		net.WriteUInt( last - first + 1, 16 )
+		for i = first, last do
+			net.WriteUInt( list[ i ][ 1 ], 32 )
+			net.WriteUInt( math.Round( list[ i ][ 2 ] * 255 ), 8 )
+		end
+		net.Send( recipients )
+	end
+end
+
+local function Ready()
+	local out = {}
+	for _, ply in ipairs( player.GetHumans() ) do
+		if ( PBS.RelayReady and PBS.RelayReady( ply ) ) then out[ #out + 1 ] = ply end
+	end
+	return out
+end
+
+-- A client that starts running PBS gets the list and every door's state.
+hook.Add( "PBS_ClientReady", "pbs_doors", function( ply )
+	SendList( ply )
+	local all = {}
+	for id, open in pairs( states ) do all[ #all + 1 ] = { id, open } end
+	if ( #all > 0 ) then SendStates( all, ply ) end
+end )
+
 hook.Add( "InitPostEntity", "pbs_doors", Collect )
-hook.Add( "PostCleanupMap", "pbs_doors", Collect )
-hook.Add( "OnEntityCreated", "pbs_doors", function( ent )
-	if ( IsValid( ent ) and CLASSES[ ent:GetClass() ] ) then doors[ #doors + 1 ] = ent end
+Collect()   -- this file reloaded mid-game (on a fresh start there's nothing yet; InitPostEntity has it)
+hook.Add( "PostCleanupMap", "pbs_doors", function()
+	Collect()
+	for _, ply in ipairs( Ready() ) do SendList( ply ) end
 end )
 
 timer.Create( "pbs_doors", 0.2, 0, function()
-	for i = #doors, 1, -1 do
-		local ent = doors[ i ]
-		if ( !IsValid( ent ) ) then
-			table.remove( doors, i )
-		else
-			local open = Openness( ent, ent:GetClass() )
-			if ( math.abs( open - ent:GetNW2Float( "pbs_open", -1 ) ) > 0.02 ) then ent:SetNW2Float( "pbs_open", open ) end
+	local changed = {}
+	for id, d in pairs( doors ) do
+		local open = IsValid( d.ent ) and Openness( d.ent, d.class ) or 1   -- gone (broken): open
+		if ( math.abs( open - ( states[ id ] or -1 ) ) > 0.02 ) then
+			states[ id ] = open
+			changed[ #changed + 1 ] = { id, open }
 		end
 	end
+	if ( #changed == 0 ) then return end
+	local recipients = Ready()
+	if ( #recipients > 0 ) then SendStates( changed, recipients ) end
 end )

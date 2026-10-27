@@ -1,0 +1,9 @@
+{
+  "name": "pbs-luacheck",
+  "private": true,
+  "type": "module",
+  "description": "Syntax check of the addon's GMod Lua (check.mjs).",
+  "dependencies": {
+    "luaparse": "0.3.1"
+  }
+}

@@ -56,7 +56,7 @@ namespace pbs::soundmap
 
     struct Door
     {
-        int entIndex = 0;                           // the entity when baked (map entities keep theirs)
+        int entIndex = 0;                           // the door's map creation ID (the same every session)
         std::string classname;
         Vec3 mins, maxs;                            // world bounds when baked
     };

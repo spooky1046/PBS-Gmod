@@ -16,7 +16,8 @@ local PENDING_TIMEOUT = 0.5
 local names = {}          -- sound id -> wave name (from registrations)
 local pending = {}        -- START events waiting for their registration
 local relayed = {}        -- server instance id -> sound
-local locals = {}         -- "entIndex|name" -> sound captured on this client
+local locals = {}         -- id -> sound captured on this client (several may share an entity and name)
+local nextLocal = 1
 local recentLocal = {}    -- "entIndex|name" -> time this client last played it
 local reportedLoops = {}  -- wave name -> true once reported to the server
 
@@ -97,9 +98,19 @@ end
 --
 -- Relayed sounds.
 --
--- Optional test hook: Relay.trace( what, soundName, entIndex ).
-local function Trace( what, name, entIndex )
+-- Optional test hook: Relay.trace( what, soundName, entIndex ); and pbs_trace (sh_trace.lua),
+-- which records the sound itself (data: EntityEmitSound's table, or one like it).
+local function Trace( what, name, entIndex, data, extra )
 	if ( Relay.trace ) then Relay.trace( what, name, entIndex ) end
+	if ( data and PBS.Trace and PBS.Trace.on ) then PBS.Trace.Note( what, data, extra ) end
+end
+
+-- Test helper: how many relayed copies of a sound play through PBS right now.
+function Relay.CountPlaying( name )
+	local n = 0
+	for _, s in pairs( relayed ) do if ( s.name == name and s.handle ) then n = n + 1 end end
+	for _, s in pairs( locals ) do if ( s.name == name and s.handle ) then n = n + 1 end end
+	return n
 end
 
 function Relay.IsExplosion( name )
@@ -116,6 +127,7 @@ local function PlayRelayed( e, name )
 	end
 
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
+	local traced = PBS.Trace and PBS.Trace.on and { SoundName = name, Entity = ent, Channel = e.chan, SoundLevel = e.level, Pos = e.pos, src = "server" } or nil
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
 	local blast = ( e.level or 0 ) >= 120 and Relay.IsExplosion( name )
 	if ( blast ) then
@@ -127,9 +139,9 @@ local function PlayRelayed( e, name )
 
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
-		Trace( "busy", name, e.ent )
+		Trace( "busy", name, e.ent, traced )
 	elseif ( handle ) then
-		Trace( "relayed", name, e.ent )
+		Trace( "relayed", name, e.ent, traced, attached and "attached to you" or nil )
 		local ends, loops = SoundEnds( name, e.pitch )
 		if ( loops ) then ReportLoop( name ) end
 		relayed[ e.inst ] = { handle = handle, ent = ent, name = name, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime(), attached = attached }
@@ -141,7 +153,7 @@ local function PlayRelayed( e, name )
 		C.reemitting = false
 		relayed[ e.inst ] = { vanilla = true, ent = ent, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
 		stats.vanillaFallback = stats.vanillaFallback + 1
-		Trace( "fallback", name, e.ent )
+		Trace( "fallback", name, e.ent, traced, "vanilla: not decoded yet" )
 	end
 end
 
@@ -218,32 +230,41 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	local name = data.SoundName or ""
 	local key = entIndex .. "|" .. name
 
+	-- A stop ends every copy of the sound on the entity, as in Source (round 10: only the newest
+	-- one stopped, and loops piled up).
 	if ( Rules.IsStop( flags ) ) then
-		local s = locals[ key ]
-		if ( s ) then StopSoundRecord( s, 0 ) locals[ key ] = nil return false end
+		local any = false
+		for id, s in pairs( locals ) do
+			if ( s.entIndex == entIndex and ( s.name == name or ( s.origName and s.origName == data.OriginalSoundName ) ) ) then StopSoundRecord( s, 0 ) locals[ id ] = nil any = true end
+		end
+		if ( any ) then return false end
 		return
 	end
 
 	local ctx = C.Context()
 	local patch = ctx and ctx.patch
 	if ( Rules.IsChange( flags ) and !patch ) then
-		local s = locals[ key ]
-		if ( s ) then s.vol, s.pitch = data.Volume, data.Pitch return false end
+		local any = false
+		for _, s in pairs( locals ) do
+			if ( s.entIndex == entIndex and s.name == name ) then s.vol, s.pitch = data.Volume, data.Pitch any = true end
+		end
+		if ( any ) then return false end
 		return
 	end
 
-	if ( Rules.Classify( data ) != "take" ) then return end
+	local class = Rules.Classify( data )
+	if ( class != "take" ) then Trace( "vanilla: " .. class, name, entIndex, data ) return end
 
 	-- A loop the game starts from its own code (no Lua call on the stack) is stopped from there
 	-- too, which Lua never hears of (M0 audit, H-11): PBS would play it forever. Those stay
 	-- vanilla. Test drop 6: the underwater ambience kept playing after surfacing.
 	if ( !ctx and PBS.Engine.LoopsNow( name ) != false ) then
-		Trace( "engine_loop", name, entIndex )
+		Trace( "engine_loop", name, entIndex, data, "vanilla: the game stops it where PBS can't see" )
 		return
 	end
 	-- Addon stand-ins for what PBS simulates (sh_compat.lua).
 	if ( PBS.Compat and PBS.Compat.DropForPBS( data ) ) then
-		Trace( "compat_drop", name, entIndex )
+		Trace( "compat_drop", name, entIndex, data )
 		return false
 	end
 
@@ -268,25 +289,39 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 		{ level = data.SoundLevel, pitch = data.Pitch, volume = data.Volume, chan = data.Channel, ent = ent, attach = attach, blast = blast or ( fixed and PBS.Compat and PBS.Compat.inBlast == true ) } )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
-		Trace( "busy", name, entIndex )
+		Trace( "busy", name, entIndex, data )
 		return false
 	end
-	if ( !handle ) then Trace( "vanilla", name, entIndex ) return end   -- not decoded yet: vanilla this time, PBS from the next one
-	Trace( "local", name, entIndex )
+	if ( !handle ) then Trace( "vanilla", name, entIndex, data, "not decoded yet" ) return end   -- not decoded yet: vanilla this time, PBS from the next one
+	Trace( "local", name, entIndex, data, fixed and "attached to you" or nil )
 
-	local old = locals[ key ]
-	if ( old and data.Channel != CHAN_STATIC ) then StopSoundRecord( old, 0.02 ) end
+	-- A sound on an entity's channel replaces what played on that channel, as in Source
+	-- (CHAN_STATIC never does, CHAN_AUTO only the same sound); a patch replaces itself.
+	local chan = data.Channel or CHAN_AUTO
+	for id, s in pairs( locals ) do
+		if ( s.entIndex == entIndex and ( ( patch and s.patch == patch ) or ( chan != CHAN_STATIC and s.chan != CHAN_STATIC and ( chan == CHAN_AUTO and s.name == name or chan != CHAN_AUTO and s.chan == chan ) ) ) ) then
+			StopSoundRecord( s, 0.02 )
+			locals[ id ] = nil
+		end
+	end
 	local ends = SoundEnds( name, data.Pitch )
-	locals[ key ] = { handle = handle, ent = ent, name = name, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime(), fixed = fixed, attached = fixed }
+	locals[ nextLocal ] = { handle = handle, ent = ent, entIndex = entIndex, name = name, origName = data.OriginalSoundName, chan = chan, vol = data.Volume, pitch = data.Pitch, patch = patch, ends = ends, started = SysTime(), fixed = fixed, attached = fixed }
+	nextLocal = nextLocal + 1
 	recentLocal[ key ] = SysTime()
 	stats.localTaken = stats.localTaken + 1
 	return false
 end )
 
+-- Entity:StopSound on this client stops every copy of that sound on the entity, the server's
+-- included, as it would in vanilla (addons stop their pills' and weapons' loops this way).
 function C.OnStopSound( ent, name )
 	local entIndex = Rules.EntityIndex( ent )
-	local s = locals[ entIndex .. "|" .. name ]
-	if ( s ) then StopSoundRecord( s, 0 ) locals[ entIndex .. "|" .. name ] = nil end
+	for id, s in pairs( locals ) do
+		if ( s.entIndex == entIndex and ( s.name == name or s.origName == name ) ) then StopSoundRecord( s, 0 ) locals[ id ] = nil end
+	end
+	for id, s in pairs( relayed ) do
+		if ( s.ent == ent and IsValid( ent ) and s.name == name ) then StopSoundRecord( s, 0 ) relayed[ id ] = nil end
+	end
 end
 
 function C.OnPatchStop( patch, fade )

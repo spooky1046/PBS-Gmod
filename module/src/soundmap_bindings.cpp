@@ -1,7 +1,7 @@
 // Lua bindings for the sound map (PBS 2): bake it on a low-priority worker, save and load it
 // (data/pbs/soundmaps/<map>.dat, checked against the map), and query rooms and portals.
 //
-//   pbs.SoundMapBake( { voxel = 24, seeds = { x, y, z, ... }, doors = { { ent, class, x0, y0, z0, x1, y1, z1 }, ... } } ) -> ok, error
+//   pbs.SoundMapBake( { voxel = 24, seeds = { x, y, z, ... }, doors = { { id, class, x0, y0, z0, x1, y1, z1 }, ... } } ) -> ok, error
 //   pbs.SoundMapStatus() -> phase ("none", "baking", "ready", "failed", "cancelled"), progress 0..1, step, error
 //   pbs.SoundMapCancel()
 //   pbs.SoundMapLoad() -> ok, error           (the saved bake of the current map)
@@ -31,7 +31,7 @@ namespace pbs
 {
     namespace
     {
-        constexpr uint32_t kBakeVersion = 2;   // bake settings and algorithm; bump to re-bake old maps
+        constexpr uint32_t kBakeVersion = 3;   // bake settings and algorithm; bump to re-bake old maps (3: doors by map creation ID)
 
         struct SoundMapState
         {

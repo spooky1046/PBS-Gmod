@@ -17,3 +17,7 @@ module/third_party/steamaudio/*.zip
 
 # release packages (tools/make-release.ps1)
 dist/
+
+# the Lua syntax checker's package (tools/luacheck: npm install)
+tools/luacheck/node_modules/
+tools/luacheck/package-lock.json
