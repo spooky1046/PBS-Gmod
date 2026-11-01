@@ -17,6 +17,9 @@ namespace pbs
         constexpr float kBinSeconds = 0.04f;
         constexpr float kReferenceMetres = 3.0f;   // a ray's echo from d metres: sqrt(R) * 3 / (2d)
         constexpr float kHorizonReflect = 0.15f;
+        // The virtual land loses more with range than a wall in the open: ground, trees and air over
+        // the long, grazing way (round 11, so its roll dies away instead of holding at -20 dB).
+        constexpr float kHorizonLossDbPerKm = 20.0f;   // of the way there and back
         constexpr float kFadeSeconds = 0.25f;      // between old and new arrivals
 
         double Now()
@@ -55,6 +58,11 @@ namespace pbs
             Shutdown();
             return false;
         }
+        // The rumble: long, slow lines (a big open space), duller as it goes (air and ground).
+        const float rumbleT60[ 3 ] = { kRumbleT60 * 1.2f, kRumbleT60, kRumbleT60 * 0.5f };
+        m_rumble.Init( sampleRate );
+        m_rumble.Configure( rumbleT60, 30.0f, 11u );
+        m_rumbleIn.assign( size_t( frameSize ), 0.0f );
         return true;
     }
 
@@ -93,7 +101,7 @@ namespace pbs
                 const float t = world.FirstHit( listener, listener + dir * kMaxUnits, &solid );
                 float units = t * kMaxUnits;
                 float reflect = 0.6f;   // terrain (displacements): earth and rock
-                bool sky = t >= 1.0f;
+                bool sky = t >= 1.0f, land = false;
                 if ( !sky && solid >= 0 )
                 {
                     const geo::ConvexSolid& s = world.solids[ size_t( solid ) ];
@@ -111,16 +119,20 @@ namespace pbs
                     // Open sky: lost, except low rays meeting the virtual edge of the land.
                     if ( horizon <= 0.0f || elevation > 6.0f ) continue;
                     // Land at many distances (each ray its own, fixed), so it rolls on instead of
-                    // answering once.
+                    // answering once; fewer and fainter the further out (an exponential spread from
+                    // the near edge), so the roll thins out instead of ending at a wall.
                     const float h = std::sin( float( a ) * 12.9898f + elevation * 78.233f ) * 43758.5453f;
-                    units = kHorizonNear + ( kHorizonFar - kHorizonNear ) * ( h - std::floor( h ) );
+                    const float u = std::clamp( h - std::floor( h ), 0.0f, 0.995f );
+                    units = std::min( kMaxUnits, kHorizonNear - ( kHorizonFar - kHorizonNear ) * std::log( 1.0f - u ) );
                     reflect = kHorizonReflect * horizon;
+                    land = true;
                 }
                 if ( units < kMinUnits ) continue;
                 const float metres = units * kMetresPerUnit;
                 const float delay = 2.0f * metres / kSpeedOfSound;
                 if ( delay > kMaxDelay - 0.2f ) continue;   // room for the smear in the delay line
-                const float amplitude = std::sqrt( std::max( 0.0f, reflect ) ) * kReferenceMetres / ( 2.0f * metres );
+                float amplitude = std::sqrt( std::max( 0.0f, reflect ) ) * kReferenceMetres / ( 2.0f * metres );
+                if ( land ) amplitude *= std::pow( 10.0f, -kHorizonLossDbPerKm * 2.0f * metres / 1000.0f / 20.0f );
                 const double energy = double( amplitude ) * amplitude;
                 Bin& b = bins[ int( delay / kBinSeconds ) ];
                 b.energy += energy;
@@ -128,22 +140,51 @@ namespace pbs
                 b.metres += metres * energy;
             }
         }
-        std::vector<FarTap> taps;
+        // Arrivals in delay order (the map keeps the bins sorted), as energy sums.
+        struct Arrival { double energy = 0.0, delay = 0.0, lowpass = 0.0; Vec3 direction; };
+        std::vector<Arrival> arrivals;
         for ( const auto& [ index, b ] : bins )
         {
             if ( b.energy <= 0.0 ) continue;
-            FarTap tap;
             const float metres = float( b.metres / b.energy );
-            tap.delay = 2.0f * metres / kSpeedOfSound;
-            tap.gain = float( std::sqrt( b.energy ) );
-            tap.direction = Normalized( b.direction );
+            Arrival a;
+            a.energy = b.energy;
+            a.delay = double( 2.0f * metres / kSpeedOfSound ) * b.energy;
             // Air takes the highs of a long way: ~8 kHz left at 50 m, ~2 kHz at 300 m.
-            tap.lowpassHz = std::clamp( 8000.0f * std::pow( 50.0f / std::max( 1.0f, metres ), 0.7f ), 500.0f, 8000.0f );
+            a.lowpass = double( std::clamp( 8000.0f * std::pow( 50.0f / std::max( 1.0f, metres ), 0.7f ), 500.0f, 8000.0f ) ) * b.energy;
+            a.direction = b.direction;
+            arrivals.push_back( a );
+        }
+        // Too many: merge the two neighbours closest in time (energies add), until kMaxTaps are
+        // left. The taps then cover the whole delay span, the late faint roll included, instead
+        // of only the loudest (which dropped the end of the roll and stopped it dead).
+        while ( arrivals.size() > size_t( kMaxTaps ) )
+        {
+            size_t best = 0;
+            double gap = 1e30;
+            for ( size_t i = 0; i + 1 < arrivals.size(); i++ )
+            {
+                const double d = arrivals[ i + 1 ].delay / arrivals[ i + 1 ].energy - arrivals[ i ].delay / arrivals[ i ].energy;
+                if ( d < gap ) { gap = d; best = i; }
+            }
+            Arrival& a = arrivals[ best ];
+            const Arrival& b = arrivals[ best + 1 ];
+            a.energy += b.energy;
+            a.delay += b.delay;
+            a.lowpass += b.lowpass;
+            a.direction = a.direction + b.direction;
+            arrivals.erase( arrivals.begin() + std::ptrdiff_t( best + 1 ) );
+        }
+        std::vector<FarTap> taps;
+        for ( const Arrival& a : arrivals )
+        {
+            FarTap tap;
+            tap.delay = float( a.delay / a.energy );
+            tap.gain = float( std::sqrt( a.energy ) );
+            tap.direction = Normalized( a.direction );
+            tap.lowpassHz = float( a.lowpass / a.energy );
             taps.push_back( tap );
         }
-        std::sort( taps.begin(), taps.end(), []( const FarTap& a, const FarTap& b ) { return a.gain > b.gain; } );
-        if ( taps.size() > size_t( kMaxTaps ) ) taps.resize( size_t( kMaxTaps ) );
-        std::sort( taps.begin(), taps.end(), []( const FarTap& a, const FarTap& b ) { return a.delay < b.delay; } );
         return taps;
     }
 
@@ -182,6 +223,7 @@ namespace pbs
         m_published.clear();
         m_hasPending = true;
         m_hasLast = false;
+        m_rumbleReset = true;
     }
 
     std::vector<FarTap> FarEcho::Taps() const
@@ -283,6 +325,23 @@ namespace pbs
             }
         }
         if ( m_fade >= 1.0f && !m_sets[ 1 ].taps.empty() ) m_sets[ 1 ] = Set{};
+
+        // The rumble: the taps' sum at -15 dB into a long FDN, heard all round (no direction), so
+        // the train dies away instead of stopping after its last tap.
+        if ( m_rumbleReset.exchange( false ) ) m_rumble.Reset();
+        bool anyFed = false;
+        for ( int k = 0; k < kSectors; k++ ) anyFed = anyFed || fed[ k ];
+        if ( int( m_rumbleIn.size() ) >= n && ( anyFed || !m_rumble.Silent() ) )
+        {
+            std::fill( m_rumbleIn.begin(), m_rumbleIn.begin() + n, 0.0f );
+            for ( int k = 0; k < kSectors; k++ )
+            {
+                if ( !fed[ k ] ) continue;
+                const float* x = m_sector[ k ].data[ 0 ];
+                for ( int i = 0; i < n; i++ ) m_rumbleIn[ size_t( i ) ] += x[ i ] * kRumbleSend;
+            }
+            m_rumble.Process( m_rumbleIn.data(), left, right, n );
+        }
 
         // Each sector from its direction as you face now, a little above the horizon.
         const Vec3 f = listener.forward, u = listener.up;

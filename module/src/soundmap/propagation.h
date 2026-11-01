@@ -44,10 +44,13 @@ namespace pbs::soundmap
     struct Way
     {
         Vec3 from;                   // the last opening's point on the way: where it seems to come from
+        Vec3 via;                    // the point just before `from` (the previous opening, or the source):
+                                     // where the sound passes through `from` from, for the portal-plane crossfade
         float length = 0.0f;         // units, along the way
         float loss[ 3 ] = { 0, 0, 0 };   // dB per band from bending and doors (not distance)
         int portals = 0;             // openings passed
         int entry = -1;              // the portal it enters your room by
+        float entryHalfWidth = 48.0f;   // half the entry opening's width (at least 48 u), for the crossfade
     };
 
     struct Propagation
@@ -68,6 +71,9 @@ namespace pbs::soundmap
         int neighborRegion = -1;
         float neighborReverberant[ 3 ] = { 0, 0, 0 };
         Vec3 entryCenter;
+        Vec3 entryVia;            // half the opening's width (at least 48 u) into that room: where its reverb
+                                  // comes through the opening from, for the portal-plane crossfade
+        float entryHalfWidth = 48.0f;
         float entryArea = 0.0f;   // m^2
         float entryPasses[ 3 ] = { 1, 1, 1 };   // how much of it passes, per band (a shut door: its loss)
     };
@@ -86,13 +92,29 @@ namespace pbs::soundmap
         int maxHops = 12;
 
         Propagation Compute( Vec3 listener, Vec3 source ) const;
+        // The same with the rooms already decided (e.g. by HoldRegion); -1 looks one up.
+        Propagation Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion ) const;
 
-        // Each room's absorption area per band (m^2 sabins), openings counted as full absorbers.
+        // A room with hysteresis (round 11, directions.md 4.3): a point that steps into another room
+        // counts there only after 2 calls in a row (50 ms at the worker's 40 Hz) or once it is a
+        // voxel deep in it, so standing in a doorway's plane doesn't flip the room, and every way,
+        // back and forth. Call once per pass per point; reset the hold for a new sound.
+        struct RegionHold { int region = -1; int candidate = -1; int passes = 0; };
+        int HoldRegion( Vec3 p, RegionHold& hold ) const;
+
+        // Each room's absorption area per band (m^2 sabins), openings counted as full absorbers;
+        // for a cell of a larger acoustic space (a hallway's stretch), the whole space's.
         float Absorption( int region, int band ) const { return m_absorption[ size_t( region ) * 3 + size_t( band ) ]; }
+
+        // A portal between two cells of the same acoustic space (a bake cut, not a doorway).
+        bool Internal( const Portal& p ) const;
+        // How open a portal is: its most open door leaf (1 with no door).
+        float PortalOpen( const Portal& p ) const;
 
     private:
         const SoundMap& m_map;
-        std::vector<float> m_absorption;
+        std::vector<float> m_absorption;       // per region: its space's
+        std::vector<float> m_cellAbsorption;   // per region: its own (joints inside its space not counted)
         std::vector<float> m_doorOpen;
     };
 }

@@ -68,6 +68,10 @@ namespace pbs
         // Over soft ground (grass, dirt) at a distance, the ground's reflection cancels the
         // middle tones: a dip of this many dB around 500 Hz (0 = none; Lua works it out).
         float groundDipDb = 0.0f;
+        // A file with its own recorded echo, in a room that rings (round 11): its recorded tail
+        // fades up to this many dB further after the onset, and the room's reverb carries the tail
+        // instead (0 = untouched). How much of it applies follows the room's reverb time.
+        float tailGateDb = 0.0f;
     };
 
     // A person or NPC, as a capsule (Source units): they block a little of what passes them.
@@ -239,6 +243,7 @@ namespace pbs
             float reverbTime[ 3 ] = { 0, 0, 0 };
             float meanFreePath = 3.0f;
             float reverberant[ 3 ] = { 0, 0, 0 };   // a sound in it: 16 pi / A, its reverberant energy re the direct sound at 1 m
+            int bus = 0;                            // the room reverb it rings in: its space's first region (round 11: a hallway's pieces share one)
         };
 
         void ProcessCommands();
@@ -358,9 +363,11 @@ namespace pbs
         const RegionAcoustic* m_regions = nullptr;
         int m_regionCount = 0;
         int m_blockRegion = -1;                           // the room you are in, this block
+        int m_lastBlockRegion = -1;                       // ... and last block (a change: you walked into another room)
         float m_roomLevel = 1.0f;                         // the reverb setting's loudness (0: off), this block
         float m_roomLevelApplied = -1.0f;
         static constexpr int kRoomBuses = 6;
+        static constexpr int kRetireBuses = 2;            // after the room buses: tails that had to give theirs away, fading out
         std::unique_ptr<RoomBus[]> m_roomBuses;
         std::atomic<int> m_listenerRegionShared{ -1 };
         std::atomic<int> m_roomBusesShared{ 0 };

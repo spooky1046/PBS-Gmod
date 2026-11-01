@@ -11,8 +11,12 @@
 // reverb's) is an echo arriving after the round trip at the speed of sound, from that direction,
 // as loud as the surface reflects and duller the further it is. Rays into the sky are lost, as
 // in reality; "horizon" adds what real open ground always has at its edge (tree lines, hills,
-// buildings) where the map has only sky: a faint, dull roll from 150 to 460 m away. Rays are grouped
-// into up to kMaxTaps arrivals (40 ms apart), each smeared a little, and rendered from its
+// buildings) where the map has only sky: a faint, dull roll from 150 m out, thinning with range
+// (round 11: a uniform 150-460 m band ended the roll at a wall). Rays are grouped into 40 ms
+// arrivals; past kMaxTaps the nearest-in-time neighbours merge, so the taps cover the whole delay
+// span, not only the loudest. A small rumble (an 8-line FDN, T60 3 s, fed the taps at -15 dB)
+// carries the train down to silence instead of stopping after the last tap. Each tap is smeared a
+// little, and rendered from its
 // direction with the HRTF in one of 8 sectors around you (not through the reverb's first-order
 // Ambisonics: decoded binaurally, that kept only 0.4 dB between the ears for an echo from the
 // side in the far echo test).
@@ -20,6 +24,7 @@
 // Fed by loud sounds only (the engine sends level >= 100: gunfire, explosions, hard impacts).
 // Threads: Update() on the reverb worker; Process() on the audio thread (never waits).
 
+#include "../engine/room_reverb.h"
 #include "../engine/types.h"
 #include "../geometry/world.h"
 #include "occlusion.h"
@@ -52,8 +57,10 @@ namespace pbs
         static constexpr int kMaxTaps = 32;
         static constexpr float kMaxDelay = 5.0f;          // seconds (the far side of a 32768-unit map and back)
         static constexpr float kMinUnits = 800.0f;        // ~20 m: nearer is the reverb's
-        static constexpr float kHorizonNear = 6000.0f;    // the virtual land: 150 m ...
-        static constexpr float kHorizonFar = 18000.0f;    // ... to 460 m away, a roll rather than one echo
+        static constexpr float kHorizonNear = 6000.0f;    // the virtual land: from 150 m ...
+        static constexpr float kHorizonFar = 18000.0f;    // ... thinning out with a scale of 460 - 150 m (exponential), a roll rather than one echo
+        static constexpr float kRumbleT60 = 3.0f;         // s: the rumble tail after the taps
+        static constexpr float kRumbleSend = 0.178f;      // -15 dB of the taps into it
 
         static constexpr int kSectors = 8;               // 45 degrees each
 
@@ -94,6 +101,9 @@ namespace pbs
         IPLAudioBuffer m_sector[ kSectors ] = {};   // mono, per sector
         IPLAudioBuffer m_stereo{};
         int m_sectorLive[ kSectors ] = {};          // blocks left to run (HRTF tail)
+        RoomReverb m_rumble;                        // the tail after the taps (audio thread after Init)
+        std::vector<float> m_rumbleIn;              // mono, the taps' sum this block
+        std::atomic<bool> m_rumbleReset{ false };   // Clear(): the audio thread resets it
 
         // Audio thread.
         Set m_sets[ 2 ];                    // current, previous (fading out)

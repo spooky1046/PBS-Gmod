@@ -54,6 +54,24 @@ local function Register( ply, id )
 	end
 end
 
+-- Sound names each entity class relayed this session (at most CLASS_SOUNDS_MAX per class). When a
+-- new entity of that class spawns, PBS clients get them as registrations, which preload them
+-- (cl_relay.lua's REG handler): the second Nosey or Bon then starts its long voice and kill
+-- sounds through PBS from the first play, instead of vanilla (round 11: names built inside
+-- functions are invisible to the client's table scan, cl_sounds.lua PreloadClass).
+local CLASS_SOUNDS_MAX = 64
+local classSounds = {}      -- [class] = { list of names, [name] = true }
+
+local function RememberClassSound( ent, name )
+	if ( !IsValid( ent ) or ent:IsPlayer() or ent:IsWorld() ) then return end   -- players and the world spawn too rarely to matter
+	local class = ent:GetClass()
+	local rec = classSounds[ class ]
+	if ( !rec ) then rec = { names = {}, has = {} } classSounds[ class ] = rec end
+	if ( rec.has[ name ] or #rec.names >= CLASS_SOUNDS_MAX ) then return end
+	rec.has[ name ] = true
+	rec.names[ #rec.names + 1 ] = name
+end
+
 local function Lifecycle( inst )
 	return inst.patch != nil or inst.loops or loopingNames[ inst.name ] == true
 end
@@ -295,6 +313,7 @@ local function OnEmit( data )
 	end
 
 	stats.taken = stats.taken + 1
+	RememberClassSound( data.Entity, name )
 	if ( T ) then T.Note( "relayed", data, ( watch and "follows its entity " or "" ) .. #pbsPlayers .. " with PBS, " .. #vanillaPlayers .. " vanilla" ) end
 	if ( speech ) then
 		stats.speech = ( stats.speech or 0 ) + 1
@@ -305,6 +324,21 @@ local function OnEmit( data )
 end
 
 C.AddHook( "EntityEmitSound", "pbs_relay", OnEmit )
+
+-- A new entity of a class that has relayed sounds: register (and so preload) them on every PBS
+-- client now, before it plays them. Register sends each name to a client only once.
+hook.Add( "OnEntityCreated", "pbs_relay_preload", function( ent )
+	timer.Simple( 0, function()   -- the class is set up by the next tick
+		if ( !IsValid( ent ) ) then return end
+		local rec = classSounds[ ent:GetClass() ]
+		if ( !rec ) then return end
+		for ply in pairs( ready ) do
+			if ( IsValid( ply ) ) then
+				for _, name in ipairs( rec.names ) do Register( ply, SoundId( name ) ) end
+			end
+		end
+	end )
+end )
 
 -- Stops that never reach the hook: every copy of the sound on the entity.
 function C.OnStopSound( ent, name )

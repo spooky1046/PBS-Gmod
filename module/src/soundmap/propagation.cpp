@@ -60,13 +60,48 @@ namespace pbs::soundmap
 
     Propagator::Propagator( const SoundMap& map ) : m_map( map )
     {
-        m_absorption.resize( map.regions.size() * 3 );
-        for ( size_t r = 0; r < map.regions.size(); r++ )
+        const size_t n = map.regions.size();
+        m_absorption.resize( n * 3 );
+        m_cellAbsorption.resize( n * 3 );
+        // A cell's own absorption, and its acoustic space's (round 11, A1): a hallway's stretches
+        // are one space, so a sound in one of them fills the whole hallway, damped by all its walls.
+        std::vector<float> space( n * 3, 0.0f );
+        for ( size_t r = 0; r < n; r++ )
         {
             const Region& g = map.regions[ r ];
-            for ( int b = 0; b < 3; b++ ) m_absorption[ r * 3 + size_t( b ) ] = std::max( 0.5f, g.surface * g.absorption[ b ] + g.openings );
+            for ( int b = 0; b < 3; b++ )
+            {
+                const float own = g.surface * g.absorption[ b ] + g.openings;
+                m_cellAbsorption[ r * 3 + size_t( b ) ] = std::max( 0.5f, own );
+                if ( g.space >= 0 && size_t( g.space ) < n ) space[ size_t( g.space ) * 3 + size_t( b ) ] += own;
+            }
+        }
+        for ( size_t r = 0; r < n; r++ )
+        {
+            const Region& g = map.regions[ r ];
+            for ( int b = 0; b < 3; b++ )
+                m_absorption[ r * 3 + size_t( b ) ] = g.space >= 0 && size_t( g.space ) < n ? std::max( 0.5f, space[ size_t( g.space ) * 3 + size_t( b ) ] ) : m_cellAbsorption[ r * 3 + size_t( b ) ];
         }
         m_doorOpen.assign( map.doors.size(), 1.0f );
+    }
+
+    bool Propagator::Internal( const Portal& p ) const
+    {
+        const Region& a = m_map.regions[ size_t( p.a ) ];
+        const Region& b = m_map.regions[ size_t( p.b ) ];
+        return a.space >= 0 && a.space == b.space;
+    }
+
+    float Propagator::PortalOpen( const Portal& p ) const
+    {
+        // Double doors: the opening is as open as its most open leaf.
+        if ( !p.doors.empty() )
+        {
+            float open = 0.0f;
+            for ( int d : p.doors ) open = std::max( open, DoorOpen( d ) );
+            return open;
+        }
+        return p.door >= 0 ? DoorOpen( p.door ) : 1.0f;
     }
 
     void Propagator::SetDoorOpen( int door, float open )
@@ -79,11 +114,53 @@ namespace pbs::soundmap
         return door >= 0 && size_t( door ) < m_doorOpen.size() ? m_doorOpen[ size_t( door ) ] : 1.0f;
     }
 
+    int Propagator::HoldRegion( Vec3 p, RegionHold& hold ) const
+    {
+        const int now = m_map.RegionAt( p );
+        if ( now < 0 )
+        {
+            hold = RegionHold{};
+            return -1;
+        }
+        if ( hold.region < 0 || now == hold.region || size_t( hold.region ) >= m_map.regions.size() )
+        {
+            hold.region = now;
+            hold.candidate = -1;
+            hold.passes = 0;
+            return now;
+        }
+        if ( now != hold.candidate )
+        {
+            hold.candidate = now;
+            hold.passes = 0;
+        }
+        hold.passes++;
+        // A voxel deep: no voxel next to it (one voxel away on each axis) is still the old room.
+        const float d = m_map.voxel;
+        const Vec3 around[ 6 ] = { { d, 0, 0 }, { -d, 0, 0 }, { 0, d, 0 }, { 0, -d, 0 }, { 0, 0, d }, { 0, 0, -d } };
+        bool deep = true;
+        for ( const Vec3& o : around )
+            if ( m_map.RegionAt( p + o, 0 ) == hold.region ) { deep = false; break; }
+        if ( hold.passes >= 2 || deep )
+        {
+            hold.region = now;
+            hold.candidate = -1;
+            hold.passes = 0;
+        }
+        return hold.region;
+    }
+
     Propagation Propagator::Compute( Vec3 listener, Vec3 source ) const
     {
+        return Compute( listener, source, -1, -1 );
+    }
+
+    Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion ) const
+    {
         Propagation out;
-        out.listenerRegion = m_map.RegionAt( listener );
-        out.sourceRegion = m_map.RegionAt( source );
+        const int regions = int( m_map.regions.size() );
+        out.listenerRegion = listenerRegion >= 0 && listenerRegion < regions ? listenerRegion : m_map.RegionAt( listener );
+        out.sourceRegion = sourceRegion >= 0 && sourceRegion < regions ? sourceRegion : m_map.RegionAt( source );
         if ( out.listenerRegion < 0 || out.sourceRegion < 0 ) return out;
         out.valid = true;
         const int rl = out.listenerRegion, rs = out.sourceRegion;
@@ -92,8 +169,8 @@ namespace pbs::soundmap
         // How much of a portal passes: open, or through its shut door.
         auto passes = [ & ]( const Portal& p, int band ) -> float
         {
-            if ( p.door < 0 ) return 1.0f;
-            const float open = DoorOpen( p.door );
+            if ( p.door < 0 && p.doors.empty() ) return 1.0f;
+            const float open = PortalOpen( p );
             return open + ( 1.0f - open ) * std::pow( 10.0f, -closedDoorLoss[ band ] / 10.0f );
         };
 
@@ -121,7 +198,13 @@ namespace pbs::soundmap
                     const int q = p.a == r ? p.b : p.a;
                     if ( done[ size_t( q ) ] ) continue;
                     float next[ 3 ];
-                    for ( int b = 0; b < 3; b++ ) next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * p.area * passes( p, b ) / Absorption( q, b );
+                    // A joint inside one space (a hallway's stretches) is no opening: nearly all of
+                    // it passes (the cut faces are no absorbers, corners.md F9), but each cell still
+                    // takes its own step so the level falls along a long hallway.
+                    const bool internal = Internal( p );
+                    for ( int b = 0; b < 3; b++ )
+                        next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * passes( p, b ) *
+                                    ( internal ? std::min( 1.0f, p.area / m_cellAbsorption[ size_t( q ) * 3 + size_t( b ) ] ) : p.area / Absorption( q, b ) );
                     if ( next[ 1 ] > energy[ size_t( q ) * 3 + 1 ] && next[ 1 ] > 1e-8f )
                     {
                         for ( int b = 0; b < 3; b++ ) energy[ size_t( q ) * 3 + size_t( b ) ] = next[ b ];
@@ -143,6 +226,8 @@ namespace pbs::soundmap
                 out.neighborRegion = p.a == rl ? p.b : p.a;
                 for ( int b = 0; b < 3; b++ ) out.neighborReverberant[ b ] = energy[ size_t( out.neighborRegion ) * 3 + size_t( b ) ];
                 out.entryCenter = p.center;
+                out.entryHalfWidth = std::max( 48.0f, 0.5f * p.width );
+                out.entryVia = p.center + p.normal * ( out.neighborRegion == p.b ? out.entryHalfWidth : -out.entryHalfWidth );   // normal: a -> b
                 out.entryArea = p.area;
                 for ( int b = 0; b < 3; b++ ) out.entryPasses[ b ] = passes( p, b );
             }
@@ -158,7 +243,7 @@ namespace pbs::soundmap
         std::vector<int> prev( portalCount, -1 );
         using Item = std::pair<float, int>;   // negative cost for a max-heap, portal
         std::priority_queue<Item> queue;
-        auto penalty = [ & ]( const Portal& p ) { return p.door < 0 ? 1.0f : 1.0f + 10.0f * ( 1.0f - DoorOpen( p.door ) ); };
+        auto penalty = [ & ]( const Portal& p ) { return p.door < 0 && p.doors.empty() ? 1.0f : 1.0f + 10.0f * ( 1.0f - PortalOpen( p ) ); };
         for ( int pi : m_map.regions[ size_t( rs ) ].portals )
         {
             const Portal& p = m_map.portals[ size_t( pi ) ];
@@ -226,6 +311,10 @@ namespace pbs::soundmap
             w.portals = int( n );
             w.entry = last;
             w.from = x[ n - 1 ];
+            // Where it passes through the entry from (the opening before it, or the sound), and the
+            // entry's half-width: the engine crossfades toward `via` while you stand in the opening.
+            w.via = n >= 2 ? x[ n - 2 ] : source;
+            w.entryHalfWidth = std::max( 48.0f, 0.5f * m_map.portals[ size_t( last ) ].width );
             Vec3 at = source;
             for ( size_t i = 0; i < n; i++ )
             {
@@ -238,9 +327,13 @@ namespace pbs::soundmap
                 const float lin = Length( in ), lout = Length( outDir );
                 const float turn = lin > 1e-3f && lout > 1e-3f ? std::acos( std::clamp( Dot( in, outDir ) / ( lin * lout ), -1.0f, 1.0f ) ) * 57.29578f : 0.0f;
                 const Portal& p = m_map.portals[ size_t( chain[ i ] ) ];
+                // A joint inside one space costs nothing when the way goes on (nearly) straight: the
+                // cut is the bake's, not a wall's edge (round 11, A1; corners.md C4 b). A real turn
+                // there (an L-shaped corridor) still costs its bend.
+                const bool freeJoint = Internal( p ) && turn < 20.0f;
                 for ( int band = 0; band < 3; band++ )
                 {
-                    if ( bent[ i ] ) w.loss[ band ] += BendLoss( excess, turn, band );
+                    if ( bent[ i ] && !freeJoint ) w.loss[ band ] += BendLoss( excess, turn, band );
                     w.loss[ band ] += -10.0f * std::log10( std::max( 1e-6f, passes( p, band ) ) );
                 }
             }

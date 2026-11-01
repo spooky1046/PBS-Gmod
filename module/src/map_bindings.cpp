@@ -754,7 +754,7 @@ namespace pbs
             return 4;
         }
 
-        // pbs.SetOcclusionSettings{ enabled, thickness, samples, radius, rate, floor = {3} }
+        // pbs.SetOcclusionSettings{ enabled, thickness, samples, radius, rate, floor = {3}, bending, cornerSearch }
         LUA_FUNCTION( SetOcclusionSettings )
         {
             LUA->CheckType( 1, Type::Table );
@@ -766,6 +766,7 @@ namespace pbs
             s.rateHz = TableNumber( LUA, 1, "rate", s.rateHz );
             TableBands( LUA, 1, "floor", s.floor );
             s.bending = TableBool( LUA, 1, "bending", s.bending );
+            s.cornerSearch = std::clamp( int( TableNumber( LUA, 1, "cornerSearch", float( s.cornerSearch ) ) ), 0, 1 );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
         }

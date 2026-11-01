@@ -16,11 +16,12 @@ local cv = {
 	samples = CreateClientConVar( "pbs_occlusion_samples", "16", true, false, "Rays per sound for occlusion (1-64).", 1, 64 ),
 	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a blocked sound still comes through (1 = default, 0 = none).", 0, 4 ),
 	bend = CreateClientConVar( "pbs_occlusion_bend", "1", true, false, "Sound bends around corners and through doorways (no baking needed).", 0, 1 ),
+	cornerSearch = CreateClientConVar( "pbs_corner_search", "0", true, false, "How hard the corner search looks for a way round (0 = normal, 1 = thorough).", 0, 1 ),
 	reverb = CreateClientConVar( "pbs_reverb", "1", true, false, "Room reverb and outdoor echo from the map's geometry." ),
 	reverbLevel = CreateClientConVar( "pbs_reverb_level", "1", true, false, "Reverb strength (1 = default, 3 dB under physical; 0 = none).", 0, 4 ),
 	reverbRays = CreateClientConVar( "pbs_reverb_rays", "4096", true, false, "Rays per reverb simulation (more = smoother, costs more CPU).", 512, 16384 ),
 	reverbBounces = CreateClientConVar( "pbs_reverb_bounces", "64", true, false, "Reflections followed per ray (fewer cuts the tail short).", 8, 64 ),
-	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "3", true, false, "Longest reverb tail in seconds (echoes up to half a second before it are exact).", 0.5, 3 ),
+	reverbDuration = CreateClientConVar( "pbs_reverb_duration", "3", true, false, "Seconds of reverb simulated around you (its first 0.4 s are convolved as exact echoes; PBS's reverb rings on after them).", 0.5, 3 ),
 	reverbRate = CreateClientConVar( "pbs_reverb_rate", "6", true, false, "Reverb updates per second.", 1, 30 ),
 	pathing = CreateClientConVar( "pbs_pathing", "1", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
@@ -85,6 +86,7 @@ function Map.PushSettings()
 		samples = cv.samples:GetInt(),
 		floor = { math.min( 1, floor[ 1 ] * f ), math.min( 1, floor[ 2 ] * f ), math.min( 1, floor[ 3 ] * f ) },
 		bending = bending,
+		cornerSearch = cv.cornerSearch:GetInt(),
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
@@ -92,12 +94,13 @@ function Map.PushSettings()
 			level = cv.reverbLevel:GetFloat() * REVERB_TRIM,
 			rays = cv.reverbRays:GetInt(),
 			bounces = cv.reverbBounces:GetInt(),
+			-- Round 11: Steam Audio still simulates the whole window (its reverb time estimate needs
+			-- it), but only the first 0.4 s of its response is convolved (the early reflections,
+			-- exact); PBS's own reverb, fed by it, carries the tail at the room's reverb time. With 64
+			-- bounces the response ran dry at 0.6-0.7 s in small or hard rooms and the reverb fell off
+			-- a cliff into silence (endings.md P6). Echoes from far away are the far echo's.
 			duration = cv.reverbDuration:GetFloat(),
-			-- Echoes are convolved exactly up to half a second before the end of the window; only
-			-- the last part is the smooth statistical tail. With the switch at 1 s, echoes from far
-			-- buildings arrived in the tail, which outdoors is near silent: the echo cut off after a
-			-- second on big maps (test drop 7; m5_construct12 outdoors: -41 dB at 0.5-1 s, -82 dB at 1-2 s).
-			transition = math.max( math.min( 1, cv.reverbDuration:GetFloat() ), cv.reverbDuration:GetFloat() - 0.5 ),
+			transition = math.min( 0.4, cv.reverbDuration:GetFloat() ),
 			rate = cv.reverbRate:GetFloat(),
 			perSource = cv.reverbSpots:GetBool() or cv.reverbSpotsForce:GetBool(),
 			farEcho = cv.farEcho:GetFloat(),

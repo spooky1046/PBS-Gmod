@@ -90,9 +90,17 @@ local function WaveLoops( path )
 				if ( !id or !len ) then break end
 				local body = f:Tell()
 				if ( id == "cue " and len >= 4 and f:ReadULong() > 0 ) then loops = true break end
-				if ( id == "smpl" and len >= 32 ) then
+				-- A 'smpl' loop counts only when its first loop's dwType is 0, 1 or 2 (the loop
+				-- types Source understands). FL Studio stamps one-shot exports with a whole-file
+				-- loop of type 0x400 (Nosey/Bon footsteps, Bon_kill.wav): an editor marker, not a
+				-- loop, so it is ignored. Must agree with sound_bank.cpp ReadLoopPoints.
+				if ( id == "smpl" and len >= 36 + 24 ) then   -- header + one loop, as the module requires
 					f:Seek( body + 28 )
-					if ( f:ReadULong() > 0 ) then loops = true break end
+					if ( ( f:ReadULong() or 0 ) > 0 ) then
+						f:Seek( body + 36 + 4 )   -- first loop's dwType
+						local loopType = f:ReadULong() or 0
+						if ( loopType == 0 or loopType == 1 or loopType == 2 ) then loops = true break end
+					end
 				end
 				f:Seek( body + len + len % 2 )
 			end

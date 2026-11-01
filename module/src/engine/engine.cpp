@@ -9,6 +9,7 @@
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <unordered_map>
 
 namespace pbs
 {
@@ -40,6 +41,7 @@ namespace pbs
         Vec3 position, velocity;
         float volume = 1.0f, pitch = 1.0f;
         float fadeSeconds = 0.0f;
+        bool stopNow = false;     // Stop: a steal, faded at once (no speed-of-sound hold)
 
         ListenerState listener;
         EngineSettings settings;
@@ -81,6 +83,10 @@ namespace pbs
         int tailBlocks = 0;           // blocks to keep running after the source ended
         float fadeGain = 1.0f;
         float fadeStep = 0.0f;        // per block, > 0 while stopping
+        int fadeFlush = 0;            // > 0: the fade reached 0; blocks left on silence before release
+        bool stopPending = false;     // a stop on its way from the source at the speed of sound
+        int64_t stopHold = 0;         // samples until it arrives
+        float stopFade = 0.0f;        // its fade (s) once it has
         float appliedGain = -1.0f;    // gain at the end of the last block (< 0: not started)
         DirectPath pathTarget;        // occlusion/transmission: latest result
         DirectPath pathApplied;       // what is applied, eased towards the target
@@ -126,6 +132,12 @@ namespace pbs
         float appliedOwnSend = -1.0f; // to your room's reverb
         float appliedNearSend = 0.0f; // to the next room's reverb
         int nearRegion = -1;          // that room
+        // Round 11, stage 4: one coherent direction per sound. The dry sound (line of sight,
+        // through the wall, the bend, every way) is rendered once from one eased world-space
+        // direction instead of a separate straight and way render.
+        Vec3 dirWorld;                // the eased world-space direction (unit; zero until the first block)
+        int primEntry = -1;           // the entry opening used for air absorption and tone (hysteresis)
+        float primChallengeMs = 0.0f; // how long a louder entry has challenged primEntry
     };
 
     // A room's reverb (PBS 2): rings for one room of the sound map. Your own room is heard all
@@ -141,8 +153,16 @@ namespace pbs
         float area = 1.0f;            // m^2
         float fromWeight = 0.0f;      // the loudest send this block decides the opening
         bool hasFrom = false;
+        // Round 11 (directions): `from` follows the energy-weighted opening of everything feeding the
+        // bus over ~200 ms, eased like a voice's direction, not the loudest voice of each block.
+        Vec3 fromAcc;                 // this block: opening points x send energy
+        float fromAccWeight = 0.0f;
+        Vec3 fromAvg;                 // the same, leaky (tau 200 ms)
+        float fromAvgWeight = 0.0f;
         float own = -1.0f;            // 1: all round you, 0: from the opening (eased; < 0: not started)
         float appliedGain = -1.0f;    // from the opening: its level
+        bool retiring = false;        // a retiring bus (round 11): a room's tail that gave its bus away, fading out
+        float retireGain = 1.0f;      // its fade, 1 .. 0
         IPLBinauralEffect binaural = nullptr;
         IPLAudioBuffer mono{}, out{};
         std::vector<float> wetL, wetR;
@@ -241,7 +261,12 @@ namespace pbs
             }
             return { g, 20.0f * std::log10( gl ), 20.0f * std::log10( gh ) };
         }
-        constexpr float kStealFadeSeconds = 0.015f;   // a voice giving way fades this fast (no click)
+        // A voice giving way fades this fast (round 11: 15 ms ended on a -11 dB step; 40 ms and a
+        // fade that reaches 0 don't click).
+        constexpr float kStealFadeSeconds = 0.04f;
+        constexpr float kAntiClickSeconds = 0.005f;   // a stop with fade 0 still ramps to 0 over this (as vanilla's cut, without the step)
+        constexpr float kLeaveRoomSeconds = 0.4f;     // a room you walk out of goes from all round you to its doorway over this
+        constexpr float kRetireSeconds = 0.3f;        // a room's tail that gave its bus away fades out over this
 
         inline float Hermite( float xm1, float x0, float x1, float x2, float t )
         {
@@ -251,6 +276,34 @@ namespace pbs
             const float a = w + v + ( x2 - x0 ) * 0.5f;
             const float b = w + a;
             return ( ( ( a * t ) - b ) * t + c ) * t + x0;
+        }
+
+        // Round 11: an eased direction's turn. Unit vector u turned toward unit vector t by at most
+        // `angle` radians, on the great circle (straight opposite: about the vertical), so a turn
+        // keeps its length instead of shrinking through the middle as a linear blend would.
+        inline Vec3 TurnToward( Vec3 u, Vec3 t, float angle )
+        {
+            const float full = std::acos( std::clamp( Dot( u, t ), -1.0f, 1.0f ) );
+            if ( full <= angle ) return t;
+            Vec3 ortho = t - u * Dot( u, t );
+            float ol = std::sqrt( Dot( ortho, ortho ) );
+            if ( ol < 1e-5f )
+            {
+                ortho = std::fabs( u.z ) < 0.9f ? Vec3{ -u.y, u.x, 0.0f } : Vec3{ 1.0f, 0.0f, 0.0f };
+                ortho = ortho - u * Dot( u, ortho );
+                ol = std::sqrt( Dot( ortho, ortho ) );
+                if ( ol < 1e-6f ) return t;
+            }
+            const Vec3 r = u * std::cos( angle ) + ortho * ( std::sin( angle ) / ol );
+            const float rl = std::sqrt( Dot( r, r ) );
+            return rl > 1e-6f ? r * ( 1.0f / rl ) : t;
+        }
+
+        // How far an eased direction turns this block toward a target `full` radians away: tau
+        // 120 ms, at most 360 degrees a second (directions.md section 4).
+        inline float TurnStep( float full, float dt )
+        {
+            return std::min( full * ( 1.0f - std::exp( -dt / 0.12f ) ), 6.2831853f * dt );
         }
     }
 
@@ -321,8 +374,9 @@ namespace pbs
             m_voices.push_back( std::move( v ) );
         }
 
-        m_roomBuses = std::make_unique<RoomBus[]>( size_t( kRoomBuses ) );
-        for ( int k = 0; k < kRoomBuses; k++ )
+        // kRoomBuses for the rooms, then kRetireBuses for tails that had to give theirs away.
+        m_roomBuses = std::make_unique<RoomBus[]>( size_t( kRoomBuses + kRetireBuses ) );
+        for ( int k = 0; k < kRoomBuses + kRetireBuses; k++ )
         {
             RoomBus& b = m_roomBuses[ size_t( k ) ];
             b.reverb.Init( config.sampleRate );
@@ -444,7 +498,7 @@ namespace pbs
         m_voices.clear();
         if ( m_roomBuses )
         {
-            for ( int k = 0; k < kRoomBuses; k++ )
+            for ( int k = 0; k < kRoomBuses + kRetireBuses; k++ )
             {
                 RoomBus& b = m_roomBuses[ size_t( k ) ];
                 if ( b.binaural ) iplBinauralEffectRelease( &b.binaural );
@@ -605,7 +659,14 @@ namespace pbs
 
         if ( victim >= 0 )
         {
-            Stop( ( VoiceHandle( m_slots[ size_t( victim ) ].generation ) << 16 ) | ( uint32_t( victim ) + 1 ), kStealFadeSeconds );
+            // Stealing is immediate: no speed-of-sound hold (the slot is needed now).
+            Command s;
+            s.type = CommandType::Stop;
+            s.slot = uint32_t( victim );
+            s.generation = m_slots[ size_t( victim ) ].generation;
+            s.fadeSeconds = kStealFadeSeconds;
+            s.stopNow = true;
+            if ( PushCommand( s ) ) MarkStopping( uint32_t( victim ) );
             m_stolen++;
         }
 
@@ -804,10 +865,12 @@ namespace pbs
         {
             m_propagator = std::make_unique<soundmap::Propagator>( *m_soundMap );
             auto table = std::make_unique<std::vector<RegionAcoustic>>( m_soundMap->regions.size() );
+            std::unordered_map<int, int> spaceBus;
             for ( size_t r = 0; r < table->size(); r++ )
             {
                 const soundmap::Region& region = m_soundMap->regions[ r ];
                 RegionAcoustic& a = ( *table )[ r ];
+                a.bus = region.space >= 0 ? spaceBus.emplace( region.space, int( r ) ).first->second : int( r );
                 for ( int b = 0; b < 3; b++ )
                 {
                     a.reverbTime[ b ] = region.reverbTime[ b ];
@@ -897,6 +960,10 @@ namespace pbs
                 v.tailBlocks = kTailBlocks;
                 v.fadeGain = 1.0f;
                 v.fadeStep = 0.0f;
+                v.fadeFlush = 0;
+                v.stopPending = false;
+                v.stopHold = 0;
+                v.stopFade = 0.0f;
                 v.appliedGain = -1.0f;
                 v.pathTarget = c.path;
                 v.pathApplied = c.path;
@@ -928,6 +995,9 @@ namespace pbs
                 v.wayHigh.Reset();
                 v.appliedWayGain = -1.0f;
                 v.wayDir = Vec3{};
+                v.dirWorld = Vec3{};
+                v.primEntry = -1;
+                v.primChallengeMs = 0.0f;
                 v.appliedOwnSend = -1.0f;
                 v.appliedNearSend = 0.0f;
                 v.nearRegion = -1;
@@ -962,11 +1032,36 @@ namespace pbs
             {
                 if ( c.slot >= m_voices.size() ) break;
                 Voice& v = *m_voices[ c.slot ];
-                if ( !v.active || v.generation != c.generation ) break;
-                if ( c.fadeSeconds <= 0.0f )
-                    ReleaseVoice( v );
+                if ( !v.active || v.generation != c.generation || v.fadeFlush > 0 ) break;   // already faded to 0
+                // Every fade ramps to 0, a fade of 0 over kAntiClickSeconds (round 11: a cut clicked).
+                const float step = float( m_config.frameSize ) / ( std::max( c.fadeSeconds, kAntiClickSeconds ) * float( m_config.sampleRate ) );
+                if ( c.stopNow )
+                {
+                    // Stolen: at once. Still in flight, it was never heard: just free it.
+                    v.stopPending = false;
+                    if ( v.delaySamples >= m_config.frameSize ) ReleaseVoice( v );
+                    else v.fadeStep = std::max( v.fadeStep, step );
+                    break;
+                }
+                if ( v.stopPending ) break;   // a stop is already on its way
+                // A stop travels at the speed of sound (round 11): a far sound that is stopped or
+                // replaced at its source keeps playing here for as long as the stop takes to reach
+                // you (distance / 343 m/s, counted from now, in flight or not), so a replaced shot
+                // plays for the gap between shots and a loop keeps its last D seconds.
+                int64_t hold = 0;
+                if ( v.params.speedOfSoundDelay && !v.params.attached )
+                {
+                    const Vec3 d = v.position - m_listener.position;
+                    hold = int64_t( UnitsToMetres( std::sqrt( Dot( d, d ) ) ) / kSpeedOfSound * float( m_config.sampleRate ) );
+                }
+                if ( hold > 0 )
+                {
+                    v.stopPending = true;
+                    v.stopHold = hold;
+                    v.stopFade = c.fadeSeconds;
+                }
                 else
-                    v.fadeStep = float( m_config.frameSize ) / ( c.fadeSeconds * float( m_config.sampleRate ) );
+                    v.fadeStep = std::max( v.fadeStep, step );
                 break;
             }
             case CommandType::StopAll:
@@ -1024,13 +1119,15 @@ namespace pbs
                 // Another map (or none): every room reverb is free again.
                 m_regions = c.regions;
                 m_regionCount = c.regions ? c.regionCount : 0;
-                for ( int k = 0; m_roomBuses && k < kRoomBuses; k++ )
+                for ( int k = 0; m_roomBuses && k < kRoomBuses + kRetireBuses; k++ )
                 {
                     RoomBus& b = m_roomBuses[ size_t( k ) ];
                     b.region = -1;
                     b.hasFrom = false;
                     b.own = -1.0f;
+                    b.retiring = false;
                 }
+                m_lastBlockRegion = -1;
                 break;
             }
         }
@@ -1102,10 +1199,13 @@ namespace pbs
         m_roomLevel = m_reflections ? ( m_reflections->Enabled() ? std::max( 0.0f, m_reflections->Level() ) : 0.0f ) : 1.0f;
         const bool mapped = m_regions != nullptr && m_roomBuses != nullptr && ( m_roomLevel > 0.0f || m_roomLevelApplied > 0.0f );
         m_blockRegion = -1;
+        int listenerRegion = -1;
         if ( m_regions )
         {
             const int r = m_occlusion ? m_occlusion->ListenerRegion() : -1;
-            m_blockRegion = r >= 0 && r < m_regionCount ? r : -1;
+            listenerRegion = r >= 0 && r < m_regionCount ? r : -1;
+            // Rooms are told apart by their reverb: the pieces of one hallway are one room here.
+            m_blockRegion = listenerRegion >= 0 ? m_regions[ listenerRegion ].bus : -1;
         }
         if ( mapped )
         {
@@ -1117,8 +1217,24 @@ namespace pbs
                 b.fromWeight = 0.0f;
             }
             RoomBusFor( m_blockRegion );
+            // You walked into another room (round 11): the room you left is heard from where you
+            // left it, the doorway you just went through (you stand in it now), instead of from
+            // whatever opening a sound last used, while its tail goes from all round you to there.
+            if ( m_blockRegion != m_lastBlockRegion && m_lastBlockRegion >= 0 )
+            {
+                for ( int k = 0; k < kRoomBuses; k++ )
+                {
+                    RoomBus& b = m_roomBuses[ size_t( k ) ];
+                    if ( b.region != m_lastBlockRegion ) continue;
+                    if ( !b.hasFrom ) b.area = 2.0f;   // a doorway
+                    b.from = m_listener.position;
+                    b.hasFrom = true;
+                    b.appliedGain = -1.0f;
+                }
+            }
         }
-        m_listenerRegionShared.store( m_blockRegion, std::memory_order_relaxed );
+        m_lastBlockRegion = m_blockRegion;
+        m_listenerRegionShared.store( listenerRegion, std::memory_order_relaxed );
         for ( auto& v : m_voices )
             if ( v->active ) RenderVoice( *v, left, right );
         {
@@ -1260,6 +1376,18 @@ namespace pbs
     {
         const int block = m_config.frameSize;
 
+        // A stop on its way from the source (speed of sound, round 11): it counts down every block,
+        // in flight or not; when it arrives the fade starts.
+        if ( v.stopPending )
+        {
+            v.stopHold -= block;
+            if ( v.stopHold <= 0 )
+            {
+                v.stopPending = false;
+                v.fadeStep = std::max( v.fadeStep, float( block ) / ( std::max( v.stopFade, kAntiClickSeconds ) * float( m_config.sampleRate ) ) );
+            }
+        }
+
         // Speed-of-sound delay: wait whole blocks, then start part-way into one.
         int startOffset = 0;
         if ( v.delaySamples > 0 )
@@ -1288,6 +1416,19 @@ namespace pbs
             }
             else if ( ++v.awaitBlocks * block < int( 0.06f * float( m_config.sampleRate ) ) ) return;
             else v.awaitPath = false;
+        }
+
+        // Fading (round 11): the gain for this block, so the block where it reaches 0 ramps all the
+        // way to 0 (it used to end one step above it); then kTailBlocks on silence (end of life below).
+        if ( v.fadeStep > 0.0f )
+        {
+            v.fadeGain -= v.fadeStep;
+            if ( v.fadeGain <= 0.0f )
+            {
+                v.fadeGain = 0.0f;
+                v.fadeStep = 0.0f;
+                v.fadeFlush = kTailBlocks + 1;
+            }
         }
 
         if ( v.params.attached )
@@ -1519,7 +1660,7 @@ namespace pbs
             if ( hasProp )
             {
                 ownEnergy = v.prop.reverberant[ 1 ];
-                if ( v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && v.prop.neighborRegion != m_blockRegion )
+                if ( v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion )
                 {
                     nearRegion = v.prop.neighborRegion;
                     // Heard through the opening: a shut door there lets through only its share.
@@ -1552,11 +1693,25 @@ namespace pbs
             const float nearAmp = std::sqrt( std::max( 0.0f, nearEnergy ) ) * base * kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
             RoomBus* nearBus = nearRegion >= 0 ? RoomBusFor( nearRegion ) : nullptr;
             sendTo( nearBus, nearAmp, v.appliedNearSend );
-            if ( nearBus && nearAmp > nearBus->fromWeight )
+            if ( nearBus && nearAmp > 1e-9f )
             {
-                nearBus->fromWeight = nearAmp;
-                nearBus->from = v.prop.entryCenter;
-                nearBus->area = v.prop.entryArea;
+                // Where this voice's share comes in (round 11): its opening, crossed over to the room
+                // behind it while you stand within half the opening's width (no direction at its plane).
+                Vec3 point = v.prop.entryCenter;
+                const Vec3 toEntry = v.prop.entryCenter - m_listener.position;
+                const float dEntry = std::sqrt( Dot( toEntry, toEntry ) );
+                const float half = std::max( 48.0f, v.prop.entryHalfWidth );
+                if ( dEntry < half ) point = v.prop.entryVia + ( v.prop.entryCenter - v.prop.entryVia ) * ( dEntry / half );
+                const float e = nearAmp * nearAmp;
+                nearBus->fromAcc = nearBus->fromAcc + point * e;
+                nearBus->fromAccWeight += e;
+                if ( !nearBus->hasFrom ) nearBus->from = point;
+                if ( nearAmp > nearBus->fromWeight )
+                {
+                    // The loudest still decides the opening's size.
+                    nearBus->fromWeight = nearAmp;
+                    nearBus->area = v.prop.entryArea;
+                }
                 nearBus->hasFrom = true;
             }
         }
@@ -1575,26 +1730,15 @@ namespace pbs
             if ( pathing ) std::copy( pathResult.sh, pathResult.sh + 4, v.pathSh );
         }
 
-        // PBS 2: the ways through the openings start from the sound before its straight-line
-        // distance (rendered below, once the direct sound is known).
-        const bool wayCandidate = hasProp && v.prop.wayCount > 0 && v.prop.sourceRegion != v.prop.listenerRegion && !( flags & SOUND_OMNI );
-        const bool renderWay = v.wayDirect && v.wayBinaural && ( wayCandidate || v.appliedWayGain > 1e-6f );
-        if ( renderWay ) std::copy( in, in + block, v.wayIn.data[ 0 ] );
-
-        const float gain = distanceGain * v.volume * v.fadeGain * mediumGain;
-        const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
-        const float gainStep = ( gain - gainStart ) / float( block );
-        for ( int i = 0; i < block; i++ ) in[ i ] *= gainStart + gainStep * float( i + 1 );
-        v.appliedGain = gain;
+        // PBS 2, round 11 (stage 4): one coherent direction per sound. The sound's arrivals - line
+        // of sight and through the walls, the bend round a corner, each way through the openings
+        // from its own entry point, and the next room's reverb - are blended by energy into one dry
+        // sound heard from one direction, rendered once (one direct effect, one binaural) instead of
+        // a straight render plus a separate way render (directions.md section 4).
+        const bool otherRoom = hasProp && v.prop.sourceRegion != v.prop.listenerRegion;
+        const bool wayCandidate = hasProp && v.prop.wayCount > 0 && otherRoom && !( flags & SOUND_OMNI );
         direct.distanceAttenuation = 1.0f;
         direct.airAbsorption[ 0 ] = direct.airAbsorption[ 1 ] = direct.airAbsorption[ 2 ] = 1.0f;
-        if ( m_settings.airAbsorption && v.params.level > 0 )
-        {
-            IPLAirAbsorptionModel air{};
-            air.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
-            iplAirAbsorptionCalculate( m_context, srcSA, lisSA, &air, direct.airAbsorption );
-            direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION );
-        }
         // Occlusion and transmission: the latest result from the occlusion thread, eased in over
         // about 60 ms so moving past a doorway doesn't step.
         if ( m_occlusion && v.params.level > 0 )
@@ -1603,11 +1747,16 @@ namespace pbs
             if ( !m_occlusion->WorldLoaded() ) v.pathTarget = DirectPath{};
             else if ( m_occlusion->Result( v.slot, v.generation, latest ) ) { v.pathTarget = latest; v.usePath = true; }
             const float a = 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+            // When a way round is lost just after it was found (the corner search flickers), ease the
+            // bend down to the floor over 0.5 s instead of 60 ms so it doesn't step. A residual bend
+            // still being applied means the loss was recent, so no extra per-voice state is needed.
+            const float aSlow = 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.5f ) );
             v.pathApplied.occlusion += ( v.pathTarget.occlusion - v.pathApplied.occlusion ) * a;
             for ( int k = 0; k < 3; k++ )
             {
                 v.pathApplied.transmission[ k ] += ( v.pathTarget.transmission[ k ] - v.pathApplied.transmission[ k ] ) * a;
-                v.pathApplied.bend[ k ] += ( ( v.pathTarget.bent ? v.pathTarget.bend[ k ] : 0.0f ) - v.pathApplied.bend[ k ] ) * a;
+                const float ab = ( !v.pathTarget.bent && v.pathApplied.bend[ k ] > 1e-3f ) ? aSlow : a;
+                v.pathApplied.bend[ k ] += ( ( v.pathTarget.bent ? v.pathTarget.bend[ k ] : 0.0f ) - v.pathApplied.bend[ k ] ) * ab;
             }
             if ( v.pathTarget.bent )
             {
@@ -1615,15 +1764,221 @@ namespace pbs
                 v.pathApplied.bendFrom = v.pathTarget.bendFrom;
             }
             v.pathApplied.bent = v.pathTarget.bent || v.pathApplied.bend[ 1 ] > 1e-3f;
-            // With baked pathing for this sound, the way round is its job (the path effect below).
-            blockedPart( !pathing );
-            if ( v.usePath )
+        }
+
+        // The arrivals: a world-space unit direction (listener -> where it comes from), energy per
+        // band, travel length (for precedence) and a steering weight. `dry` ones are rendered; the
+        // next room's reverb only steers (its bus renders it).
+        struct Arrival { Vec3 dir; float e[ 3 ]; float length; float weight; bool dry; };
+        Arrival arr[ 6 ];
+        int na = 0;
+        const bool audible = v.params.level > 0;
+        // Before the occlusion thread's first result the straight sound is heard unblocked.
+        const float occl = v.usePath ? std::clamp( v.pathApplied.occlusion, 0.0f, 1.0f ) : 1.0f;
+        const Vec3 straightDir = distUnits > 1e-3f ? toListener * ( -1.0f / distUnits ) : Vec3{ 0.0f, 0.0f, 0.0f };
+        {
+            // Line of sight and through the walls: from the sound itself.
+            Arrival& a = arr[ na++ ];
+            a.dir = straightDir;
+            a.length = std::max( 1.0f, distUnits );
+            a.weight = 1.0f;
+            a.dry = true;
+            for ( int b = 0; b < 3; b++ )
             {
-                direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION | IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION );
-                direct.transmissionType = IPL_TRANSMISSIONTYPE_FREQDEPENDENT;
-                direct.occlusion = std::clamp( v.pathApplied.occlusion, 0.0f, 1.0f );
-                for ( int k = 0; k < 3; k++ ) direct.transmission[ k ] = std::clamp( blocked[ k ], 0.0f, 1.0f );
+                const float amp = audible ? distanceGain * ( occl + ( 1.0f - occl ) * std::clamp( v.pathApplied.transmission[ b ], 0.0f, 1.0f ) ) : distanceGain;
+                a.e[ b ] = amp * amp;
             }
+        }
+        // Round a corner (same room; between rooms the ways replace it; with baked pathing the path
+        // effect below does it): its own arrival from the corner, so straight and bent add as
+        // energies with no unit-vector average (no phantom between them, directions.md 2b).
+        if ( audible && v.usePath && !pathing && !otherRoom && v.pathApplied.bent && v.pathApplied.bendLength > 0.0f && distanceGain > 1e-6f )
+        {
+            const float extra = std::min( 1.0f, DistanceGain( UnitsToMetres( v.pathApplied.bendLength ), v.params.level, m_settings.distance ) / distanceGain );
+            const Vec3 to = v.pathApplied.bendFrom - m_listener.position;
+            const float len = std::sqrt( Dot( to, to ) );
+            if ( len > 1.0f )
+            {
+                Arrival& a = arr[ na++ ];
+                a.dir = to * ( 1.0f / len );
+                a.length = std::max( distUnits, v.pathApplied.bendLength );
+                a.weight = 1.0f;
+                a.dry = true;
+                for ( int b = 0; b < 3; b++ )
+                {
+                    const float amp = distanceGain * ( 1.0f - occl ) * std::max( 0.0f, v.pathApplied.bend[ b ] ) * extra;
+                    a.e[ b ] = amp * amp;
+                }
+            }
+        }
+        // The ways through the openings, each from its own entry point. Sound from other rooms
+        // (setting, 3 dB over the physics by default) makes up for what the openings cost, never
+        // more; and a detour costs its spreading: 20 log10( way / straight ) dB beyond the distance
+        // law (k = 1, the user's "more realistic"; a flat distance curve for loud sounds leaves it
+        // out). Within one opening half-width of the entry the direction crosses over to the point
+        // the way comes through it from, so walking through a doorway doesn't point anywhere.
+        float wayTarget[ 3 ] = { 0.0f, 0.0f, 0.0f };
+        int wayFirst = na;
+        if ( wayCandidate && audible )
+        {
+            const float boost = kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
+            const float straightLen = std::max( 1.0f, distUnits );
+            for ( int w = 0; w < v.prop.wayCount && w < 3; w++ )
+            {
+                const soundmap::Way& way = v.prop.ways[ w ];
+                const float g = DistanceGain( UnitsToMetres( way.length ), v.params.level, m_settings.distance );
+                const float detour = straightLen / std::max( straightLen, way.length );
+                Arrival& a = arr[ na++ ];
+                a.length = std::max( 1.0f, way.length );
+                a.weight = 1.0f;
+                a.dry = true;
+                for ( int b = 0; b < 3; b++ )
+                {
+                    const float amp = g * std::min( 1.0f, boost * std::pow( 10.0f, -way.loss[ b ] / 20.0f ) ) * detour;
+                    a.e[ b ] = amp * amp;
+                    wayTarget[ b ] += amp * amp;
+                }
+                Vec3 point = way.from;
+                const Vec3 toFrom = way.from - m_listener.position;
+                const float dFrom = std::sqrt( Dot( toFrom, toFrom ) );
+                const float half = std::max( 48.0f, way.entryHalfWidth );
+                if ( dFrom < half ) point = way.via + ( way.from - way.via ) * ( dFrom / half );
+                const Vec3 to = point - m_listener.position;
+                const float len = std::sqrt( Dot( to, to ) );
+                a.dir = len > 1e-3f ? to * ( 1.0f / len ) : straightDir;
+            }
+        }
+        const int wayEnd = na;
+        // The next room's reverb, from its opening: steers a little (weight 0.5), at the level its
+        // bus plays it (the same sum as the send and RenderRoomBuses).
+        if ( audible && hasProp && v.prop.neighborRegion >= 0 && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion && m_roomLevel > 0.0f && v.params.reverbSend > 0.0f )
+        {
+            const Vec3 to = v.prop.entryCenter - m_listener.position;
+            const float len = std::sqrt( Dot( to, to ) );
+            if ( len > 48.0f )
+            {
+                const float travel = std::max( metres, v.prop.wayCount > 0 ? UnitsToMetres( v.prop.ways[ 0 ].length ) : 0.0f );
+                const float fade = DistanceFade( travel, v.params.level, m_settings.distance );
+                const float d = UnitsToMetres( len ), area = std::max( 0.05f, v.prop.entryArea );
+                const float d2 = std::max( d * d, area / 6.2831853f );
+                const float boost = kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
+                Arrival& a = arr[ na++ ];
+                a.dir = to * ( 1.0f / len );
+                a.length = len;
+                a.weight = 0.5f;
+                a.dry = false;
+                for ( int b = 0; b < 3; b++ )
+                    a.e[ b ] = std::max( 0.0f, v.prop.neighborReverberant[ b ] * v.prop.entryPasses[ b ] ) * fade * fade * boost * boost * v.params.reverbSend * v.params.reverbSend
+                        * m_roomLevel * m_roomLevel * area / ( 12.566371f * d2 );
+            }
+        }
+
+        // The entry used for air absorption and tone: the previous one stays unless another is at
+        // least 3 dB stronger for 200 ms (so close ways don't flutter the tone).
+        float primLength = std::max( 1.0f, distUnits );
+        if ( wayFirst < wayEnd )
+        {
+            int strongest = wayFirst, held = -1;
+            for ( int i = wayFirst; i < wayEnd; i++ )
+            {
+                if ( arr[ i ].e[ 1 ] > arr[ strongest ].e[ 1 ] ) strongest = i;
+                if ( v.prop.ways[ i - wayFirst ].entry == v.primEntry ) held = i;
+            }
+            if ( held < 0 ) { v.primEntry = v.prop.ways[ strongest - wayFirst ].entry; v.primChallengeMs = 0.0f; held = strongest; }
+            else if ( strongest != held && arr[ strongest ].e[ 1 ] >= arr[ held ].e[ 1 ] * 1.9953f )
+            {
+                v.primChallengeMs += 1000.0f * float( block ) / float( m_config.sampleRate );
+                if ( v.primChallengeMs >= 200.0f ) { v.primEntry = v.prop.ways[ strongest - wayFirst ].entry; v.primChallengeMs = 0.0f; held = strongest; }
+            }
+            else v.primChallengeMs = 0.0f;
+            primLength = arr[ held ].length;
+        }
+        else
+        {
+            v.primEntry = -1;
+            v.primChallengeMs = 0.0f;
+        }
+
+        // The direction: the energy-weighted sum of the arrivals (mid band), the shortest dry one
+        // (the first to arrive) weighted x4 when it is within 15 dB of the strongest - precedence,
+        // as in a real room. focus r = |sum| / sum: 1 one direction, ~0.3 two doors either side.
+        float maxE = 0.0f, shortest = 1e30f;
+        int first = -1;
+        for ( int i = 0; i < na; i++ )
+        {
+            maxE = std::max( maxE, arr[ i ].e[ 1 ] );
+            if ( arr[ i ].dry && arr[ i ].e[ 1 ] > 0.0f && arr[ i ].length < shortest ) { shortest = arr[ i ].length; first = i; }
+        }
+        Vec3 sum{ 0.0f, 0.0f, 0.0f };
+        float weightSum = 0.0f;
+        for ( int i = 0; i < na; i++ )
+        {
+            const float w = arr[ i ].weight * ( i == first && arr[ i ].e[ 1 ] >= maxE * 0.031623f ? 4.0f : 1.0f );
+            sum = sum + arr[ i ].dir * ( w * arr[ i ].e[ 1 ] );
+            weightSum += w * arr[ i ].e[ 1 ];
+        }
+        const float sumLen = std::sqrt( Dot( sum, sum ) );
+        const float focus = weightSum > 1e-30f ? std::clamp( sumLen / weightSum, 0.0f, 1.0f ) : 1.0f;
+        // Smoothed in world space: turn toward the target at most 360 deg/s with tau 120 ms; hold
+        // the last direction while the field is too spread to place (focus < 0.25). Head turns stay
+        // instant: the direction is made head-relative every block below.
+        if ( sumLen > 1e-30f )
+        {
+            const Vec3 target = sum * ( 1.0f / sumLen );
+            if ( Dot( v.dirWorld, v.dirWorld ) < 0.5f ) v.dirWorld = target;
+            else if ( focus >= 0.25f )
+            {
+                const float full = std::acos( std::clamp( Dot( v.dirWorld, target ), -1.0f, 1.0f ) );
+                v.dirWorld = TurnToward( v.dirWorld, target, TurnStep( full, float( block ) / float( m_config.sampleRate ) ) );
+            }
+        }
+
+        // The dry sound per band: the root of the summed energies. The ways' part eases over 60 ms
+        // like the occlusion (they arrive from the worker 40 times a second); the straight and bent
+        // parts are already eased.
+        {
+            const bool firstBlock = v.appliedGain < 0.0f;
+            const float ease = firstBlock ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+            for ( int b = 0; b < 3; b++ ) v.wayAmp[ b ] += ( std::sqrt( wayTarget[ b ] ) - v.wayAmp[ b ] ) * ease;
+        }
+        float amp[ 3 ];
+        for ( int b = 0; b < 3; b++ )
+        {
+            float e = v.wayAmp[ b ] * v.wayAmp[ b ];
+            for ( int i = 0; i < na; i++ )
+                if ( arr[ i ].dry && ( i < wayFirst || i >= wayEnd ) ) e += arr[ i ].e[ b ];
+            amp[ b ] = std::sqrt( e );
+        }
+        // Our three-band tone (gain and two shelves, as the way render had); flat needs no design.
+        const float peak = std::max( { amp[ 0 ], amp[ 1 ], amp[ 2 ] } ), low = std::min( { amp[ 0 ], amp[ 1 ], amp[ 2 ] } );
+        ThreeBand tone{ amp[ 1 ], 0.0f, 0.0f };
+        if ( peak > 1e-7f && low < peak * 0.999f ) tone = DesignThreeBand( amp, m_config.sampleRate );
+        // A file's recorded echo in a room that rings (round 11): after the onset its tail fades
+        // further, up to tailGateDb over 0.25 s, by how long the source's room rings (not at all
+        // outdoors), and the room's reverb, at full send, carries the tail instead.
+        float tailGate = 1.0f;
+        if ( v.params.tailGateDb > 0.0f && v.data->tailStart >= 0 && hasProp && v.prop.sourceRegion >= 0 && m_roomLevel > 0.0f )
+        {
+            const float room = std::clamp( ( m_regions[ v.prop.sourceRegion ].reverbTime[ 1 ] - 0.3f ) / 0.5f, 0.0f, 1.0f );
+            const float into = std::clamp( float( v.cursor - double( v.data->tailStart ) ) / ( 0.25f * float( m_config.sampleRate ) ), 0.0f, 1.0f );
+            tailGate = std::pow( 10.0f, -v.params.tailGateDb * room * into / 20.0f );
+        }
+        const float gain = tone.gain * v.volume * v.fadeGain * mediumGain * tailGate;
+        const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
+        const float gainStep = ( gain - gainStart ) / float( block );
+        for ( int i = 0; i < block; i++ ) in[ i ] *= gainStart + gainStep * float( i + 1 );
+        v.appliedGain = gain;
+        v.wayLow.Process( in, block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), tone.lowDb, false );
+        v.wayHigh.Process( in, block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), tone.highDb, true );
+        // Air absorption over the primary arrival's length (the straight line, or the held way),
+        // the one thing the direct effect still does.
+        if ( m_settings.airAbsorption && audible )
+        {
+            IPLAirAbsorptionModel air{};
+            air.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+            const IPLVector3 from = wayFirst < wayEnd && Dot( v.dirWorld, v.dirWorld ) > 0.25f ? ToSteamAudioPoint( m_listener.position + v.dirWorld * primLength ) : srcSA;
+            iplAirAbsorptionCalculate( m_context, from, lisSA, &air, direct.airAbsorption );
+            direct.flags = IPLDirectEffectFlags( direct.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION );
         }
         if ( v.primeDirect )
         {
@@ -1650,32 +2005,12 @@ namespace pbs
         }
         else
         {
-            // Heard from where it comes: when most of a blocked sound comes round a corner, it is
-            // heard from the corner (eased, so it doesn't jump).
-            Vec3 heardAt = v.position;
-            const float bendTarget = v.usePath && !pathing && v.pathApplied.bent ? std::clamp( 1.0f - v.pathApplied.occlusion, 0.0f, 1.0f ) * bendShare : 0.0f;
-            v.bendWeight += ( bendTarget - v.bendWeight ) * 0.2f;
-            if ( v.pathApplied.bent && distUnits > 0.5f )
-            {
-                Vec3 to = v.pathApplied.bendFrom - m_listener.position;
-                const float len = std::sqrt( Dot( to, to ) );
-                if ( len > 1.0f )
-                {
-                    to = to * ( 1.0f / len );
-                    v.bendDir = Dot( v.bendDir, v.bendDir ) < 0.5f ? to : v.bendDir + ( to - v.bendDir ) * 0.2f;
-                }
-            }
-            if ( v.bendWeight > 0.01f && distUnits > 0.5f && Dot( v.bendDir, v.bendDir ) > 0.25f )
-            {
-                const Vec3 straight = toListener * ( -1.0f / distUnits );   // listener -> sound
-                Vec3 mixed = straight * ( 1.0f - v.bendWeight ) + v.bendDir * v.bendWeight;
-                const float ml = std::sqrt( Dot( mixed, mixed ) );
-                if ( ml > 1e-3f ) heardAt = m_listener.position + mixed * ( distUnits / ml );
-            }
+            // Heard from the one blended direction (world space, eased above), made head-relative
+            // here every block, so turning your head is instant.
             IPLVector3 direction{ 0.0f, 0.0f, -1.0f };
-            if ( distUnits > 0.5f )
+            if ( distUnits > 0.5f && Dot( v.dirWorld, v.dirWorld ) > 0.25f )
             {
-                direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( heardAt ), lisSA,
+                direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( m_listener.position + v.dirWorld * 100.0f ), lisSA,
                     ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
             }
             if ( m_directions )
@@ -1701,8 +2036,10 @@ namespace pbs
             IPLBinauralEffectParams binaural{};
             binaural.direction = direction;
             binaural.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
-            // Under water, direction is hard to tell (sound reaches both ears through the skull).
-            binaural.spatialBlend = m_listenerInWater ? 0.35f : 1.0f;
+            // Width from focus: one direction is fully placed; a split field (two doorways either
+            // side) stays wide and centred instead of snapping to one of them. Under water,
+            // direction is hard to tell (sound reaches both ears through the skull).
+            binaural.spatialBlend = ( 0.35f + 0.65f * focus ) * ( m_listenerInWater ? 0.35f : 1.0f );
             binaural.hrtf = m_hrtf;
             binaural.peakDelays = nullptr;
             iplBinauralEffectApply( v.binaural, &binaural, &v.directOut, &v.out );
@@ -1744,115 +2081,6 @@ namespace pbs
             }
         }
 
-        if ( renderWay )
-        {
-            // Per band: what comes through the openings (distance along the way, bending and doors),
-            // less what already comes straight through the walls: the louder of the two sets the
-            // loudness, both are heard (plan section 4).
-            float target[ 3 ] = { 0, 0, 0 };
-            if ( wayCandidate )
-            {
-                // Sound from other rooms (setting, 3 dB over the physics by default) makes up for what
-                // the openings and corners cost, never more: a way is at most as loud as the same
-                // length in the open.
-                const float boost = kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
-                float wayEnergy[ 3 ] = { 0, 0, 0 };
-                for ( int w = 0; w < v.prop.wayCount && w < 3; w++ )
-                {
-                    const soundmap::Way& way = v.prop.ways[ w ];
-                    const float g = DistanceGain( UnitsToMetres( way.length ), v.params.level, m_settings.distance );
-                    for ( int b = 0; b < 3; b++ )
-                    {
-                        const float a = g * std::min( 1.0f, boost * std::pow( 10.0f, -way.loss[ b ] / 20.0f ) );
-                        wayEnergy[ b ] += a * a;
-                    }
-                }
-                for ( int b = 0; b < 3; b++ )
-                {
-                    const float through = v.usePath ? std::clamp( v.pathApplied.occlusion + ( 1.0f - v.pathApplied.occlusion ) * blocked[ b ], 0.0f, 1.0f ) : 1.0f;
-                    const float straight = distanceGain * through;
-                    target[ b ] = std::sqrt( std::max( 0.0f, wayEnergy[ b ] - straight * straight ) );
-                }
-                // Where it comes in: the last opening on the strongest way (eased, no jumps).
-                Vec3 to = v.prop.ways[ 0 ].from - m_listener.position;
-                const float len = std::sqrt( Dot( to, to ) );
-                if ( len > 1.0f )
-                {
-                    to = to * ( 1.0f / len );
-                    v.wayDir = Dot( v.wayDir, v.wayDir ) < 0.5f ? to : v.wayDir + ( to - v.wayDir ) * 0.2f;
-                }
-            }
-            const bool first = v.appliedWayGain < 0.0f;
-            const float ease = first ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
-            for ( int b = 0; b < 3; b++ ) v.wayAmp[ b ] += ( target[ b ] - v.wayAmp[ b ] ) * ease;
-            const float peak = std::max( { v.wayAmp[ 0 ], v.wayAmp[ 1 ], v.wayAmp[ 2 ] } );
-            // Its tone: our own shelves (the overall gain ramped across the block).
-            ThreeBand tone{ peak, 0.0f, 0.0f };
-            if ( peak > 1e-7f ) tone = DesignThreeBand( v.wayAmp, m_config.sampleRate );
-            const float wayGain = tone.gain * v.volume * v.fadeGain * mediumGain;
-            const float wayStart = first ? wayGain : v.appliedWayGain;
-            const float wayStep = ( wayGain - wayStart ) / float( block );
-            for ( int i = 0; i < block; i++ ) v.wayIn.data[ 0 ][ i ] *= wayStart + wayStep * float( i + 1 );
-            v.appliedWayGain = wayGain;
-            v.wayLow.Process( v.wayIn.data[ 0 ], block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), tone.lowDb, false );
-            v.wayHigh.Process( v.wayIn.data[ 0 ], block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), tone.highDb, true );
-
-            IPLDirectEffectParams wp{};
-            wp.flags = IPLDirectEffectFlags( 0 );
-            wp.distanceAttenuation = 1.0f;
-            wp.airAbsorption[ 0 ] = wp.airAbsorption[ 1 ] = wp.airAbsorption[ 2 ] = 1.0f;
-            const bool hasDir = Dot( v.wayDir, v.wayDir ) > 0.25f;
-            if ( m_settings.airAbsorption && wayCandidate && hasDir )
-            {
-                IPLAirAbsorptionModel air{};
-                air.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
-                const Vec3 wayEnd = m_listener.position + v.wayDir * v.prop.ways[ 0 ].length;
-                iplAirAbsorptionCalculate( m_context, ToSteamAudioPoint( wayEnd ), lisSA, &air, wp.airAbsorption );
-                wp.flags = IPLDirectEffectFlags( wp.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION );
-            }
-            iplDirectEffectApply( v.wayDirect, &wp, &v.wayIn, &v.wayMono );
-            double energy[ 2 ] = { 0.0, 0.0 };
-            if ( !m_settings.hrtf || !hasDir )
-            {
-                constexpr float kCentre = 0.70710678f;
-                for ( int i = 0; i < block; i++ )
-                {
-                    const float x = v.wayMono.data[ 0 ][ i ] * kCentre;
-                    left[ i ] += x;
-                    right[ i ] += x;
-                    energy[ 0 ] += double( x ) * x;
-                    energy[ 1 ] += double( x ) * x;
-                }
-            }
-            else
-            {
-                // From the opening; close to it, it is wide (an opening, not a point).
-                const Vec3 at = v.prop.ways[ 0 ].from - m_listener.position;
-                const float metresToIt = UnitsToMetres( std::sqrt( Dot( at, at ) ) );
-                IPLBinauralEffectParams wb{};
-                wb.direction = iplCalculateRelativeDirection( m_context, ToSteamAudioPoint( m_listener.position + v.wayDir * 100.0f ), lisSA,
-                    ToSteamAudioDirection( m_listener.forward ), ToSteamAudioDirection( m_listener.up ) );
-                wb.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
-                wb.spatialBlend = std::clamp( metresToIt / 1.5f, 0.4f, 1.0f ) * ( m_listenerInWater ? 0.35f : 1.0f );
-                wb.hrtf = m_hrtf;
-                wb.peakDelays = nullptr;
-                iplBinauralEffectApply( v.wayBinaural, &wb, &v.wayMono, &v.wayOut );
-                for ( int i = 0; i < block; i++ )
-                {
-                    left[ i ] += v.wayOut.data[ 0 ][ i ];
-                    right[ i ] += v.wayOut.data[ 1 ][ i ];
-                    energy[ 0 ] += double( v.wayOut.data[ 0 ][ i ] ) * v.wayOut.data[ 0 ][ i ];
-                    energy[ 1 ] += double( v.wayOut.data[ 1 ][ i ] ) * v.wayOut.data[ 1 ][ i ];
-                }
-            }
-            if ( m_directions && m_directions[ v.slot ].generation.load( std::memory_order_relaxed ) == v.generation )
-            {
-                DirectionProbe& probe = m_directions[ v.slot ];
-                probe.pathLeft.store( probe.pathLeft.load( std::memory_order_relaxed ) + energy[ 0 ], std::memory_order_relaxed );
-                probe.pathRight.store( probe.pathRight.load( std::memory_order_relaxed ) + energy[ 1 ], std::memory_order_relaxed );
-            }
-        }
-
         if ( renderPath )
         {
             IPLPathEffectParams pp{};
@@ -1886,15 +2114,12 @@ namespace pbs
             v.appliedPathGain = pathGain;
         }
 
-        // Fades and end of life.
-        if ( v.fadeStep > 0.0f )
+        // End of life. A fade that reached 0 keeps the voice a few blocks on silence, so the binaural
+        // and path effects ring out their last samples instead of being cut, then releases it.
+        if ( v.fadeFlush > 0 )
         {
-            v.fadeGain -= v.fadeStep;
-            if ( v.fadeGain <= 0.0f )
-            {
-                ReleaseVoice( v );
-                return;
-            }
+            if ( --v.fadeFlush <= 0 ) ReleaseVoice( v );
+            return;
         }
         if ( v.sourceEnded && --v.tailBlocks <= 0 ) ReleaseVoice( v );
     }
@@ -1902,6 +2127,7 @@ namespace pbs
     Engine::RoomBus* Engine::RoomBusFor( int region )
     {
         if ( !m_roomBuses || !m_regions || region < 0 || region >= m_regionCount ) return nullptr;
+        region = m_regions[ region ].bus;
         for ( int k = 0; k < kRoomBuses; k++ )
             if ( m_roomBuses[ size_t( k ) ].region == region ) return &m_roomBuses[ size_t( k ) ];
         // A free one; else the one quiet the longest. One still ringing is only taken after 0.2 s
@@ -1928,6 +2154,32 @@ namespace pbs
             }
         }
         if ( !pick ) return nullptr;
+        if ( pick->region >= 0 && !pick->reverb.Silent() )
+        {
+            // Taken while still ringing (round 11): its tail moves to a retiring bus and fades out
+            // over kRetireSeconds instead of being cut. The swap only exchanges buffers (no
+            // allocation); the retiring bus's old, silent reverb is set up for the new room below.
+            RoomBus* ret = nullptr;
+            for ( int k = kRoomBuses; k < kRoomBuses + kRetireBuses; k++ )
+            {
+                RoomBus& b = m_roomBuses[ size_t( k ) ];
+                if ( !b.retiring ) { ret = &b; break; }
+                if ( !ret || b.retireGain < ret->retireGain ) ret = &b;   // all busy: the most faded gives way
+            }
+            if ( ret )
+            {
+                std::swap( ret->reverb, pick->reverb );
+                ret->region = pick->region;
+                ret->from = pick->from;
+                ret->area = pick->area;
+                ret->hasFrom = pick->hasFrom;
+                ret->own = pick->own;
+                ret->appliedGain = pick->appliedGain;
+                ret->retiring = true;
+                ret->retireGain = 1.0f;
+                if ( ret->binaural ) iplBinauralEffectReset( ret->binaural );
+            }
+        }
         const RegionAcoustic& r = m_regions[ region ];
         pick->reverb.Configure( r.reverbTime, r.meanFreePath, uint32_t( region ) );
         pick->region = region;
@@ -1937,6 +2189,8 @@ namespace pbs
         pick->appliedGain = -1.0f;
         pick->hasFrom = false;
         pick->fromWeight = 0.0f;
+        pick->fromAcc = pick->fromAvg = Vec3{};
+        pick->fromAccWeight = pick->fromAvgWeight = 0.0f;
         std::fill( pick->send.begin(), pick->send.end(), 0.0f );
         if ( pick->binaural ) iplBinauralEffectReset( pick->binaural );
         return pick;
@@ -1951,28 +2205,62 @@ namespace pbs
         const float levelStart = m_roomLevelApplied < 0.0f ? m_roomLevel : m_roomLevelApplied;
         const float levelStep = ( m_roomLevel - levelStart ) / float( block );
         m_roomLevelApplied = m_roomLevel;
-        for ( int k = 0; k < kRoomBuses; k++ )
+        const float retireStep = float( block ) / ( kRetireSeconds * float( m_config.sampleRate ) );
+        for ( int k = 0; k < kRoomBuses + kRetireBuses; k++ )
         {
             RoomBus& b = m_roomBuses[ size_t( k ) ];
-            if ( b.region < 0 ) continue;
-            b.idle = b.fed ? 0 : b.idle + 1;
-            if ( !b.fed && b.reverb.Silent() ) continue;   // nothing in it, nothing ringing
+            const bool retire = k >= kRoomBuses;
+            float fadeStart = 1.0f, fadeEnd = 1.0f;
+            if ( retire )
+            {
+                // A tail that gave its bus away: no input, fading out, then free.
+                if ( !b.retiring ) continue;
+                fadeStart = b.retireGain;
+                fadeEnd = b.retireGain = std::max( 0.0f, b.retireGain - retireStep );
+                if ( fadeStart <= 0.0f || b.reverb.Silent() )
+                {
+                    b.retiring = false;
+                    b.region = -1;
+                    continue;
+                }
+                std::fill( b.send.begin(), b.send.end(), 0.0f );
+                b.fed = false;
+            }
+            else
+            {
+                if ( b.region < 0 ) continue;
+                b.idle = b.fed ? 0 : b.idle + 1;
+                if ( !b.fed && b.reverb.Silent() ) continue;   // nothing in it, nothing ringing
+            }
             ringing++;
+            // Where it is heard from (round 11, directions): the energy-weighted opening of what fed
+            // it, remembered over ~200 ms (eased below, where it is used).
+            const bool fedFrom = b.fromAccWeight > 0.0f;
+            if ( fedFrom )
+            {
+                const float keep = std::exp( -float( block ) / ( 0.2f * float( m_config.sampleRate ) ) );
+                b.fromAvg = b.fromAvg * keep + b.fromAcc;
+                b.fromAvgWeight = b.fromAvgWeight * keep + b.fromAccWeight;
+            }
+            b.fromAcc = Vec3{};
+            b.fromAccWeight = 0.0f;
             std::fill( b.wetL.begin(), b.wetL.end(), 0.0f );
             std::fill( b.wetR.begin(), b.wetR.end(), 0.0f );
             b.reverb.Process( b.send.data(), b.wetL.data(), b.wetR.data(), block );
             for ( int i = 0; i < block; i++ )
             {
-                const float g = levelStart + levelStep * float( i + 1 );
+                const float t = float( i + 1 ) / float( block );
+                const float g = ( levelStart + levelStep * float( i + 1 ) ) * ( fadeStart + ( fadeEnd - fadeStart ) * t );
                 b.wetL[ size_t( i ) ] *= g;
                 b.wetR[ size_t( i ) ] *= g;
             }
 
-            // Your own room all round you; another room from its opening (eased over ~0.1 s, as
-            // you walk from one into the other).
-            const float ownTarget = ( b.region == m_blockRegion || !b.hasFrom ) ? 1.0f : 0.0f;
+            // Your own room all round you; another room from its opening, eased over
+            // kLeaveRoomSeconds as you walk from one into the other (round 11: 0.1 s). A retiring
+            // tail keeps where it was heard from.
+            const float ownTarget = retire ? ( b.own < 0.0f ? ( b.hasFrom ? 0.0f : 1.0f ) : b.own ) : ( ( b.region == m_blockRegion || !b.hasFrom ) ? 1.0f : 0.0f );
             const float ownStart = b.own < 0.0f ? ownTarget : b.own;
-            const float ownEnd = ownStart + ( ownTarget - ownStart ) * std::min( 1.0f, float( block ) / ( 0.1f * float( m_config.sampleRate ) ) );
+            const float ownEnd = ownStart + ( ownTarget - ownStart ) * std::min( 1.0f, float( block ) / ( kLeaveRoomSeconds * float( m_config.sampleRate ) ) );
             const float ownStep = ( ownEnd - ownStart ) / float( block );
             b.own = ownEnd;
             if ( ownStart > 1e-4f || ownEnd > 1e-4f )
@@ -1989,6 +2277,26 @@ namespace pbs
             // Through the opening: the room's reverberant field leaves by the opening's area and
             // spreads out (on its axis a share S / (4 pi d^2) of the energy density in the room;
             // half of it standing in the opening).
+            if ( fedFrom && b.fromAvgWeight > 1e-30f )
+            {
+                // Eased like a voice's direction: seen from you, it turns at most 360 deg/s (tau
+                // 120 ms); its distance eases with the same tau.
+                const Vec3 target = b.fromAvg * ( 1.0f / b.fromAvgWeight ) - m_listener.position;
+                const Vec3 now = b.from - m_listener.position;
+                const float dNow = std::sqrt( Dot( now, now ) ), dTarget = std::sqrt( Dot( target, target ) );
+                if ( dTarget > 1e-3f )
+                {
+                    const float dt = float( block ) / float( m_config.sampleRate );
+                    const Vec3 t = target * ( 1.0f / dTarget );
+                    Vec3 dir = t;
+                    if ( dNow > 1.0f )
+                    {
+                        const Vec3 u = now * ( 1.0f / dNow );
+                        dir = TurnToward( u, t, TurnStep( std::acos( std::clamp( Dot( u, t ), -1.0f, 1.0f ) ), dt ) );
+                    }
+                    b.from = m_listener.position + dir * ( dNow + ( dTarget - dNow ) * ( 1.0f - std::exp( -dt / 0.12f ) ) );
+                }
+            }
             const Vec3 to = b.from - m_listener.position;
             const float dist = UnitsToMetres( std::sqrt( Dot( to, to ) ) );
             const float area = std::max( 0.05f, b.area );

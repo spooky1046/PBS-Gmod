@@ -87,24 +87,21 @@ namespace pbs::soundmap
         const int y = int( std::floor( ( p.y - origin.y ) / voxel ) );
         const int z = int( std::floor( ( p.z - origin.z ) / voxel ) );
         if ( const uint16_t id = VoxelRegion( x, y, z ) ) return int( id ) - 1;
-        // Inside a wall, prop or a voxel the bake counted as solid: the nearest air around it.
-        for ( int r = 1; r <= search; r++ )
-        {
-            int best = -1;
-            float bestD2 = 1e30f;
-            for ( int dz = -r; dz <= r; dz++ )
-                for ( int dy = -r; dy <= r; dy++ )
-                    for ( int dx = -r; dx <= r; dx++ )
-                    {
-                        if ( std::max( { std::abs( dx ), std::abs( dy ), std::abs( dz ) } ) != r ) continue;
-                        const uint16_t id = VoxelRegion( x + dx, y + dy, z + dz );
-                        if ( !id ) continue;
-                        const float d2 = float( dx * dx + dy * dy + dz * dz );
-                        if ( d2 < bestD2 ) { bestD2 = d2; best = int( id ) - 1; }
-                    }
-            if ( best >= 0 ) return best;
-        }
-        return -1;
+        // Inside a wall, prop or a voxel the bake counted as solid: the nearest air around it, by
+        // true (Euclidean) distance, not by which shell or direction we happened to scan first
+        // (round 11, directions.md 4b). Ties go to the lower region id, so it is deterministic.
+        int best = -1;
+        float bestD2 = 1e30f;
+        for ( int dz = -search; dz <= search; dz++ )
+            for ( int dy = -search; dy <= search; dy++ )
+                for ( int dx = -search; dx <= search; dx++ )
+                {
+                    const uint16_t id = VoxelRegion( x + dx, y + dy, z + dz );
+                    if ( !id ) continue;
+                    const float d2 = float( dx * dx + dy * dy + dz * dz );
+                    if ( d2 < bestD2 || ( d2 == bestD2 && int( id ) - 1 < best ) ) { bestD2 = d2; best = int( id ) - 1; }
+                }
+        return best;
     }
 
     uint64_t SoundMap::MemoryBytes() const
@@ -132,6 +129,7 @@ namespace pbs::soundmap
             for ( float a : r.absorption ) w.Put( a );
             for ( float t : r.reverbTime ) w.Put( t );
             w.Put( r.meanFreePath ); w.Put( r.peak ); w.Put( r.voxels ); w.Put( uint8_t( r.outdoor ? 1 : 0 ) );
+            w.Put( int32_t( r.space ) );
             w.Put( uint32_t( r.portals.size() ) );
             for ( int p : r.portals ) w.Put( int32_t( p ) );
         }
@@ -198,6 +196,9 @@ namespace pbs::soundmap
             uint8_t outdoor = 0;
             r.Get( outdoor );
             g.outdoor = outdoor != 0;
+            int32_t space = -1;
+            r.Get( space );
+            g.space = space;
             uint32_t np = 0;
             r.Get( np );
             if ( !r.ok || np > 100000 ) { error = "corrupt region portals"; return false; }
@@ -216,6 +217,14 @@ namespace pbs::soundmap
             p.a = a; p.b = b; p.door = door;
             if ( a < 0 || b < 0 || size_t( a ) >= regions.size() || size_t( b ) >= regions.size() ) { error = "corrupt portal regions"; return false; }
         }
+        // Every region's portal indices and space are in range: the propagator indexes portals[]
+        // with them directly, so a damaged or hostile file must not reach past the arrays (round 11).
+        for ( const Region& g : regions )
+        {
+            if ( g.space < -1 || int64_t( g.space ) >= int64_t( regions.size() ) ) { error = "corrupt region space"; return false; }
+            for ( int p : g.portals )
+                if ( p < 0 || size_t( p ) >= portals.size() ) { error = "corrupt region portal index"; return false; }
+        }
         r.Get( n );
         if ( !r.ok || n > 100000 ) { error = "corrupt doors"; return false; }
         doors.assign( n, Door{} );
@@ -227,6 +236,8 @@ namespace pbs::soundmap
             r.GetString( d.classname );
             r.GetVec( d.mins ); r.GetVec( d.maxs );
         }
+        for ( Portal& p : portals )
+            if ( p.door < -1 || int64_t( p.door ) >= int64_t( doors.size() ) ) { error = "corrupt portal door"; return false; }
         r.Get( stats.voxelSize ); r.Get( stats.airVoxels ); r.Get( stats.solidVoxels ); r.Get( stats.basins ); r.Get( stats.seconds );
 
         bx = ( nx + kBrick - 1 ) / kBrick;

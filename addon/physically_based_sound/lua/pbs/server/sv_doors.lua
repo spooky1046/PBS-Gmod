@@ -8,7 +8,8 @@
 -- doors. The states come from here for every door, not only those near the player (a door the
 -- client hadn't seen counted as open).
 --
---   pbs_doorlist  (server -> client) the doors: id, class, bounds (what the bake uses)
+--   pbs_doorlist  (server -> client) the doors: id, class, bounds in the closed pose (what the
+--                 sound map links to its doorways, at bake and again at every load)
 --   pbs_doorstate (server -> client) id and how open, for every door that changed
 
 util.AddNetworkString( "pbs_doorlist" )
@@ -58,13 +59,52 @@ end
 local doors = {}    -- [id] = { ent, class, mins, maxs }
 local states = {}   -- [id] = how open, as last sent
 
+-- The box of the entity's own bounds turned to `ang` about its origin, in world space.
+local function TurnedBox( ent, ang )
+	local lo, hi = ent:OBBMins(), ent:OBBMaxs()
+	local pos = ent:GetPos()
+	local mins, maxs
+	for i = 0, 7 do
+		local corner = Vector( bit.band( i, 1 ) != 0 and hi.x or lo.x, bit.band( i, 2 ) != 0 and hi.y or lo.y, bit.band( i, 4 ) != 0 and hi.z or lo.z )
+		local p = LocalToWorld( corner, angle_zero, pos, ang )
+		if ( !mins ) then
+			mins, maxs = Vector( p ), Vector( p )
+		else
+			mins.x, mins.y, mins.z = math.min( mins.x, p.x ), math.min( mins.y, p.y ), math.min( mins.z, p.z )
+			maxs.x, maxs.y, maxs.z = math.max( maxs.x, p.x ), math.max( maxs.y, p.y ), math.max( maxs.z, p.z )
+		end
+	end
+	return mins, maxs
+end
+
+-- A door's box in its closed pose (round 11): the sound map links a door to the doorway it shuts,
+-- so a door that spawns open (or stands open when the list is taken) must not be linked where its
+-- swung leaf happens to be.
+local function ClosedBox( ent, class )
+	if ( class == "prop_door_rotating" ) then
+		local closed = ent:GetInternalVariable( "m_angRotationClosed" )
+		if ( isangle( closed ) ) then return TurnedBox( ent, closed ) end
+	elseif ( class == "func_door_rotating" ) then
+		local closed = ent:GetInternalVariable( "m_vecAngle1" )
+		if ( isangle( closed ) ) then return TurnedBox( ent, closed ) end
+	elseif ( class == "func_door" or class == "func_movelinear" ) then
+		local closed = ent:GetInternalVariable( "m_vecPosition1" )
+		if ( isvector( closed ) ) then
+			local lo, hi = ent:WorldSpaceAABB()
+			local shift = closed - ent:GetPos()
+			return lo + shift, hi + shift
+		end
+	end
+	return ent:WorldSpaceAABB()
+end
+
 local function Collect()
 	doors, states = {}, {}
 	for class in pairs( CLASSES ) do
 		for _, ent in ipairs( ents.FindByClass( class ) ) do
 			local id = ent:MapCreationID()
 			if ( id and id >= 0 ) then
-				local lo, hi = ent:WorldSpaceAABB()
+				local lo, hi = ClosedBox( ent, class )
 				doors[ id ] = { ent = ent, class = class, mins = lo, maxs = hi }
 			end
 		end

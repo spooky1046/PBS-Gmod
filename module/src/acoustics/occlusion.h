@@ -10,9 +10,12 @@
 //  - transmission: for each wall the direct line crosses, a per-band loss from its material
 //    and thickness (mass law: +6 dB per doubling of thickness), multiplied over the walls;
 //  - bending (diffraction, test drop 7): the shortest way around the obstacles, via one or two
-//    corners found by fanning rays out from the listener (and the sound), with the loss of
-//    bending around an edge growing with the detour and the frequency (Maekawa's barrier
-//    formula). No baking; the engine hears the bent part from the corner it comes round.
+//    corners found by fanning rays out from the listener (and the sound) and from the edges of
+//    the brushes, doors and props in the way, with the loss of bending around an edge growing
+//    with the detour and the frequency (Maekawa's barrier formula). A corner once found is held
+//    and re-checked with a few rays, and grows into a chain (up to 3 corners, 5 when thorough)
+//    as the listener walks round further corners (round 11). No baking; the engine hears the
+//    bent part from the corner it comes round.
 //
 // A worker thread recomputes all playing sounds at a fixed rate. Play() also gets a one-ray
 // estimate on the game thread so a sound behind a wall never starts at full loudness.
@@ -55,6 +58,9 @@ namespace pbs
         // (reflections, paths too long to find); 0 disables it.
         float floor[ 3 ] = { 0.18f, 0.08f, 0.03f };
         bool bending = true;             // look for the way around corners
+        // Corner search effort: 0 normal (hold a found corner, brush edges, chains up to 3),
+        // 1 thorough (bigger candidate budgets and chains up to 5).
+        int cornerSearch = 0;
     };
 
     struct DirectPath
@@ -117,6 +123,14 @@ namespace pbs
         // Full computation for one source, bending included (tests).
         DirectPath Compute( Vec3 listener, Vec3 source ) const;
 
+        // Like Compute, but it keeps the corner(s) found on the previous call while their legs stay
+        // clear, and grows the chain when the listener walks past a new corner (the worker's
+        // per-voice behaviour, exposed for tests). Reset `hold` for a new sound or a teleport.
+        struct BendHold { std::vector<Vec3> corners; bool has = false; };
+        // full: a fresh search (else only the held corners are re-checked, as on the worker's
+        // passes between searches).
+        DirectPath ComputeHold( Vec3 listener, Vec3 source, BendHold& hold, bool full = true ) const;
+
         // Audio thread: the latest result for a voice, false when there is none for this
         // generation yet.
         bool Result( uint32_t slot, uint16_t generation, DirectPath& out ) const;
@@ -168,7 +182,7 @@ namespace pbs
         };
 
         // Worker: the last bending result per slot, reused between searches.
-        struct BendCache { uint16_t generation = 0; bool has = false; DirectPath path; };
+        struct BendCache { uint16_t generation = 0; bool searched = false; bool hasCorner = false; std::vector<Vec3> corners; };
 
         struct SourceInput
         {
@@ -185,7 +199,17 @@ namespace pbs
         void Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const;
         // Fills r.bent/bend/bendLength/bendFrom with the best way round, via one corner from
         // `near` (points the listener sees) or two (the second from a fan around the sound).
-        void Bend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, DirectPath& r ) const;
+        // Finds the shortest way round via one or two corners and fills r.bend*; the corners it
+        // keeps (each pushed a little into the open) are written to foundCorners when given.
+        void Bend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, DirectPath& r, std::vector<Vec3>* foundCorners = nullptr ) const;
+        // Loss of a way round a known chain of corners (listener -> corners... -> source).
+        void Finish( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& corners, DirectPath& r, std::vector<Vec3>* foundCorners ) const;
+        // Re-check a held chain's legs (2-3 rays); recompute the loss when every leg is still clear.
+        bool Rebend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& corners, DirectPath& r ) const;
+        // Grow a held chain by one corner when the listener walks past it (cap on the corner count).
+        bool ExtendChain( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, std::vector<Vec3>& held, DirectPath& r, int cap, float direct ) const;
+        // One search step that holds the previous corner(s): a fresh search (full) or a cheap re-check.
+        void HeldBend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, std::vector<Vec3>& held, bool& has, DirectPath& r, bool full ) const;
         float Visibility( const Snapshot& s, Vec3 a, Vec3 b ) const;      // 1 clear, 0 blocked
         void Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings ) const;
         void Worker();

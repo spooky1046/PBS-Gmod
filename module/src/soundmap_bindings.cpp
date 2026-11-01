@@ -1,13 +1,13 @@
 // Lua bindings for the sound map (PBS 2): bake it on a low-priority worker, save and load it
 // (data/pbs/soundmaps/<map>.dat, checked against the map), and query rooms and portals.
 //
-//   pbs.SoundMapBake( { voxel = 24, seeds = { x, y, z, ... }, doors = { { id, class, x0, y0, z0, x1, y1, z1 }, ... } } ) -> ok, error
+//   pbs.SoundMapBake( { voxel = 24, seeds = { x, y, z, ... }, people = { x, y, z, ... }, doors = { { id, class, x0, y0, z0, x1, y1, z1 }, ... } } ) -> ok, error
 //   pbs.SoundMapStatus() -> phase ("none", "baking", "ready", "failed", "cancelled"), progress 0..1, step, error
 //   pbs.SoundMapCancel()
-//   pbs.SoundMapLoad() -> ok, error           (the saved bake of the current map)
-//   pbs.SoundMapInfo() -> { regions, portals, doors, voxel, airVoxels, seconds, bytes, phaseSeconds = {...} } | nil
-//   pbs.SoundMapRegions() -> { { mins = {3}, maxs = {3}, centroid = {3}, volume, rt60 = {3}, outdoor, sky, peak, portals = {...} }, ... }
-//   pbs.SoundMapPortals() -> { { a, b, center = {3}, normal = {3}, u = {3}, v = {3}, width, height, area, door }, ... }
+//   pbs.SoundMapLoad( { doors = { ... } }? ) -> ok, error   (the saved bake of the current map; doors linked now)
+//   pbs.SoundMapInfo() -> { regions, spaces, portals, doors, doorsLinked, doorsUnlinked, voxel, airVoxels, seconds, bytes, phaseSeconds = {...} } | nil
+//   pbs.SoundMapRegions() -> { { mins = {3}, maxs = {3}, centroid = {3}, volume, rt60 = {3}, outdoor, sky, peak, space, portals = {...} }, ... }
+//   pbs.SoundMapPortals() -> { { a, b, center = {3}, normal = {3}, u = {3}, v = {3}, width, height, area, door, leaves, joint }, ... }
 //   pbs.SoundMapRegionAt( x, y, z ) -> region (1-based) | nil
 //   pbs.SoundMapClear()
 
@@ -31,7 +31,7 @@ namespace pbs
 {
     namespace
     {
-        constexpr uint32_t kBakeVersion = 3;   // bake settings and algorithm; bump to re-bake old maps (3: doors by map creation ID)
+        constexpr uint32_t kBakeVersion = 4;   // bake settings and algorithm; bump to re-bake old maps (3: doors by map creation ID; 4: hallways as one space, skybox flood)
 
         struct SoundMapState
         {
@@ -87,6 +87,45 @@ namespace pbs
             return v;
         }
 
+        // The `doors` field of a table at `table`: { { id, class, x0, y0, z0, x1, y1, z1 }, ... }, the
+        // boxes in each door's closed pose (sv_doors.lua). Malformed entries are skipped.
+        std::vector<soundmap::Door> ReadDoors( ILuaBase* LUA, int table )
+        {
+            std::vector<soundmap::Door> doors;
+            LUA->GetField( table, "doors" );
+            if ( LUA->IsType( -1, Type::Table ) )
+            {
+                const int n = std::min( int( LUA->ObjLen( -1 ) ), 100000 );
+                for ( int i = 1; i <= n; i++ )
+                {
+                    LUA->PushNumber( double( i ) );
+                    LUA->GetTable( -2 );
+                    if ( LUA->IsType( -1, Type::Table ) )
+                    {
+                        soundmap::Door d;
+                        float v[ 8 ] = {};
+                        bool ok = true;
+                        for ( int k = 0; k < 8; k++ )
+                        {
+                            LUA->PushNumber( double( k + 1 ) );
+                            LUA->GetTable( -2 );
+                            if ( k == 1 ) { if ( LUA->IsType( -1, Type::String ) ) d.classname = LUA->GetString( -1 ); }
+                            else if ( LUA->IsType( -1, Type::Number ) ) v[ k ] = float( LUA->GetNumber( -1 ) );
+                            else ok = false;
+                            LUA->Pop();
+                        }
+                        d.entIndex = int( v[ 0 ] );
+                        d.mins = { std::min( v[ 2 ], v[ 5 ] ), std::min( v[ 3 ], v[ 6 ] ), std::min( v[ 4 ], v[ 7 ] ) };
+                        d.maxs = { std::max( v[ 2 ], v[ 5 ] ), std::max( v[ 3 ], v[ 6 ] ), std::max( v[ 4 ], v[ 7 ] ) };
+                        if ( ok ) doors.push_back( d );
+                    }
+                    LUA->Pop();
+                }
+            }
+            LUA->Pop();
+            return doors;
+        }
+
         std::shared_ptr<const soundmap::SoundMap> Current()
         {
             std::lock_guard<std::mutex> lock( g_sm.mutex );
@@ -119,53 +158,31 @@ namespace pbs
             {
                 input->settings.voxel = std::clamp( FieldNumber( LUA, 1, "voxel", input->settings.voxel ), 8.0f, 64.0f );
                 input->settings.capHeight = std::clamp( FieldNumber( LUA, 1, "cap", input->settings.capHeight ), 128.0f, 4096.0f );
-                LUA->GetField( 1, "seeds" );
-                if ( LUA->IsType( -1, Type::Table ) )
+                // { x, y, z, x, y, z, ... } fields: seeds, and people (players: where people are).
+                auto points = [ & ]( const char* field, std::vector<Vec3>& out )
                 {
-                    const int n = int( LUA->ObjLen( -1 ) );
-                    for ( int i = 1; i + 2 <= n; i += 3 )
+                    LUA->GetField( 1, field );
+                    if ( LUA->IsType( -1, Type::Table ) )
                     {
-                        float c[ 3 ];
-                        for ( int k = 0; k < 3; k++ )
+                        const int n = int( LUA->ObjLen( -1 ) );
+                        for ( int i = 1; i + 2 <= n; i += 3 )
                         {
-                            LUA->PushNumber( double( i + k ) );
-                            LUA->GetTable( -2 );
-                            c[ k ] = LUA->IsType( -1, Type::Number ) ? float( LUA->GetNumber( -1 ) ) : 0.0f;
-                            LUA->Pop();
-                        }
-                        input->seeds.push_back( { c[ 0 ], c[ 1 ], c[ 2 ] } );
-                    }
-                }
-                LUA->Pop();
-                LUA->GetField( 1, "doors" );
-                if ( LUA->IsType( -1, Type::Table ) )
-                {
-                    const int n = int( LUA->ObjLen( -1 ) );
-                    for ( int i = 1; i <= n; i++ )
-                    {
-                        LUA->PushNumber( double( i ) );
-                        LUA->GetTable( -2 );
-                        if ( LUA->IsType( -1, Type::Table ) )
-                        {
-                            soundmap::Door d;
-                            float v[ 8 ] = {};
-                            for ( int k = 0; k < 8; k++ )
+                            float c[ 3 ];
+                            for ( int k = 0; k < 3; k++ )
                             {
-                                LUA->PushNumber( double( k + 1 ) );
+                                LUA->PushNumber( double( i + k ) );
                                 LUA->GetTable( -2 );
-                                if ( k == 1 && LUA->IsType( -1, Type::String ) ) d.classname = LUA->GetString( -1 );
-                                else if ( LUA->IsType( -1, Type::Number ) ) v[ k ] = float( LUA->GetNumber( -1 ) );
+                                c[ k ] = LUA->IsType( -1, Type::Number ) ? float( LUA->GetNumber( -1 ) ) : 0.0f;
                                 LUA->Pop();
                             }
-                            d.entIndex = int( v[ 0 ] );
-                            d.mins = { v[ 2 ], v[ 3 ], v[ 4 ] };
-                            d.maxs = { v[ 5 ], v[ 6 ], v[ 7 ] };
-                            input->doors.push_back( d );
+                            out.push_back( { c[ 0 ], c[ 1 ], c[ 2 ] } );
                         }
-                        LUA->Pop();
                     }
-                }
-                LUA->Pop();
+                    LUA->Pop();
+                };
+                points( "seeds", input->seeds );
+                points( "people", input->people );
+                input->doors = ReadDoors( LUA, 1 );
             }
             if ( g_source.mapSeeds )
                 for ( const Vec3& seed : g_source.mapSeeds() ) input->seeds.push_back( seed );
@@ -257,6 +274,17 @@ namespace pbs
             if ( !cache::Read( FilePath(), KeyFor( *world ), payload, error ) ) { LUA->PushBool( false ); LUA->PushString( error.c_str() ); return 2; }
             auto map = std::make_shared<soundmap::SoundMap>();
             if ( !map->Deserialize( payload, error ) ) { LUA->PushBool( false ); LUA->PushString( error.c_str() ); return 2; }
+            // Doors are linked now, with the doors as the server lists them this session (closed
+            // pose), not as they were at bake time: a door that spawned open, or a changed door,
+            // never needs a new bake (round 11, A6). Without a list, the bake's own doors relink.
+            if ( LUA->IsType( 1, Type::Table ) )
+            {
+                LUA->GetField( 1, "doors" );
+                const bool given = LUA->IsType( -1, Type::Table );
+                LUA->Pop();
+                if ( given ) map->doors = ReadDoors( LUA, 1 );
+            }
+            map->LinkDoors();
             {
                 std::lock_guard<std::mutex> lock( g_sm.mutex );
                 g_sm.map = map;
@@ -287,11 +315,14 @@ namespace pbs
             LUA->CreateTable();
             for ( int i = 0; i < 8; i++ ) { LUA->PushNumber( i + 1 ); LUA->PushNumber( map->stats.phaseSeconds[ i ] ); LUA->SetTable( -3 ); }
             LUA->SetField( -2, "phaseSeconds" );
-            int linked = 0, outdoor = 0;
+            int linked = 0, outdoor = 0, spaces = 0;
             for ( const auto& p : map->portals ) linked += p.door >= 0 ? 1 : 0;
-            for ( const auto& r : map->regions ) outdoor += r.outdoor ? 1 : 0;
+            for ( const auto& r : map->regions ) { outdoor += r.outdoor ? 1 : 0; spaces = std::max( spaces, r.space + 1 ); }
             LUA->PushNumber( linked ); LUA->SetField( -2, "portalsWithDoors" );
             LUA->PushNumber( outdoor ); LUA->SetField( -2, "outdoorRegions" );
+            LUA->PushNumber( spaces > 0 ? spaces : double( map->regions.size() ) ); LUA->SetField( -2, "spaces" );
+            LUA->PushNumber( map->stats.doorsLinked ); LUA->SetField( -2, "doorsLinked" );
+            LUA->PushNumber( map->stats.doorsUnlinked ); LUA->SetField( -2, "doorsUnlinked" );
             return 1;
         }
 
@@ -315,6 +346,7 @@ namespace pbs
                 LUA->PushBool( r.outdoor ); LUA->SetField( -2, "outdoor" );
                 LUA->PushNumber( r.skyFraction ); LUA->SetField( -2, "sky" );
                 LUA->PushNumber( r.peak ); LUA->SetField( -2, "peak" );
+                LUA->PushNumber( double( ( r.space >= 0 ? r.space : int( i ) ) + 1 ) ); LUA->SetField( -2, "space" );
                 LUA->CreateTable();
                 for ( size_t k = 0; k < r.portals.size(); k++ ) { LUA->PushNumber( double( k + 1 ) ); LUA->PushNumber( double( r.portals[ k ] + 1 ) ); LUA->SetTable( -3 ); }
                 LUA->SetField( -2, "portals" );
@@ -346,6 +378,12 @@ namespace pbs
                 {
                     LUA->PushNumber( map->doors[ size_t( p.door ) ].entIndex ); LUA->SetField( -2, "door" );
                     LUA->PushString( map->doors[ size_t( p.door ) ].classname.c_str() ); LUA->SetField( -2, "doorClass" );
+                }
+                if ( p.doors.size() > 1 ) { LUA->PushNumber( double( p.doors.size() ) ); LUA->SetField( -2, "leaves" ); }
+                if ( p.a >= 0 && p.b >= 0 && size_t( p.a ) < map->regions.size() && size_t( p.b ) < map->regions.size() )
+                {
+                    const int sa = map->regions[ size_t( p.a ) ].space;
+                    LUA->PushBool( sa >= 0 && sa == map->regions[ size_t( p.b ) ].space ); LUA->SetField( -2, "joint" );
                 }
                 LUA->SetTable( -3 );
             }

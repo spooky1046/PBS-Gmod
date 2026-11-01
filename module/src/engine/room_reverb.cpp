@@ -68,14 +68,32 @@ namespace pbs
         const float base = std::clamp( meanFreePath / 343.0f, 0.007f, kMaxBase );
         const float jitter = 1.0f + 0.03f * float( seed % 7 );
         const float rate = float( m_rate );
+        for ( int i = 0; i < kLines; i++ )
+        {
+            const size_t k = size_t( i );
+            m_length[ k ] = std::min( NextPrime( std::max( 31, int( base * kSpread[ i ] * jitter * rate ) ) ), int( m_lines[ k ].size() ) );
+            m_pos[ k ] = 0;
+        }
+        SetGains();
+        Reset();
+    }
+
+    void RoomReverb::Retune( const float reverbTime[ 3 ] )
+    {
+        if ( m_composite.empty() || m_length[ 0 ] == 0 ) return;
+        for ( int b = 0; b < 3; b++ ) m_t60[ b ] = std::clamp( reverbTime[ b ], 0.05f, 12.0f );
+        SetGains();
+    }
+
+    void RoomReverb::SetGains()
+    {
+        const float rate = float( m_rate );
         float w[ 3 ];
         for ( int b = 0; b < 3; b++ ) w[ b ] = 6.2831853f * std::min( kBandHz[ b ], 0.45f * rate ) / rate;
         double mid2 = 0.0;
         for ( int i = 0; i < kLines; i++ )
         {
             const size_t k = size_t( i );
-            m_length[ k ] = std::min( NextPrime( std::max( 31, int( base * kSpread[ i ] * jitter * rate ) ) ), int( m_lines[ k ].size() ) );
-            m_pos[ k ] = 0;
             // Per pass of this line: -60 dB per reverb time, per band. The crossover filters are
             // gentle, so each band's gain leaks into its neighbours: the gains are corrected until
             // the filter's response at each band's centre is the target (a few rounds converge).
@@ -103,7 +121,6 @@ namespace pbs
         mid2 /= double( kLines );
         const double energy = mid2 / ( double( kLines ) * std::max( 1e-6, 1.0 - mid2 ) );
         m_inputGain = float( 1.148 / std::sqrt( std::max( 1e-9, energy ) ) );
-        Reset();
     }
 
     void RoomReverb::Reset()

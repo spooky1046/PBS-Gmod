@@ -87,6 +87,28 @@ namespace
         return w;
     }
 
+    // Appends a 'smpl' chunk with a single loop of the given dwType and sample range to a finished
+    // WAV, and fixes up the RIFF size. Type 0/1/2 are Source loops; FL Studio exports one-shots
+    // with type 0x400.
+    void AddSmplLoop( std::vector<uint8_t>& wav, uint32_t type, uint32_t start, uint32_t end )
+    {
+        std::vector<uint8_t> c;
+        PutTag( c, "smpl" );
+        PutU32( c, 36 + 24 );                          // chunk body size (header + one loop)
+        for ( int i = 0; i < 7; i++ ) PutU32( c, 0 );  // manufacturer .. SMPTE offset
+        PutU32( c, 1 );                                // cSampleLoops
+        PutU32( c, 0 );                                // sampler data
+        PutU32( c, 0 );                                // loop: cue id
+        PutU32( c, type );                             // loop: dwType
+        PutU32( c, start );                            // loop: start
+        PutU32( c, end );                              // loop: end
+        PutU32( c, 0 );                                // loop: fraction
+        PutU32( c, 0 );                                // loop: play count
+        wav.insert( wav.end(), c.begin(), c.end() );
+        const uint32_t riffSize = uint32_t( wav.size() - 8 );
+        std::memcpy( &wav[ 4 ], &riffSize, 4 );
+    }
+
     void SaveWav( const std::string& name, const std::vector<float>& stereo, int rate )
     {
         if ( g_outDir.empty() ) return;
@@ -383,6 +405,15 @@ static void TestBakedReverb( Rig& rig )
     const SoundId wetId = rig.Load( "wet_shot", MakeWav( shot( 1.5f, -12.0f, 12 ), 1, rate, 16, 1 ) );
     const SoundData* loaded = rig.engine.Sounds().Get( wetId );
     Check( loaded && loaded->bakedReverb > 0.6f, Fmt( "decoding a file measures it (%.2f)", loaded ? loaded->bakedReverb : -1.0f ) );
+    // Round 11: where the recorded tail starts, for the room's reverb to take over from there.
+    int64_t dryTail = 0;
+    SoundData dryData;
+    dryData.channels = 1;
+    dryData.samples = shot( 0.15f, -6.0f, 11 );
+    dryData.frames = int64_t( dryData.samples.size() );
+    BakedReverb( dryData, rate, &dryTail );
+    const double tailAt = loaded ? double( loaded->tailStart ) / double( rate ) : -1.0;
+    Check( tailAt > 0.09 && tailAt < 0.15 && dryTail == -1, Fmt( "the recorded tail starts after the onset (%.3f s; a dry shot has none: %.0f)", tailAt, double( dryTail ) ) );
 }
 
 static void TestScaleAndDistance( Rig& rig, SoundId noise )
@@ -665,6 +696,27 @@ static void TestLoopPoints( Rig& rig )
     rig.engine.Play( PlayParams{ plain, { 50.0f, 0.0f, 0.0f } } );
     rig.Render( 1.5f );
     Check( rig.engine.Stats().activeVoices == 0, "a file without loop points ends by itself" );
+}
+
+// A 'smpl' loop counts only when its dwType is 0, 1 or 2. FL Studio stamps one-shot exports
+// (Nosey's and Bon's footsteps, Bon_kill.wav) with a whole-file loop of type 0x400, which is an
+// editor marker, not a Source loop, so it must be ignored.
+static void TestLoopTypes( Rig& rig )
+{
+    std::printf( "smpl loop types\n" );
+    auto decodes = [ & ]( const std::string& name, uint32_t type, uint32_t start, uint32_t end )
+    {
+        auto wav = MakeWav( Sine( 22050, 22050, 440.0f, 0.5f ), 1, 22050, 16, 1 );
+        AddSmplLoop( wav, type, start, end );
+        const SoundData* d = rig.engine.Sounds().Get( rig.Load( name, wav ) );
+        return d && d->Loops();
+    };
+    Check( decodes( "smpl_type0", 0, 2205, 20000 ), "a type-0 smpl loop (forward) is a loop" );
+    Check( decodes( "smpl_type1", 1, 2205, 20000 ), "a type-1 smpl loop (alternating) is a loop" );
+    Check( decodes( "smpl_type2", 2, 2205, 20000 ), "a type-2 smpl loop (backward) is a loop" );
+    // FL Studio's whole-file 0x400 marker: not a loop. (Matches Nosey's and Bon's real files.)
+    Check( !decodes( "smpl_type400", 0x400, 0, 22049 ), "a type-0x400 smpl loop (FL Studio one-shot) is not a loop" );
+    Check( !decodes( "smpl_type33", 33, 0, 22049 ), "an unknown smpl loop type is not a loop" );
 }
 
 static void TestDistanceVariant( Rig& rig )
@@ -2082,6 +2134,8 @@ static LONG WINAPI CrashHandler( EXCEPTION_POINTERS* ep )
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+#include "endings_tests.h"   // round 11, stage 3
+
 int main( int argc, char** argv )
 {
     SetUnhandledExceptionFilter( CrashHandler );
@@ -2131,6 +2185,8 @@ int main( int argc, char** argv )
     TestDecoding( rig );
     TestDistanceVariant( rig );
     TestLoopPoints( rig );
+    TestLoopTypes( rig );
+    TestEndings();
 
     const auto stats = rig.engine.Stats();
     std::printf( "\nblocks %llu, late %llu, worst block %.3f ms\n", (unsigned long long)stats.blocks, (unsigned long long)stats.lateBlocks, stats.maxBlockMs );

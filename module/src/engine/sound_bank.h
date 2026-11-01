@@ -27,6 +27,7 @@ namespace pbs
         int64_t loopStart = -1;        // loops back to here (frames) when the file has a loop
         int64_t loopEnd = -1;          // loop end, exclusive (frames)
         float bakedReverb = 0.0f;      // reverb recorded into the file: 0 dry, 1 a long tail (BakedReverb)
+        int64_t tailStart = -1;        // where that recorded tail begins (frames, 100 ms after the onset; -1: none)
 
         bool Loops() const { return loopStart >= 0; }
     };
@@ -47,7 +48,7 @@ namespace pbs
     // stack on it. It looks for one onset that decays like a room does: the loudest moment near
     // the start, a steady fall afterwards that never comes back up like a new sound would, and
     // 300 ms after the peak still within 20 to 38 dB of it.
-    float BakedReverb( const SoundData& d, int sampleRate );
+    float BakedReverb( const SoundData& d, int sampleRate, int64_t* tailStart = nullptr );
 
     // Reads a WAV's loop points ('smpl' loop or 'cue ' point) into out, scaled to outputRate.
     void ReadLoopPoints( const std::vector<uint8_t>& bytes, int outputRate, SoundData& out );

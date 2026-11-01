@@ -11,6 +11,7 @@
 #include <memory>
 #include <numeric>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace pbs::soundmap
 {
@@ -108,37 +109,64 @@ namespace pbs::soundmap
             std::vector<std::unique_ptr<Brick>> bricks;
             uint64_t airBricks = 0;
 
-            // The 3D skybox around a sky camera: along each axis the nearest sky solid it looks at
-            // (the box's sky walls), any blocking solid if no sky. False when it isn't closed.
-            bool SkyboxAround( Vec3 cam, Vec3& lo, Vec3& hi ) const
+            // The 3D skybox as a sealed space: flood the air round the sky camera at coarse cubes
+            // (it is bounded by its own sky walls) and take its bounds. Casting 6 rays instead, on
+            // gm_flatgrass the box grew across the whole map because one face was not sky-textured
+            // (round 11, A5). A skybox can be as wide as the map (gm_construct's: 30,000 x 30,000
+            // units, 5,000 high), so the cube size follows the map's size. Each cube is entered along
+            // a ray, so a sky wall thinner than a cube still stops the flood, and the box is made of
+            // the air points reached and the exact points where those rays hit the walls (tight
+            // whatever the cube size). The caller refuses a box people are in (the play area).
+            bool SkyboxFlood( Vec3 cam, Vec3& lo, Vec3& hi ) const
             {
-                float near[ 6 ];
-                for ( int d = 0; d < 6; d++ )
+                if ( m_world.InsideBlockingSolid( cam ) ) return false;
+                // About 100,000 cubes over the whole map; more if the flood still gets too big.
+                const double mapVolume = double( nx ) * ny * nz * double( voxel ) * voxel * voxel;
+                float coarse = std::max( 64.0f, float( std::cbrt( mapVolume / 100000.0 ) ) );
+                constexpr size_t kCapCells = 400000;
+                constexpr int kSteps[ 6 ][ 3 ] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                auto key = []( int x, int y, int z ) { return ( uint64_t( uint32_t( x ) & 0x1FFFFFu ) << 42 ) | ( uint64_t( uint32_t( y ) & 0x1FFFFFu ) << 21 ) | uint64_t( uint32_t( z ) & 0x1FFFFFu ); };
+                for ( int attempt = 0; attempt < 6; attempt++, coarse *= 2.0f )
                 {
-                    const int axis = d / 2;
-                    const float sign = ( d % 2 ) ? 1.0f : -1.0f;
-                    float bestSky = 1e30f, bestAny = 1e30f;
-                    for ( size_t i = 0; i < m_world.solids.size(); i++ )
+                    auto centre = [ & ]( int x, int y, int z ) { return Vec3{ ( x + 0.5f ) * coarse, ( y + 0.5f ) * coarse, ( z + 0.5f ) * coarse }; };
+                    const int sx = int( std::floor( cam.x / coarse ) ), sy = int( std::floor( cam.y / coarse ) ), sz = int( std::floor( cam.z / coarse ) );
+                    struct Cell { int x, y, z; Vec3 at; };
+                    std::unordered_set<uint64_t> seen;
+                    std::vector<Cell> stack;
+                    seen.insert( key( sx, sy, sz ) );
+                    stack.push_back( { sx, sy, sz, cam } );
+                    Vec3 blo = cam, bhi = cam;
+                    auto grow = [ & ]( Vec3 p )
                     {
-                        const geo::ConvexSolid& s = m_world.solids[ i ];
-                        if ( s.kind != geo::SolidKind::Block ) continue;
-                        const float c[ 3 ] = { cam.x, cam.y, cam.z };
-                        const float mn[ 3 ] = { s.mins.x, s.mins.y, s.mins.z }, mx[ 3 ] = { s.maxs.x, s.maxs.y, s.maxs.z };
-                        bool across = true;
-                        for ( int k = 0; k < 3; k++ )
-                            if ( k != axis && ( c[ k ] < mn[ k ] || c[ k ] > mx[ k ] ) ) across = false;
-                        if ( !across ) continue;
-                        const float dist = sign > 0 ? mn[ axis ] - c[ axis ] : c[ axis ] - mx[ axis ];
-                        if ( dist < 0.0f ) continue;
-                        if ( m_solidSky[ i ] ) bestSky = std::min( bestSky, dist );
-                        bestAny = std::min( bestAny, dist );
+                        blo = { std::min( blo.x, p.x ), std::min( blo.y, p.y ), std::min( blo.z, p.z ) };
+                        bhi = { std::max( bhi.x, p.x ), std::max( bhi.y, p.y ), std::max( bhi.z, p.z ) };
+                    };
+                    bool tooBig = false;
+                    while ( !stack.empty() && !tooBig )
+                    {
+                        const Cell c = stack.back();
+                        stack.pop_back();
+                        for ( const auto& f : kSteps )
+                        {
+                            const int qx = c.x + f[ 0 ], qy = c.y + f[ 1 ], qz = c.z + f[ 2 ];
+                            const uint64_t k = key( qx, qy, qz );
+                            if ( seen.count( k ) ) continue;
+                            const Vec3 to = centre( qx, qy, qz );
+                            const float t = m_world.FirstHit( c.at, to );
+                            if ( t < 1.0f ) { grow( c.at + ( to - c.at ) * t ); continue; }   // a wall: where it is
+                            if ( m_world.InsideBlockingSolid( to ) ) continue;
+                            seen.insert( k );
+                            grow( to );
+                            if ( seen.size() > kCapCells ) { tooBig = true; break; }
+                            stack.push_back( { qx, qy, qz, to } );
+                        }
                     }
-                    near[ d ] = bestSky < 1e29f ? bestSky : bestAny;
-                    if ( near[ d ] > 1e29f ) return false;
+                    if ( tooBig ) continue;
+                    lo = blo;
+                    hi = bhi;
+                    return true;
                 }
-                lo = { cam.x - near[ 0 ], cam.y - near[ 2 ], cam.z - near[ 4 ] };
-                hi = { cam.x + near[ 1 ], cam.y + near[ 3 ], cam.z + near[ 5 ] };
-                return true;
+                return false;
             }
 
             bool In( int x, int y, int z ) const { return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz; }
@@ -390,7 +418,23 @@ namespace pbs::soundmap
             for ( const Vec3& cam : in.skyCameras )
             {
                 Vec3 lo, hi;
-                if ( !g.SkyboxAround( cam, lo, hi ) ) continue;
+                if ( !g.SkyboxFlood( cam, lo, hi ) ) continue;
+                // Never exclude a box people are in: that box is the play area, not a 3D skybox
+                // (gm_flatgrass, where the skybox walls ran down over the spawns; round 11, A5). Static
+                // props inside a real skybox are seeds too, so they don't count; without people
+                // given, a box holding every seed is the play area.
+                auto inBox = [ & ]( Vec3 s ) { return s.x >= lo.x && s.x <= hi.x && s.y >= lo.y && s.y <= hi.y && s.z >= lo.z && s.z <= hi.z; };
+                bool playArea = false;
+                if ( !in.people.empty() )
+                {
+                    for ( const Vec3& s : in.people ) if ( inBox( s ) ) { playArea = true; break; }
+                }
+                else
+                {
+                    playArea = !in.seeds.empty();
+                    for ( const Vec3& s : in.seeds ) if ( !inBox( s ) ) { playArea = false; break; }
+                }
+                if ( playArea ) continue;
                 skyboxWorld.push_back( { lo, hi } );
                 Box b;
                 const float l[ 3 ] = { lo.x - g.origin.x, lo.y - g.origin.y, lo.z - g.origin.z }, h[ 3 ] = { hi.x - g.origin.x, hi.y - g.origin.y, hi.z - g.origin.z };
@@ -781,10 +825,22 @@ namespace pbs::soundmap
                 (void)visited;
                 // Bit 15 of the thickness field marks voxels already looked at.
                 constexpr uint32_t kSeen = 0x80000000u;
+                // Room ids from the watershed; corridors already cut get ids above this.
+                const uint32_t baseRooms = rooms;
+                // May the flood go on into this voxel? Within the room, or (round 11, A1) across into
+                // the next watershed room when that side is thin too: a hallway drains into the rooms
+                // at both its ends, so its two halves carry two labels but are one corridor.
+                auto joins = [ & ]( uint32_t lab, uint16_t d, uint32_t room ) -> bool
+                {
+                    const uint32_t r = lab & 0xFFFFu;
+                    if ( r == 0 || r > baseRooms ) return false;
+                    if ( r == room ) return true;
+                    return thin( lab & ~kSeen, d );
+                };
                 for ( uint32_t seed : air )
                 {
                     const uint32_t lab0 = labelOf( seed );
-                    if ( ( lab0 & kSeen ) || !thin( lab0, distOf( seed ) ) ) continue;
+                    if ( ( lab0 & kSeen ) || ( lab0 & 0xFFFFu ) > baseRooms || !thin( lab0, distOf( seed ) ) ) continue;
                     const uint32_t room = lab0 & 0xFFFFu;
                     part.clear();
                     part.push_back( seed );
@@ -800,7 +856,7 @@ namespace pbs::soundmap
                             const int l = at( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ], b );
                             if ( l < 0 ) continue;
                             uint32_t& lab = b->label[ size_t( l ) ];
-                            if ( ( lab & 0xFFFFu ) != room ) continue;
+                            if ( !joins( lab, b->dist[ size_t( l ) ], room ) ) continue;
                             if ( !thin( lab & ~kSeen, b->dist[ size_t( l ) ] ) ) { contact++; continue; }
                             if ( lab & kSeen ) continue;
                             lab |= kSeen;
@@ -829,7 +885,7 @@ namespace pbs::soundmap
                                 const int l = at( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ], b );
                                 if ( l < 0 ) continue;
                                 const uint32_t lab = b->label[ size_t( l ) ];
-                                if ( ( lab & 0xFFFFu ) != room || !thin( lab & ~kSeen, b->dist[ size_t( l ) ] ) ) continue;
+                                if ( !joins( lab, b->dist[ size_t( l ) ], room ) || !thin( lab & ~kSeen, b->dist[ size_t( l ) ] ) ) continue;
                                 const uint32_t nid = Grid::Pack( g.BrickIndex( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] ), l );
                                 if ( stepsOf.count( nid ) ) continue;
                                 stepsOf[ nid ] = sNow + 1;
@@ -1258,8 +1314,12 @@ namespace pbs::soundmap
             progress( "acoustics", 0.85f );
             const size_t materials = in.materials.size();
             std::vector<uint32_t> wallFaces( size_t( rooms ) * ( materials + 1 ), 0 );   // last: unknown material
-            std::vector<uint32_t> skyFaces( rooms, 0 ), openFaces( rooms, 0 );
+            std::vector<uint32_t> skyFaces( rooms, 0 );
             std::vector<double> sx( rooms, 0 ), sy( rooms, 0 ), sz( rooms, 0 );
+            // Faces between two rooms, by room (both directions): used to group a hallway's stretches
+            // into one acoustic space, and then to tell a space's own joints from its openings.
+            std::unordered_map<uint64_t, uint32_t> nbr;
+            auto nkey = []( uint32_t a, uint32_t b ) { return ( uint64_t( a ) << 20 ) | uint64_t( b ); };
             for ( Region& r : out.regions ) { r.mins = { 1e30f, 1e30f, 1e30f }; r.maxs = { -1e30f, -1e30f, -1e30f }; }
             for ( uint32_t id : air )
             {
@@ -1281,7 +1341,7 @@ namespace pbs::soundmap
                     {
                         Brick* b;
                         const int l = at( xx, yy, zz, b );
-                        if ( l >= 0 && b->label[ size_t( l ) ] != room + 1 ) openFaces[ room ]++;
+                        if ( l >= 0 && b->label[ size_t( l ) ] != room + 1 ) nbr[ nkey( room, b->label[ size_t( l ) ] - 1 ) ]++;
                     }
                     else if ( s == kSolid )
                     {
@@ -1291,75 +1351,127 @@ namespace pbs::soundmap
                     else skyFaces[ room ]++;
                 }
             }
-            // Air absorption, intensity per metre (ISO 9613-1 at 20 C and 50 % humidity, roughly
-            // 250 Hz, 1 kHz, 4 kHz): 0.0003, 0.0011, 0.0076 (4m in Sabine's formula).
-            const float airM[ 3 ] = { 0.0003f, 0.0011f, 0.0076f };
+            // Per-room totals: air volume, walls, absorbed energy per band, and a length/cross-section
+            // for the "thin corridor cell" test.
+            std::vector<double> airVol( rooms, 0 ), roomAbsorbed( size_t( rooms ) * 3, 0 );
+            std::vector<uint32_t> roomWalls( rooms, 0 );
+            std::vector<float> crossM2( rooms, 0 );
+            std::vector<uint8_t> roomThin( rooms, 0 );
+            const float thinPeak = set.corridorMaxHalfWidthM / kMetresPerUnit;   // units
             for ( uint32_t room = 0; room < rooms; room++ )
             {
                 Region& r = out.regions[ room ];
-                const double n = std::max<uint32_t>( 1, r.voxels );
-                r.centroid = { float( sx[ room ] / n ), float( sy[ room ] / n ), float( sz[ room ] / n ) };
-                r.volume = float( r.voxels ) * voxelM3;
+                airVol[ room ] = double( r.voxels ) * voxelM3;
                 uint32_t walls = 0;
-                double absorbed[ 3 ] = { 0, 0, 0 };
                 for ( size_t m = 0; m <= materials; m++ )
                 {
                     const uint32_t c = wallFaces[ size_t( room ) * ( materials + 1 ) + m ];
                     if ( !c ) continue;
                     walls += c;
                     for ( int band = 0; band < 3; band++ )
-                        absorbed[ band ] += double( c ) * ( m < materials ? in.materials[ m ].absorption[ band ] : 0.1 );
+                        roomAbsorbed[ size_t( room ) * 3 + size_t( band ) ] += double( c ) * ( m < materials ? in.materials[ m ].absorption[ band ] : 0.1 );
                 }
-                // The voxels stop up to a voxel short of each wall: add half a voxel of depth all
-                // round, and grow the surfaces with it (a closed box then matches Eyring within 3 %).
-                const float airVolume = r.volume;
-                r.volume += float( walls ) * vm * vm * 0.5f * vm;
-                const float grow = airVolume > 0.0f ? std::pow( r.volume / airVolume, 2.0f / 3.0f ) : 1.0f;
-                const float faceM2 = vm * vm * grow;
-                r.surface = float( walls ) * faceM2;
-                r.openings = float( skyFaces[ room ] + openFaces[ room ] ) * faceM2;
-                const float total = r.surface + r.openings;
-                r.skyFraction = total > 0.0f ? float( skyFaces[ room ] ) * faceM2 / total : 0.0f;
-                r.outdoor = r.skyFraction > 0.2f;
-                r.meanFreePath = total > 0.0f ? 4.0f * r.volume / total : 0.0f;
+                roomWalls[ room ] = walls;
+                const Vec3 d = r.maxs - r.mins;
+                const float lengthM = std::max( vm, std::max( { d.x, d.y, d.z } ) * kMetresPerUnit );
+                crossM2[ room ] = float( airVol[ room ] ) / lengthM;
+                roomThin[ room ] = r.peak <= thinPeak ? 1 : 0;
+            }
+            // Spaces: thin corridor cells that meet over (nearly) their full cross-section are one
+            // acoustic space, so a hallway rings as one room (round 11, A1). A doorway (narrow) or a
+            // mouth into a wide room (that room isn't thin) keeps them apart.
+            UnionFind spaceUf( rooms );
+            for ( const auto& [ key, shared ] : nbr )
+            {
+                const uint32_t a = uint32_t( key >> 20 ), b = uint32_t( key & 0xFFFFFu );
+                if ( a >= b ) continue;
+                if ( !roomThin[ a ] || !roomThin[ b ] ) continue;
+                const float area = float( shared ) * vm * vm;
+                if ( area >= 0.6f * std::min( crossM2[ a ], crossM2[ b ] ) )
+                {
+                    const uint32_t ra = spaceUf.Find( a ), rb = spaceUf.Find( b );
+                    if ( ra != rb ) spaceUf.parent[ rb ] = ra;
+                }
+            }
+            std::vector<int> spaceId( rooms, -1 );
+            uint32_t spaceCount = 0;
+            for ( uint32_t room = 0; room < rooms; room++ )
+            {
+                const uint32_t root = spaceUf.Find( room );
+                if ( spaceId[ root ] < 0 ) spaceId[ root ] = int( spaceCount++ );
+                out.regions[ room ].space = spaceId[ root ];
+            }
+            stats.spaces = spaceCount;
+            // Per-room openings: only faces to a room in a DIFFERENT space count (a space's own
+            // joints are neither wall nor opening). Then sum walls, openings and sky per space.
+            std::vector<uint32_t> roomOpen( rooms, 0 );
+            for ( const auto& [ key, shared ] : nbr )
+            {
+                const uint32_t a = uint32_t( key >> 20 ), b = uint32_t( key & 0xFFFFFu );
+                if ( out.regions[ a ].space != out.regions[ b ].space ) roomOpen[ a ] += shared;
+            }
+            std::vector<double> spAir( spaceCount, 0 ), spAbsorbed( size_t( spaceCount ) * 3, 0 );
+            std::vector<uint64_t> spWalls( spaceCount, 0 ), spSky( spaceCount, 0 ), spOpen( spaceCount, 0 );
+            for ( uint32_t room = 0; room < rooms; room++ )
+            {
+                const int sp = out.regions[ room ].space;
+                spAir[ size_t( sp ) ] += airVol[ room ];
+                spWalls[ size_t( sp ) ] += roomWalls[ room ];
+                spSky[ size_t( sp ) ] += skyFaces[ room ];
+                spOpen[ size_t( sp ) ] += roomOpen[ room ];
+                for ( int band = 0; band < 3; band++ ) spAbsorbed[ size_t( sp ) * 3 + size_t( band ) ] += roomAbsorbed[ size_t( room ) * 3 + size_t( band ) ];
+            }
+            // Air absorption, intensity per metre (ISO 9613-1 at 20 C and 50 % humidity, roughly
+            // 250 Hz, 1 kHz, 4 kHz): 0.0003, 0.0011, 0.0076 (4m in Sabine's formula).
+            const float airM[ 3 ] = { 0.0003f, 0.0011f, 0.0076f };
+            // Each space's acoustics (Eyring over the whole space), shared by all its cells.
+            std::vector<float> spReverb( size_t( spaceCount ) * 3, 0 );
+            std::vector<float> spMfp( spaceCount, 0 ), spSkyFrac( spaceCount, 0 );
+            std::vector<uint8_t> spOutdoor( spaceCount, 0 );
+            for ( uint32_t sp = 0; sp < spaceCount; sp++ )
+            {
+                const double air0 = std::max( 1e-6, spAir[ sp ] );
+                const double volume = air0 + double( spWalls[ sp ] ) * vm * vm * 0.5 * vm;
+                const double grow = std::pow( volume / air0, 2.0 / 3.0 );
+                const double faceM2 = double( vm ) * vm * grow;
+                const double surface = double( spWalls[ sp ] ) * faceM2;
+                const double openings = double( spSky[ sp ] + spOpen[ sp ] ) * faceM2;
+                const double total = surface + openings;
+                const float skyFrac = total > 0.0 ? float( double( spSky[ sp ] ) * faceM2 / total ) : 0.0f;
+                spSkyFrac[ sp ] = skyFrac;
+                spOutdoor[ sp ] = skyFrac > 0.2f ? 1 : 0;
+                spMfp[ sp ] = total > 0.0 ? float( 4.0 * volume / total ) : 0.0f;
                 for ( int band = 0; band < 3; band++ )
                 {
-                    r.absorption[ band ] = walls ? float( absorbed[ band ] / walls ) : 0.0f;
-                    // Eyring: openings swallow everything that reaches them.
-                    const double alpha = total > 0.0f ? ( absorbed[ band ] * faceM2 + double( r.openings ) ) / double( total ) : 1.0;
+                    const double alpha = total > 0.0 ? ( spAbsorbed[ size_t( sp ) * 3 + size_t( band ) ] * faceM2 + openings ) / total : 1.0;
                     const double a = std::clamp( alpha, 1e-4, 0.9999 );
-                    const double sabins = -double( total ) * std::log( 1.0 - a ) + 4.0 * double( airM[ band ] ) * double( r.volume );
-                    r.reverbTime[ band ] = sabins > 0.0 ? float( std::min( 20.0, 0.161 * double( r.volume ) / sabins ) ) : 0.0f;
-                    // Outdoors the field isn't diffuse: what goes up never comes back.
-                    if ( r.outdoor ) r.reverbTime[ band ] *= ( 1.0f - r.skyFraction ) * ( 1.0f - r.skyFraction );
+                    const double sabins = -total * std::log( 1.0 - a ) + 4.0 * double( airM[ band ] ) * volume;
+                    float rt = sabins > 0.0 ? float( std::min( 20.0, 0.161 * volume / sabins ) ) : 0.0f;
+                    if ( spOutdoor[ sp ] ) rt *= ( 1.0f - skyFrac ) * ( 1.0f - skyFrac );
+                    spReverb[ size_t( sp ) * 3 + size_t( band ) ] = rt;
                 }
+            }
+            // Fill each region: its own size and surfaces, but its space's reverb time.
+            for ( uint32_t room = 0; room < rooms; room++ )
+            {
+                Region& r = out.regions[ room ];
+                const int sp = r.space;
+                const double n = std::max<uint32_t>( 1, r.voxels );
+                r.centroid = { float( sx[ room ] / n ), float( sy[ room ] / n ), float( sz[ room ] / n ) };
+                const double airVolume = airVol[ room ];
+                r.volume = float( airVolume + double( roomWalls[ room ] ) * vm * vm * 0.5 * vm );
+                const float grow = airVolume > 0.0 ? float( std::pow( r.volume / airVolume, 2.0f / 3.0f ) ) : 1.0f;
+                const float faceM2 = vm * vm * grow;
+                r.surface = float( roomWalls[ room ] ) * faceM2;
+                r.openings = float( skyFaces[ room ] + roomOpen[ room ] ) * faceM2;
+                for ( int band = 0; band < 3; band++ )
+                    r.absorption[ band ] = roomWalls[ room ] ? float( roomAbsorbed[ size_t( room ) * 3 + size_t( band ) ] / roomWalls[ room ] ) : 0.0f;
+                r.skyFraction = spSkyFrac[ size_t( sp ) ];
+                r.outdoor = spOutdoor[ size_t( sp ) ] != 0;
+                r.meanFreePath = spMfp[ size_t( sp ) ];
+                for ( int band = 0; band < 3; band++ ) r.reverbTime[ band ] = spReverb[ size_t( sp ) * 3 + size_t( band ) ];
             }
             stats.phaseSeconds[ 6 ] = Since( t0 );
-
-            //
-            // 8. Doors in portals.
-            //
-            t0 = std::chrono::steady_clock::now();
-            progress( "doors", 0.95f );
-            out.doors = in.doors;
-            for ( Portal& p : out.portals )
-            {
-                // The opening's corners and centre inside a door's bounds (grown by a voxel).
-                int best = -1, bestHits = 0;
-                for ( size_t d = 0; d < out.doors.size(); d++ )
-                {
-                    const Door& door = out.doors[ d ];
-                    const Vec3 lo = door.mins - Vec3{ v, v, v }, hi = door.maxs + Vec3{ v, v, v };
-                    auto inside = [ & ]( Vec3 q ) { return q.x >= lo.x && q.y >= lo.y && q.z >= lo.z && q.x <= hi.x && q.y <= hi.y && q.z <= hi.z; };
-                    const Vec3 du = p.axisU * ( p.width * 0.4f ), dv = p.axisV * ( p.height * 0.4f );
-                    const Vec3 probes[ 5 ] = { p.center, p.center + du + dv, p.center + du - dv, p.center - du + dv, p.center - du - dv };
-                    int hits = 0;
-                    for ( const Vec3& q : probes ) hits += inside( q ) ? 1 : 0;
-                    if ( hits >= 3 && hits > bestHits ) { best = int( d ); bestHits = hits; }
-                }
-                p.door = best;
-            }
-            stats.phaseSeconds[ 7 ] = Since( t0 );
 
             // The map file's grid: region per air voxel.
             out.Allocate( v, g.origin, g.nx, g.ny, g.nz );
@@ -1375,25 +1487,76 @@ namespace pbs::soundmap
             stats.solidVoxels = solids;
             stats.peakBytes = uint64_t( g.bricks.size() ) * sizeof( Brick ) + g.airBricks * kBrickVoxels * ( sizeof( uint16_t ) + sizeof( uint32_t ) )
                               + air.size() * sizeof( uint32_t ) * 2 + faces.size() * sizeof( Face );
-            stats.seconds = Since( start );
             out.stats = stats;
+
+            //
+            // 8. Doors in portals (the same linking runs again when a saved bake loads, with the
+            // doors as they are then: SoundMap::LinkDoors).
+            //
+            t0 = std::chrono::steady_clock::now();
+            progress( "doors", 0.95f );
+            out.doors = in.doors;
+            out.LinkDoors();
+            out.stats.phaseSeconds[ 7 ] = Since( t0 );
+            out.stats.seconds = Since( start );
             progress( "done", 1.0f );
             return true;
         }
     }
 
+    void SoundMap::LinkDoors( float coverageMin )
+    {
+        std::vector<uint8_t> linked( doors.size(), 0 );
+        for ( Portal& p : portals )
+        {
+            p.doors.clear();
+            p.door = -1;
+            if ( p.width <= 0.0f || p.height <= 0.0f ) continue;
+            const float halfW = p.width * 0.5f, halfH = p.height * 0.5f;
+            std::vector<std::pair<float, int>> cover;   // (share of the opening covered, door)
+            for ( size_t d = 0; d < doors.size(); d++ )
+            {
+                const Door& door = doors[ d ];
+                const Vec3 c = ( door.mins + door.maxs ) * 0.5f, h = ( door.maxs - door.mins ) * 0.5f;
+                if ( h.x < 0.0f || h.y < 0.0f || h.z < 0.0f ) continue;
+                auto extent = [ & ]( Vec3 ax ) { return std::fabs( h.x * ax.x ) + std::fabs( h.y * ax.y ) + std::fabs( h.z * ax.z ); };
+                const Vec3 rel = c - p.center;
+                // The leaf must lie in the opening's plane (within a voxel), not beside it.
+                if ( std::fabs( Dot( rel, p.normal ) ) > extent( p.normal ) + voxel ) continue;
+                const float cu = Dot( rel, p.axisU ), cv = Dot( rel, p.axisV ), eu = extent( p.axisU ), ev = extent( p.axisV );
+                const float ou = std::min( halfW, cu + eu ) - std::max( -halfW, cu - eu );
+                const float ov = std::min( halfH, cv + ev ) - std::max( -halfH, cv - ev );
+                if ( ou <= 0.0f || ov <= 0.0f ) continue;
+                const float share = ( ou * ov ) / ( p.width * p.height );
+                if ( share >= coverageMin ) cover.push_back( { share, int( d ) } );
+            }
+            // Double doors: two leaves each covering about half the opening are both linked; the
+            // primary is the one that covers most.
+            std::sort( cover.begin(), cover.end(), []( const auto& a, const auto& b ) { return a.first > b.first || ( a.first == b.first && a.second < b.second ); } );
+            for ( const auto& [ share, d ] : cover ) { p.doors.push_back( d ); linked[ size_t( d ) ] = 1; }
+            if ( !p.doors.empty() ) p.door = p.doors.front();
+        }
+        uint32_t n = 0;
+        for ( uint8_t l : linked ) n += l;
+        stats.doorsLinked = n;
+        stats.doorsUnlinked = uint32_t( doors.size() ) - n;
+    }
+
     bool Bake( const BakeInput& in, SoundMap& out, std::string& error )
     {
         if ( !in.world ) { error = "no world"; return false; }
-        float voxel = std::max( 4.0f, in.settings.voxel );
+        const float maxVoxel = std::max( 4.0f, in.settings.maxVoxel );
+        float voxel = std::clamp( in.settings.voxel, 4.0f, maxVoxel );
         for ( ;; )
         {
             out = SoundMap{};
             error.clear();
             if ( BakeAt( in, voxel, out, error ) ) return true;
             if ( error.rfind( "too big", 0 ) != 0 ) return false;
-            voxel *= 1.33f;   // too much air at this size: coarser
-            if ( voxel > in.settings.maxVoxel ) { error = "the map is too big to bake (" + error + ")"; return false; }
+            // Too much air at this size: coarser. The last step lands exactly on maxVoxel, so a map
+            // that fits only at the coarsest size (gm_nihility at 64) still bakes (round 11, C2).
+            if ( voxel >= maxVoxel - 0.01f ) { error = "the map is too big to bake (" + error + ")"; return false; }
+            voxel = std::min( voxel * 1.33f, maxVoxel );
         }
     }
 }

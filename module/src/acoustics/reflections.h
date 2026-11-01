@@ -55,6 +55,11 @@ namespace pbs
         // the map has only sky, the horizon. 0 = off.
         float farEcho = 1.0f;
         float horizon = 1.0f;
+        // Round 11: PBS's own FDN (room_reverb.h) carries the late tail. With 64 bounces Steam
+        // Audio's response runs dry after 0.6-0.7 s in small or hard rooms (a cliff into silence,
+        // endings.md P6); the convolution is kept for the first `transition` seconds (the early
+        // reflections) and the FDN, fed by it, rings on at the room's reverb time.
+        bool lateTail = true;
     };
 
     // Sound finding its way around obstacles (plan A10 "Pathing", experimental in M5): Steam
@@ -118,6 +123,8 @@ namespace pbs
         double maxSimMs = 0.0;
         double lastBuildMs = 0.0;
         float reverbTimes[ 3 ] = { 0, 0, 0 };   // latest RT60 estimate per band (s)
+        float roomTimes[ 3 ] = { 0, 0, 0 };     // Eyring from PBS's own rays around you (0: open air, not measured)
+        float lateTimes[ 3 ] = { 0, 0, 0 };     // what the late tail rings with (s)
         int farTaps = 0;                 // far echo arrivals around the listener
         float farFirst = 0.0f;           // the first one's delay (s)
         float farDb = -120.0f;           // all of them together, dB re the sound
@@ -194,6 +201,14 @@ namespace pbs
 
         ReflectionStats Stats() const;
 
+        // The room around a point by a short diffuse ray walk through the solids (Kuttruff): mean
+        // free path and mean absorption per band (a ray escaping to the sky counts as absorbed),
+        // then Eyring per band. False in the open (most rays escape). Any thread; tests.
+        static bool EstimateRoom( const geo::World& world, const std::vector<AcousticMaterial>& materials, Vec3 at, float eyring[ 3 ] );
+        // The late tail's reverb time per band from Steam Audio's estimate and the room's Eyring time:
+        // Steam's x the shortfall, held between x1 and x1.7 (64 bounces fall 0-40 % short, reverb_rays.md).
+        static void LateTimes( const float steam[ 3 ], const float eyring[ 3 ], bool measured, float out[ 3 ] );
+
         // Sends a unit click into the reverb on the audio thread and measures what comes out:
         // energy in 0-50 ms, 50-200 ms, 200-500 ms, 0.5-1 s, 1-2 s and 2-3 s relative to the
         // click, in dB. Measured where the audio is made, since only one thread may read the
@@ -229,6 +244,16 @@ namespace pbs
         IPLReflectionEffect m_effect = nullptr;
         IPLAmbisonicsDecodeEffect m_decode = nullptr;
         IPLAudioBuffer m_in{}, m_ambi{}, m_out{};
+        // The late tail (round 11). Worker: the room's Eyring time; game thread (Update): the tail's
+        // reverb times and feed; audio thread: the FDN, fed by the convolution's omni channel.
+        RoomReverb m_late;
+        std::vector<float> m_lateIn;
+        std::atomic<float> m_eyring[ 3 ] = { 0.0f, 0.0f, 0.0f };   // 0: open air
+        std::atomic<float> m_lateT60[ 3 ] = { 1.0f, 1.0f, 1.0f };
+        std::atomic<float> m_lateFeed{ 0.0f };                     // amplitude of the convolution into the FDN
+        std::atomic<bool> m_lateOn{ false };
+        float m_lateApplied[ 3 ] = { 0.0f, 0.0f, 0.0f };           // audio thread: the times the FDN has
+        float m_lateFeedApplied = 0.0f;
         FarEcho m_farEcho;
         bool m_farReady = false;
         int m_sampleRate = 48000;

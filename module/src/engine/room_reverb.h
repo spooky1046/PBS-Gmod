@@ -35,6 +35,9 @@ namespace pbs
         void Configure( const float reverbTime[ 3 ], float meanFreePath, uint32_t seed = 1 );
         // Init (when the rate changed) and Configure.
         void Configure( int sampleRate, const float reverbTime[ 3 ], float meanFreePath, uint32_t seed = 1 );
+        // New reverb times for the same lines, keeping what rings (round 11: the late tail without a
+        // sound map follows Steam Audio's estimate several times a second). Allocation-free.
+        void Retune( const float reverbTime[ 3 ] );
         void Reset();
 
         // Adds the reverberated `in` (mono, n samples) to outL/outR (decorrelated).
@@ -46,6 +49,7 @@ namespace pbs
 
     private:
         int NextPrime( int n ) const;
+        void SetGains();   // per-line band gains and the input gain from m_t60 and the line lengths
 
         int m_rate = 0;
         int m_maxLine = 0;

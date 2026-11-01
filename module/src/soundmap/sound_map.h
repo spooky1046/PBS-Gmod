@@ -22,7 +22,7 @@
 
 namespace pbs::soundmap
 {
-    constexpr uint32_t kFormatVersion = 1;
+    constexpr uint32_t kFormatVersion = 2;          // payload layout (2: a space per region); the cache key's kBakeVersion is separate
     constexpr int kBrick = 8;                       // voxels per brick edge
     constexpr int kBrickVoxels = kBrick * kBrick * kBrick;
 
@@ -39,6 +39,9 @@ namespace pbs::soundmap
         float peak = 0.0f;                          // units: the most open point's distance to a wall
         uint32_t voxels = 0;
         bool outdoor = false;
+        // The acoustic space this cell belongs to (round 11): a hallway's stretches share one, so
+        // the whole corridor rings as one room. A plain room is its own space. -1 before it is set.
+        int space = -1;
         std::vector<int> portals;                   // indices into SoundMap::portals
     };
 
@@ -51,7 +54,10 @@ namespace pbs::soundmap
         float width = 0.0f, height = 0.0f;          // units, along axisU and axisV
         float area = 0.0f;                          // m^2
         float saddle = 0.0f;                        // units: the opening's half-width (distance field)
-        int door = -1;                              // index into SoundMap::doors, or -1
+        int door = -1;                              // the leaf that covers most of it (index into SoundMap::doors, or -1); display and back-compat
+        // Every door leaf in this opening (double doors): the opening is as open as its most open
+        // leaf. Linked at load, not stored (LinkDoors), so a door change never forces a re-bake.
+        std::vector<int> doors;
     };
 
     struct Door
@@ -69,6 +75,9 @@ namespace pbs::soundmap
         uint32_t basins = 0;                        // before merging
         uint32_t skyboxes = 0;                      // 3D skyboxes left out
         uint32_t openMerges = 0;                    // rooms joined because their opening was most of their boundary
+        uint32_t spaces = 0;                        // acoustic spaces (a hallway's stretches count as one)
+        uint32_t doorsLinked = 0;                   // doors linked to at least one portal
+        uint32_t doorsUnlinked = 0;                 // doors that fell in no portal (reported, round 11 A6)
         double seconds = 0.0;
         double phaseSeconds[ 8 ] = {};              // air, distance, rooms, merge, split, portals, acoustics, doors
         uint64_t peakBytes = 0;
@@ -99,6 +108,12 @@ namespace pbs::soundmap
         // Building (soundmap/bake.cpp).
         void Allocate( float voxelSize, Vec3 gridOrigin, int sizeX, int sizeY, int sizeZ );
         void SetVoxelRegion( int x, int y, int z, uint16_t id );
+
+        // Link each portal to the door leaves whose closed-pose box covers enough of its plane
+        // (several leaves to one portal; the primary is the one that covers most). `doors` must
+        // already be set. Done at load so a door that spawns open, or changes, never forces a
+        // re-bake. Fills stats.doorsLinked / doorsUnlinked. (soundmap/bake.cpp)
+        void LinkDoors( float coverageMin = 0.25f );
 
         // File payload (cache/cache_file.h wraps it with the checks).
         void Serialize( std::vector<uint8_t>& out ) const;

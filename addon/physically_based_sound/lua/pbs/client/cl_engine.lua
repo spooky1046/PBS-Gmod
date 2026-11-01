@@ -285,12 +285,17 @@ end
 -- PBS's reverb backs off, up to 16 dB, so the two don't stack (test drop 5 feedback). Not for
 -- impacts (a metal object ringing is the object) or speech (a short voice line can read like a
 -- decay). In-game survey of 572 weapon sound files: 110 read as clearly wet (drop6_1).
-local function RecordedReverbFactor( path, opts )
-	if ( !cv.recorded:GetBool() or opts.impactMass or opts.chan == CHAN_VOICE or opts.chan == CHAN_VOICE2 ) then return 1 end
+-- With a sound map (round 11) it goes the other way round: the room's reverb gets the full send
+-- and the file's own tail is shortened instead, up to 18 dB, as far as the room rings (the module
+-- works that out per room, so outdoors the file keeps its echo). Before, a gun indoors lost about
+-- 24 dB of room reverb and its echo ended with the file. Returns the send factor and that gate.
+local function RecordedReverb( path, opts )
+	if ( !cv.recorded:GetBool() or opts.impactMass or opts.chan == CHAN_VOICE or opts.chan == CHAN_VOICE2 ) then return 1, 0 end
 	local lower = string.lower( path )
-	if ( string.find( lower, "^vo/" ) or string.find( lower, "^physics/" ) ) then return 1 end
-	local b = PBS.Sounds.Baked( path ) or 0
-	return 1 - 0.85 * math.Clamp( ( b - 0.2 ) / 0.6, 0, 1 )
+	if ( string.find( lower, "^vo/" ) or string.find( lower, "^physics/" ) ) then return 1, 0 end
+	local wet = math.Clamp( ( ( PBS.Sounds.Baked( path ) or 0 ) - 0.2 ) / 0.6, 0, 1 )
+	if ( PBS.SoundMap and PBS.SoundMap.regions ) then return 1, 18 * wet end
+	return 1 - 0.85 * wet, 0
 end
 
 -- Where PBS hears from (the view, set every frame).
@@ -428,7 +433,8 @@ function Engine.Play( name, pos, vel, opts )
 		lowDb, highDb, send, gain = Engine.ImpactTone( wave, level, opts.impactMass )
 		volume = math.min( 2, volume * gain )
 	end
-	send = send * RecordedReverbFactor( path, opts )
+	local recordedSend, tailGateDb = RecordedReverb( path, opts )
+	send = send * recordedSend
 	-- Very loud sounds fill a room less than their level says (round 8: explosions indoors had too
 	-- much echo): from level 100 down to pbs_reverb_loud at 140.
 	if ( level > 100 ) then send = send * ( 1 - ( 1 - cv.loudReverb:GetFloat() ) * math.Clamp( ( level - 100 ) / 40, 0, 1 ) ) end
@@ -458,7 +464,7 @@ function Engine.Play( name, pos, vel, opts )
 	end
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
 		volume, pitch / 100, level, flags, opts.loop == true, delayed, lowDb, highDb, send, cabinExempt,
-		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip )
+		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip, tailGateDb )
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle
 end
@@ -493,6 +499,17 @@ function Engine.Preload( name )
 	end
 end
 
+-- Whether a sound's file is still being read or decoded (so a first play can wait for PBS a
+-- moment rather than falling back to vanilla at once). False once it is ready, failed or missing.
+function Engine.Pending( name )
+	if ( !PBS.module ) then return false end
+	local wave = PBS.Sounds.Resolve( name, 75, 100, 1 )
+	if ( !isstring( wave ) ) then return false end
+	local path = PBS.Sounds.Parse( wave )
+	local state = PBS.Sounds.Status( path )
+	return state == "reading" or state == "queued"
+end
+
 -- Length and loop information of a loaded sound (nil until it is decoded).
 function Engine.Info( name )
 	if ( !PBS.module ) then return nil end
@@ -519,6 +536,10 @@ end
 -- a frame and swung to the side you move to; test drop 7).
 function Engine.SourcePosition( ent, fallback, channel )
 	if ( !IsValid( ent ) ) then return fallback end
+	-- Out of the PVS (dormant): the entity's GetPos() is a stale networked value, so a nextbot
+	-- that walked out of sight would drag its sounds to where it last updated. Use the event's
+	-- own position and don't follow it (UpdateSounds checks IsDormant too).
+	if ( ent:IsDormant() ) then return fallback, false end
 	-- Voice comes from the mouth, as in the Source SDK (C_BaseFlex::GetSoundSpatialization).
 	if ( channel == CHAN_VOICE or channel == CHAN_VOICE2 ) then
 		local id = ent:LookupAttachment( "mouth" )

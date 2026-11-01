@@ -69,6 +69,7 @@ local function LoadNow( path, entry )
 	local f = file.Open( "sound/" .. path, "rb", "GAME" )
 	if ( !f ) then return false end   -- the queued read reports it
 	local size = f:Size()
+	if ( size <= 0 or size > limit ) then entry.notNow = true end   -- never small enough: don't reopen it every retry (cl_relay holds)
 	if ( size <= 0 or size > limit or nowUsed + size > NOW_FRAME_BUDGET ) then f:Close() return false end
 	local bytes = f:Read( size ) or ""
 	f:Close()
@@ -92,13 +93,24 @@ function Sounds.Get( path, now )
 		if ( now and PBS.module and LoadNow( path, entry ) ) then
 			return entry.state == "ready" and entry.id or nil
 		end
-		readQueue[ #readQueue + 1 ] = path
+		if ( now ) then
+			entry.urgent = true   -- a play wants it now: ahead of the preloads
+			table.insert( readQueue, 1, path )
+		else
+			readQueue[ #readQueue + 1 ] = path
+		end
 		return nil
 	end
 	-- Preloaded but still waiting in the queue (a relayed sound arrives with its registration,
 	-- which preloads it): decode it now instead of missing this play (impact test, 2026-10-12).
-	if ( entry.state == "reading" and now and PBS.module and !( reading and reading.path == path ) and LoadNow( path, entry ) ) then
+	if ( entry.state == "reading" and now and !entry.notNow and PBS.module and !( reading and reading.path == path ) and LoadNow( path, entry ) ) then
 		table.RemoveByValue( readQueue, path )
+	end
+	-- A play is waiting for this file (cl_relay holds a first play up to 0.3 s): read it before
+	-- the preloads queued ahead of it. Once per file.
+	if ( entry.state == "reading" and now and !entry.urgent and !( reading and reading.path == path ) ) then
+		entry.urgent = true
+		if ( table.RemoveByValue( readQueue, path ) ) then table.insert( readQueue, 1, path ) end
 	end
 	if ( entry.state == "queued" and PBS.module ) then
 		local state, err = PBS.module.SoundState( entry.id )

@@ -26,13 +26,6 @@ end
 -- in every session, so a saved sound map finds its doors again.
 SoundMap.serverDoors = SoundMap.serverDoors or nil   -- { { id, class, mins, maxs }, ... }
 SoundMap.doorStates = SoundMap.doorStates or {}      -- [id] = how open, 0 .. 1
-net.Receive( "pbs_doorlist", function()
-	if ( net.ReadBool() or !SoundMap.serverDoors ) then SoundMap.serverDoors = {} end
-	for i = 1, net.ReadUInt( 16 ) do
-		SoundMap.serverDoors[ #SoundMap.serverDoors + 1 ] = { id = net.ReadUInt( 32 ), class = net.ReadString(), mins = net.ReadVector(), maxs = net.ReadVector() }
-	end
-end )
-
 local function Doors()
 	local doors = {}
 	for _, d in ipairs( SoundMap.serverDoors or {} ) do
@@ -41,15 +34,44 @@ local function Doors()
 	return doors
 end
 
+net.Receive( "pbs_doorlist", function()
+	if ( net.ReadBool() or !SoundMap.serverDoors ) then SoundMap.serverDoors = {} end
+	for i = 1, net.ReadUInt( 16 ) do
+		SoundMap.serverDoors[ #SoundMap.serverDoors + 1 ] = { id = net.ReadUInt( 32 ), class = net.ReadString(), mins = net.ReadVector(), maxs = net.ReadVector() }
+	end
+	-- The list comes in parts: once it has settled, a map already loaded links these doors.
+	timer.Create( "pbs_soundmap_relink", 0.5, 1, function()
+		if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
+		if ( PBS.module.SoundMapStatus() == "ready" and SoundMap.regions ) then SoundMap.Load() end
+	end )
+end )
+
+-- Where people are (the players): the module never takes a box that holds one for the 3D skybox
+-- (gm_flatgrass, round 11). Static props are seeds too, and a skybox is full of them.
+local function People()
+	local people = {}
+	for _, ply in ipairs( player.GetAll() ) do
+		if ( IsValid( ply ) ) then
+			local p = ply:EyePos()
+			people[ #people + 1 ] = p.x people[ #people + 1 ] = p.y people[ #people + 1 ] = p.z
+		end
+	end
+	return people
+end
+
 function SoundMap.Bake()
 	if ( !PBS.module or !PBS.module.SoundMapBake ) then return false, "no module" end
 	if ( !SoundMap.serverDoors ) then return false, "the server hasn't sent the map's doors yet" end
-	return PBS.module.SoundMapBake( { voxel = VOXEL[ cv.quality:GetInt() ] or 24, seeds = Seeds(), doors = Doors() } )
+	return PBS.module.SoundMapBake( { voxel = VOXEL[ cv.quality:GetInt() ] or 24, seeds = Seeds(), people = People(), doors = Doors() } )
 end
 
 function SoundMap.Load()
 	if ( !PBS.module or !PBS.module.SoundMapLoad ) then return false, "no module" end
-	local ok, err = PBS.module.SoundMapLoad()
+	-- The module links the doors to their doorways now, with the doors as the server lists them
+	-- this session (closed pose, sv_doors.lua): a door change never needs a new bake (round 11).
+	-- Before the list has come, the bake's own doors are used, and the load runs again once it has.
+	local ok, err = PBS.module.SoundMapLoad( SoundMap.serverDoors and { doors = Doors() } or nil )
+	SoundMap.loadedWithDoors = ok and SoundMap.serverDoors != nil
 	-- Doors linked again too (each sends its state anew: the module starts a loaded map all open).
 	if ( ok ) then SoundMap.Refresh() SoundMap.LinkDoors() end
 	return ok, err
@@ -128,20 +150,34 @@ PBS.Hook( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, s
 	if ( depth or sky or !cv.show:GetBool() or !SoundMap.portals ) then return end
 	local eye = EyePos()
 	local here = PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z )
+	local regions = SoundMap.regions
+	local space = here and regions and regions[ here ] and regions[ here ].space
 	render.SetColorMaterial()
 	for _, p in ipairs( SoundMap.portals ) do
 		local c = V( p.center )
 		if ( c:DistToSqr( eye ) < 3000 * 3000 ) then
 			local u, v = V( p.u ) * ( p.width * 0.5 ), V( p.v ) * ( p.height * 0.5 )
-			local col = p.door and Color( 255, 160, 40, 70 ) or ( ( p.a == here or p.b == here ) and Color( 60, 255, 120, 70 ) or Color( 80, 160, 255, 50 ) )
-			render.DrawQuad( c - u - v, c + u - v, c + u + v, c - u + v, col )
-			render.DrawQuad( c - u + v, c + u + v, c + u - v, c - u - v, col )
-			render.DrawLine( c, c + V( p.normal ) * 24, Color( 255, 255, 255 ), false )
+			if ( p.joint ) then
+				-- A joint between cells of one space (a hallway's stretches): a thin outline in the
+				-- space's colour, not a doorway.
+				local col = regions and regions[ p.a ] and RoomColor( regions[ p.a ].space ) or color_white
+				render.DrawLine( c - u - v, c + u - v, col, false )
+				render.DrawLine( c + u - v, c + u + v, col, false )
+				render.DrawLine( c + u + v, c - u + v, col, false )
+				render.DrawLine( c - u + v, c - u - v, col, false )
+			else
+				local col = p.door and Color( 255, 160, 40, 70 ) or ( ( p.a == here or p.b == here ) and Color( 60, 255, 120, 70 ) or Color( 80, 160, 255, 50 ) )
+				render.DrawQuad( c - u - v, c + u - v, c + u + v, c - u + v, col )
+				render.DrawQuad( c - u + v, c + u + v, c + u - v, c - u - v, col )
+				render.DrawLine( c, c + V( p.normal ) * 24, Color( 255, 255, 255 ), false )
+			end
 		end
 	end
-	if ( here and SoundMap.regions and SoundMap.regions[ here ] ) then
-		local r = SoundMap.regions[ here ]
-		render.DrawWireframeBox( vector_origin, angle_zero, V( r.mins ), V( r.maxs ), RoomColor( here ), true )
+	-- The space you are in, in one colour: every cell of it (a whole hallway).
+	if ( space ) then
+		for _, r in ipairs( regions ) do
+			if ( r.space == space ) then render.DrawWireframeBox( vector_origin, angle_zero, V( r.mins ), V( r.maxs ), RoomColor( space ), true ) end
+		end
 	end
 end )
 
@@ -152,13 +188,21 @@ PBS.Hook( "HUDPaint", "pbs_show_rooms", function()
 	if ( err != "" ) then lines[ #lines + 1 ] = "  " .. err end
 	local info = SoundMap.info
 	if ( info ) then
-		lines[ #lines + 1 ] = string.format( "  %d rooms (%d outdoors), %d portals (%d with doors), %.0f-unit cubes, baked in %.1f s", info.regions, info.outdoorRegions, info.portals, info.portalsWithDoors, info.voxel, info.seconds )
+		lines[ #lines + 1 ] = string.format( "  %d rooms in %d spaces (%d outdoors), %d portals (%d with doors), %.0f-unit cubes, baked in %.1f s", info.regions, info.spaces or info.regions, info.outdoorRegions, info.portals, info.portalsWithDoors, info.voxel, info.seconds )
+		if ( info.doors and info.doors > 0 ) then
+			lines[ #lines + 1 ] = string.format( "  doors: %d of %d linked to a doorway%s", info.doorsLinked or 0, info.doors, ( info.doorsUnlinked or 0 ) > 0 and string.format( " (%d in no doorway)", info.doorsUnlinked ) or "" )
+		end
 	end
 	local eye = EyePos()
 	local here = PBS.module and PBS.module.SoundMapRegionAt and PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z )
 	if ( here and SoundMap.regions and SoundMap.regions[ here ] ) then
 		local r = SoundMap.regions[ here ]
-		lines[ #lines + 1 ] = string.format( "  You are in room %d: %.0f m3, reverb %.2f / %.2f / %.2f s%s, %d portals", here, r.volume, r.rt60[ 1 ], r.rt60[ 2 ], r.rt60[ 3 ], r.outdoor and ", outdoors" or "", #r.portals )
+		local parts, volume = 0, 0
+		for _, o in ipairs( SoundMap.regions ) do
+			if ( o.space == r.space ) then parts = parts + 1 volume = volume + o.volume end
+		end
+		lines[ #lines + 1 ] = string.format( "  You are in room %d: %.0f m3%s, reverb %.2f / %.2f / %.2f s%s, %d portals", here, volume,
+			parts > 1 and string.format( " (hallway, %d parts)", parts ) or "", r.rt60[ 1 ], r.rt60[ 2 ], r.rt60[ 3 ], r.outdoor and ", outdoors" or "", #r.portals )
 	end
 	for i, line in ipairs( lines ) do
 		draw.SimpleTextOutlined( line, "DermaDefaultBold", 20, ScrH() * 0.5 + i * 16, Color( 255, 255, 255 ), TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP, 1, Color( 0, 0, 0 ) )

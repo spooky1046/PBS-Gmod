@@ -9,12 +9,16 @@
 //    each level, as in Turecki 2016, so flat corridors don't split at random).
 //  4 Merge: two neighbouring basins stay apart only where they meet in a narrow place: a doorway
 //    (opening at most doorwayRatio of the smaller room's clearance). Then corridors are cut out of
-//    rooms by thickness (the widest disc of air each voxel sits in).
+//    rooms by thickness (the widest disc of air each voxel sits in), across watershed rooms where
+//    both sides are thin (a hallway drains into the rooms at both ends, but is one corridor).
 //  5 Split: long corridors (tubes) become stretches of segmentM, so a path along a winding
 //    corridor follows it.
 //  6 Portals: where two rooms touch; each connected patch is one portal, with its size and facing.
-//  7 Acoustics: per room volume, surfaces by material, openings, reverb time (Eyring) per band.
-//  8 Doors: doors, windows and breakables whose bounds hold most of a portal are linked to it.
+//  7 Acoustics: thin cells that meet over their full cross-section form one acoustic space (a
+//    hallway's stretches); per space volume, surfaces by material, openings (not its own joints),
+//    reverb time (Eyring) per band, shared by all its cells.
+//  8 Doors: door leaves whose closed-pose box covers enough of a portal's plane are linked to it
+//    (several per portal); done again at every load (SoundMap::LinkDoors).
 //
 // Runs on the calling thread (the module runs it on a low-priority worker); cancellable.
 
@@ -52,7 +56,7 @@ namespace pbs::soundmap
         float tubeMinLengthM = 14.0f;
         float tubeMaxCrossM2 = 40.0f;
         float segmentM = 8.0f;
-        uint64_t maxAirVoxels = 40000000;    // more: the bake retries with larger voxels
+        uint64_t maxAirVoxels = 40000000;    // more: the bake retries with larger voxels (x1.33, the last try exactly maxVoxel)
         float maxVoxel = 64.0f;
     };
 
@@ -61,8 +65,13 @@ namespace pbs::soundmap
         const geo::World* world = nullptr;
         std::vector<AcousticMaterial> materials;   // world.surfaceMaterial indexes these
         std::vector<Vec3> seeds;                   // spawn points, entities: where people can be
-        // The 3D skybox's camera (sky_camera): the box of sky walls around it is left out (it is
-        // scenery seen from afar, often as big as the map; no one can be in it).
+        // Where people really are: spawn points, players. Seeds also hold static props, and a 3D
+        // skybox is full of those (scale models), so only these tell the play area from a skybox.
+        std::vector<Vec3> people;
+        // The 3D skybox's camera (sky_camera): the sealed space around it (found by a coarse flood)
+        // is left out: it is scenery seen from afar, no one can be in it. A box that holds one of
+        // `people` (or, with none given, every seed) is the play area, not a skybox, and is never
+        // left out (gm_flatgrass).
         std::vector<Vec3> skyCameras;
         std::vector<Door> doors;
         BakeSettings settings;

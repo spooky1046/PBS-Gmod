@@ -279,12 +279,13 @@ namespace pbs
         out.frames = int64_t( samples.size() / channels );
         out.samples = std::move( samples );
         ReadLoopPoints( bytes, m_sampleRate, out );
-        out.bakedReverb = BakedReverb( out, m_sampleRate );
+        out.bakedReverb = BakedReverb( out, m_sampleRate, &out.tailStart );
         return true;
     }
 
-    float BakedReverb( const SoundData& d, int sampleRate )
+    float BakedReverb( const SoundData& d, int sampleRate, int64_t* tailStart )
     {
+        if ( tailStart ) *tailStart = -1;
         if ( d.Loops() || d.channels <= 0 ) return 0.0f;
         const int64_t frame = std::max( 1, sampleRate / 100 );   // 10 ms
         const int64_t count = d.frames / frame;
@@ -329,7 +330,9 @@ namespace pbs
         // A sustained sound (a held note, a word) stays level, then stops; a tail keeps falling.
         if ( at300 > at100 - 6.0f ) return 0.0f;
         if ( peak + 60 < count && smooth( peak + 60 ) > at300 - 3.0f ) return 0.0f;
-        return std::clamp( ( at300 + 38.0f ) / 18.0f, 0.0f, 1.0f );
+        const float wet = std::clamp( ( at300 + 38.0f ) / 18.0f, 0.0f, 1.0f );
+        if ( tailStart && wet > 0.0f ) *tailStart = ( peak + 10 ) * frame;
+        return wet;
     }
 
     namespace
@@ -339,6 +342,11 @@ namespace pbs
 
     // Source loops a WAV when it has a loop: a 'smpl' chunk loop (start and end), or a 'cue '
     // point, which loops from the cue to the end of the file. MP3s never loop.
+    //
+    // A 'smpl' loop only counts when its dwType is 0, 1 or 2 (forward / alternating / backward,
+    // the types Source understands). FL Studio exports a whole-file loop of type 0x400 on one-shot
+    // samples (Nosey's and Bon's footsteps, Bon_kill.wav); that is an editor marker, not a Source
+    // loop, so it is ignored. Keep this in step with sh_rules.lua WaveLoops.
     void ReadLoopPoints( const std::vector<uint8_t>& bytes, int outputRate, SoundData& out )
     {
         const size_t n = bytes.size();
@@ -359,8 +367,12 @@ namespace pbs
                 cueStart = int64_t( U32( body + 4 + 20 ) );   // first cue point's sample offset
             else if ( std::memcmp( id, "smpl", 4 ) == 0 && size >= 36 + 24 && avail >= 36 + 24 && U32( body + 28 ) > 0 )
             {
-                smplStart = int64_t( U32( body + 36 + 8 ) );
-                smplEnd = int64_t( U32( body + 36 + 12 ) );
+                const uint32_t loopType = U32( body + 36 + 4 );   // first loop's dwType
+                if ( loopType <= 2 )   // 0/1/2 are Source loops; FL Studio's 0x400 marker is ignored
+                {
+                    smplStart = int64_t( U32( body + 36 + 8 ) );
+                    smplEnd = int64_t( U32( body + 36 + 12 ) );
+                }
             }
             pos += 8 + size + ( size & 1 );
         }

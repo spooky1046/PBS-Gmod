@@ -8,6 +8,8 @@
 #include "engine/room_reverb.h"
 #include "engine/engine.h"
 #include "engine/sound_bank.h"
+#include "engine/distance.h"
+#include "acoustics/occlusion.h"
 #include "geometry/bsp.h"
 
 #include <atomic>
@@ -347,7 +349,13 @@ namespace
         std::printf( "    in sight: total %.1f/%.1f/%.1f dB, initial %.1f/%.1f/%.1f; round the corner: total %.1f/%.1f/%.1f, initial %.1f/%.1f/%.1f\n",
             los.total[ 0 ], los.total[ 1 ], los.total[ 2 ], los.initial[ 0 ], los.initial[ 1 ], los.initial[ 2 ],
             round.total[ 0 ], round.total[ 1 ], round.total[ 2 ], round.initial[ 0 ], round.initial[ 1 ], round.initial[ 2 ] );
-        Check( drop >= 0.5 && drop <= 8.0, Fmt( "20 m round one corner of a concrete hallway is %.1f dB quieter than in sight (almost as loud)", drop ) );
+        // Round 11 (A1, corners.md F9): both corridors are sealed concrete (alpha 0.05) and each is one
+        // acoustic space, so the reverberant field (16 pi / A, about +4 dB here, ~30 dB over the direct
+        // sound at 20 m) is the same in sight and round the corner: the total may not drop at all
+        // (it dropped 2.9 dB before only because every 8 m cut counted as an open window). The first
+        // sound must still be quieter round the corner.
+        Check( drop >= -0.5 && drop <= 8.0 && los.initial[ 1 ] - round.initial[ 1 ] >= 1.0,
+            Fmt( "20 m round one corner of a concrete hallway is %.1f dB quieter than in sight (almost as loud), its first sound %.1f dB quieter", drop, los.initial[ 1 ] - round.initial[ 1 ] ) );
         Check( dull >= 6.0, Fmt( "and duller: its first sound loses %.1f dB more treble than bass", dull ) );
     }
 
@@ -675,11 +683,183 @@ namespace
             const double measured = 10.0 * std::log10( std::max( 1e-20, wet ) / std::max( 1e-20, dry ) );
             std::printf( "    room %.0f m3, T60 %.2f s: reverb %.1f dB against the direct sound (expected %.1f)\n", m->regions[ size_t( room ) ].volume, m->regions[ size_t( room ) ].reverbTime[ 1 ], measured, expected );
             Check( std::fabs( measured - expected ) < 3.0, Fmt( "the room's reverb is %.1f dB against the direct sound (statistical room acoustics: %.1f)", measured, expected ) );
+
+            // Round 11: a shot with its own recorded echo (a 1.5 s tail) in this ringing room: with
+            // the gate its recorded tail is shortened (the dry sound's energy after the onset falls)
+            // while the room's reverb is untouched.
+            const int rate = rig.engine.SampleRate();
+            SoundData wetShot;
+            wetShot.channels = 1;
+            wetShot.frames = int64_t( rate ) * 2;
+            wetShot.samples.resize( size_t( wetShot.frames ) );
+            std::mt19937 rng( 7 );
+            std::uniform_real_distribution<float> u( -1.0f, 1.0f );
+            for ( int64_t i = 0; i < wetShot.frames; i++ )
+            {
+                const float t = float( i ) / float( rate );
+                wetShot.samples[ size_t( i ) ] = u( rng ) * ( t < 0.02f ? 0.8f : 0.2f * std::pow( 10.0f, -3.0f * ( t - 0.02f ) / 1.5f ) );
+            }
+            wetShot.bakedReverb = BakedReverb( wetShot, rate, &wetShot.tailStart );
+            const SoundId shotId = rig.engine.Sounds().AddMade( "wet_shot", std::move( wetShot ) );
+            // The recorded tail measured from 0.4 s on (the gate is fully in by then), the room's
+            // reverb over the whole shot; each shot starts in silence (the room's tail of the noise
+            // above, and of the previous shot, has died away).
+            auto shoot = [ & ]( float gateDb, double* lateDry, double* wetOut )
+            {
+                ListenerState l;
+                l.position = { 150, 200, 64 };
+                rig.engine.SetListener( l );
+                for ( int i = 0; i < 4; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+                rig.Render( 6.0f );
+                PlayParams p;
+                p.sound = shotId;
+                p.position = { 450, 200, 64 };
+                p.tailGateDb = gateDb;
+                double a[ 5 ], mid[ 5 ], b[ 5 ];
+                rig.engine.Meter( a );
+                rig.engine.Play( p );
+                for ( int i = 0; i < 8; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+                rig.engine.Meter( mid );
+                for ( int i = 0; i < 40; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) ); }
+                rig.engine.Meter( b );
+                *lateDry = ( b[ 0 ] - mid[ 0 ] ) + ( b[ 1 ] - mid[ 1 ] );
+                *wetOut = ( b[ 2 ] - a[ 2 ] ) + ( b[ 3 ] - a[ 3 ] );
+            };
+            double dryKept, wetKept, dryGated, wetGated;
+            shoot( 0.0f, &dryKept, &wetKept );
+            shoot( 18.0f, &dryGated, &wetGated );
+            const double dryDrop = 10.0 * std::log10( std::max( 1e-20, dryKept ) / std::max( 1e-20, dryGated ) );
+            const double wetChange = 10.0 * std::log10( std::max( 1e-20, wetGated ) / std::max( 1e-20, wetKept ) );
+            const int shotRoom = m->RegionAt( { 450, 200, 64 } );
+            std::printf( "    recorded echo, gate 18 dB, room T60 %.2f s: its tail after 0.4 s %.1f dB quieter, the room's reverb %+.1f dB\n",
+                shotRoom >= 0 ? m->regions[ size_t( shotRoom ) ].reverbTime[ 1 ] : 0.0f, dryDrop, wetChange );
+            Check( dryDrop > 6.0 && std::fabs( wetChange ) < 1.5, Fmt( "a recorded echo in a ringing room is shortened (%.1f dB quieter after 0.4 s) and the room's reverb stays (%+.1f dB)", dryDrop, wetChange ) );
         }
 
         rig.engine.SetSoundMap( nullptr );
         rig.Render( 0.1f );
         Check( !rig.engine.Stats().soundMap, "and without a sound map it plays on as before" );
+        rig.engine.Shutdown();
+    }
+
+    // Round 11, stage 4: one coherent direction per sound (reports/raw/r11/directions.md section 4,
+    // its scenes S2 from the probe in reports/raw/r11/scratch_directions).
+    void TestDirections()
+    {
+        std::printf( "directions (one coherent direction per sound)\n" );
+
+        // Two doorways between the same two rooms (S2).
+        Scene s( 0.15f );
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 40, 144 } );
+        s.Add( { 400, 88, 0 }, { 416, 312, 144 } );
+        s.Add( { 400, 360, 0 }, { 416, 400, 144 } );
+        s.Add( { 400, 40, 96 }, { 416, 88, 144 } );
+        s.Add( { 400, 312, 96 }, { 416, 360, 144 } );
+        auto m = std::make_shared<SoundMap>();
+        s.Bake( *m, { { 200, 200, 64 } } );
+        {
+            Propagator prop( *m );
+            const Propagation p = prop.Compute( { 650, 200, 64 }, { 150, 200, 64 } );
+            bool vias = p.wayCount == 2;
+            for ( int w = 0; w < p.wayCount; w++ )
+            {
+                const Vec3 d = p.ways[ w ].via - p.ways[ w ].from;
+                vias = vias && Dot( d, d ) > 1.0f && p.ways[ w ].entryHalfWidth >= 48.0f && p.ways[ w ].via.x < 400.0f;
+            }
+            Check( vias, Fmt( "each way knows the point it comes through its doorway from (%d ways, via x %.0f / %.0f)", p.wayCount,
+                p.wayCount > 0 ? p.ways[ 0 ].via.x : 0.0f, p.wayCount > 1 ? p.ways[ 1 ].via.x : 0.0f ) );
+
+            // A listener stepping through a doorway: the room changes after 2 passes, at once a
+            // voxel deep, and stays put while it stands in the opening's plane.
+            const int a = m->RegionAt( { 300, 64, 64 } ), b = m->RegionAt( { 600, 64, 64 } );
+            Vec3 step{ 380, 64, 64 };   // the first point through the doorway that is the next room
+            while ( step.x < 480.0f && m->RegionAt( step ) != b ) step.x += 2.0f;
+            Propagator::RegionHold hold;
+            const int r0 = prop.HoldRegion( { 380, 64, 64 }, hold );
+            const int r1 = prop.HoldRegion( step, hold );
+            const int r2 = prop.HoldRegion( step, hold );
+            Propagator::RegionHold far;
+            prop.HoldRegion( { 300, 64, 64 }, far );
+            const int r3 = prop.HoldRegion( { 600, 64, 64 }, far );
+            const Propagation held = prop.Compute( step, { 150, 200, 64 }, r1, -1 );
+            Check( a != b && r0 == a && r1 == a && r2 == b && r3 == b && held.listenerRegion == a,
+                Fmt( "a room change counts after 2 passes or a voxel deep (rooms %d/%d at x %.0f: %d, %d, %d; deep %d)", a, b, step.x, r0, r1, r2, r3 ) );
+        }
+
+        EngineRig rig;
+        if ( !rig.Start() ) { Check( false, "engine starts" ); return; }
+        rig.Use( s, m );
+        auto listen = [ & ]( Vec3 at )
+        {
+            ListenerState l;
+            l.position = at;
+            l.forward = { 1, 0, 0 };
+            l.up = { 0, 0, 1 };
+            rig.engine.SetListener( l );
+        };
+        auto play = [ & ]( Vec3 at )
+        {
+            PlayParams p;
+            p.sound = rig.noise;
+            p.position = at;
+            p.loop = true;
+            p.level = 75;
+            return rig.engine.Play( p );
+        };
+        auto db = []( double e ) { return 10.0 * std::log10( std::max( 1e-20, e ) ); };
+
+        // Midway between the doorways, the source behind the wall's middle: symmetric, so centred
+        // (it was 4.1 dB toward one door, all of both ways' energy played from the first).
+        {
+            listen( { 650, 200, 64 } );
+            for ( int i = 0; i < 4; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+            const VoiceHandle h = play( { 150, 200, 64 } );
+            for ( int i = 0; i < 40; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+            double e0[ 4 ], e1[ 4 ];
+            float occ = 0.0f;
+            bool pathing = false;
+            rig.engine.VoiceEnergy( h, e0, occ, pathing );
+            for ( int i = 0; i < 20; i++ ) { rig.Render( 0.075f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+            rig.engine.VoiceEnergy( h, e1, occ, pathing );
+            rig.engine.Stop( h, 0.0f );
+            rig.Render( 0.3f );
+            const double lr = db( e1[ 1 ] - e0[ 1 ] ) - db( e1[ 0 ] - e0[ 0 ] );
+            const double apart = db( ( e1[ 2 ] - e0[ 2 ] ) + ( e1[ 3 ] - e0[ 3 ] ) ) - db( ( e1[ 0 ] - e0[ 0 ] ) + ( e1[ 1 ] - e0[ 1 ] ) );
+            std::printf( "    two doorways, symmetric: R-L %+.1f dB; a separate way render %.0f dB under the one dry render\n", lr, apart );
+            Check( std::fabs( lr ) <= 1.5, Fmt( "two doorways either side of you, the sound behind the wall's middle is centred: R-L %+.1f dB (at most 1.5)", lr ) );
+            Check( apart < -100.0, Fmt( "the ways are part of the one dry render, not a second one (%.0f dB)", apart ) );
+        }
+
+        // Walking along the wall past both doorways at 200 u/s: no step of the dry sound's balance
+        // over 3 dB in 0.1 s (it was 4.8 dB, the way swapping doors at the centre line).
+        {
+            listen( { 600, 20, 64 } );
+            for ( int i = 0; i < 4; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+            const VoiceHandle h = play( { 150, 200, 64 } );
+            for ( int i = 0; i < 30; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 15 ) ); }
+            double prev[ 4 ], now[ 4 ];
+            float occ = 0.0f;
+            bool pathing = false;
+            rig.engine.VoiceEnergy( h, prev, occ, pathing );
+            std::vector<double> lrs;
+            for ( int step = 0; step <= 36; step++ )
+            {
+                listen( { 600, 20.0f + 10.0f * float( step ), 64 } );
+                rig.Render( 0.05f );
+                std::this_thread::sleep_for( std::chrono::milliseconds( 25 ) );
+                rig.engine.VoiceEnergy( h, now, occ, pathing );
+                lrs.push_back( db( now[ 1 ] - prev[ 1 ] ) - db( now[ 0 ] - prev[ 0 ] ) );
+                std::copy( now, now + 4, prev );
+            }
+            rig.engine.Stop( h, 0.0f );
+            rig.Render( 0.3f );
+            double worst = 0.0;
+            for ( size_t i = 2; i < lrs.size(); i++ ) worst = std::max( worst, std::fabs( lrs[ i ] - lrs[ i - 2 ] ) );
+            std::printf( "    walking past both doorways: R-L %+.1f .. %+.1f .. %+.1f dB, biggest change %.1f dB per 0.1 s\n", lrs.front(), lrs[ lrs.size() / 2 ], lrs.back(), worst );
+            Check( worst <= 3.0, Fmt( "walking past two doorways the sound turns smoothly: at most %.1f dB of balance change per 0.1 s (3)", worst ) );
+            Check( lrs.front() < -1.0 && lrs.back() > 1.0, Fmt( "and it ends on the near doorway's side each time: R-L %+.1f at the start (left), %+.1f at the end (right)", lrs.front(), lrs.back() ) );
+        }
         rig.engine.Shutdown();
     }
 
@@ -837,6 +1017,7 @@ namespace
         in.world = world.get();
         in.materials = materials;
         in.seeds = seeds;
+        for ( const Vec3& p : bsp.spawnPoints ) in.people.push_back( p + Vec3{ 0, 0, 40 } );
         in.skyCameras = bsp.skyCameras;
         in.settings.voxel = voxel;
         std::string lastStep;
@@ -853,6 +1034,9 @@ namespace
             if ( r.reverbTime[ 1 ] > 3.0f ) ringing++;
         }
         std::printf( "  %d rooms outdoors, %d ringing over 3 s\n", outdoor, ringing );
+        std::printf( "  %zu rooms in %u spaces, %zu portals, %.0f-unit cubes, %llu air cubes, bake %.1f s (phases %.2f/%.2f/%.2f/%.2f/%.2f/%.2f/%.2f/%.3f)\n", m.regions.size(), m.stats.spaces, m.portals.size(), m.stats.voxelSize,
+            (unsigned long long)m.stats.airVoxels, m.stats.seconds, m.stats.phaseSeconds[ 0 ], m.stats.phaseSeconds[ 1 ], m.stats.phaseSeconds[ 2 ], m.stats.phaseSeconds[ 3 ], m.stats.phaseSeconds[ 4 ],
+            m.stats.phaseSeconds[ 5 ], m.stats.phaseSeconds[ 6 ], m.stats.phaseSeconds[ 7 ] );
         if ( ok ) Describe( m );
         return ok ? 0 : 1;
     }
@@ -1090,14 +1274,718 @@ namespace
     }
 }
 
+namespace
+{
+    // --- Round 11 bake: scenes (reports/raw/r11/scratch_bake/scenes.cpp, baking.md), doors, skybox,
+    // the retry ladder, RegionAt, file checks. --------------------------------------------------
+
+    // Two 400 x 400 x 176 rooms joined by a hallway 96 wide, 128 high and `len` long, with
+    // `sideRooms` 256 x 256 side rooms off it through 48 x 96 doorways.
+    void HallwayScene( Scene& t, float len, int sideRooms )
+    {
+        const float x0 = 416, x1 = 416 + len;
+        auto room = [ & ]( float a, float b, bool hallOnRight )
+        {
+            t.Add( { a - 16, -16, -16 }, { b + 16, 416, 0 } );
+            t.Add( { a - 16, -16, 176 }, { b + 16, 416, 192 } );
+            t.Add( { a - 16, -16, 0 }, { b + 16, 0, 176 } );
+            t.Add( { a - 16, 400, 0 }, { b + 16, 416, 176 } );
+            const float wx = hallOnRight ? b : a - 16, ox = hallOnRight ? a - 16 : b;
+            t.Add( { ox, 0, 0 }, { ox + 16, 400, 176 } );
+            t.Add( { wx, 0, 0 }, { wx + 16, 152, 176 } );
+            t.Add( { wx, 248, 0 }, { wx + 16, 400, 176 } );
+            t.Add( { wx, 152, 128 }, { wx + 16, 248, 176 } );
+        };
+        room( 0, 400, true );
+        room( x1 + 16, x1 + 416, false );
+        t.Add( { x0, 136, -16 }, { x1, 264, 0 } );
+        t.Add( { x0, 136, 128 }, { x1, 264, 144 } );
+        t.Add( { x0, 136, 0 }, { x1, 152, 128 } );
+        float at = x0;
+        for ( int k = 0; k < sideRooms; k++ )
+        {
+            const float dx = x0 + ( k + 0.5f ) * len / float( sideRooms );
+            t.Add( { at, 248, 0 }, { dx - 24, 264, 128 } );
+            t.Add( { dx - 24, 248, 96 }, { dx + 24, 264, 128 } );
+            at = dx + 24;
+            t.Add( { dx - 144, 264, -16 }, { dx + 144, 536, 0 } );
+            t.Add( { dx - 144, 264, 128 }, { dx + 144, 536, 144 } );
+            t.Add( { dx - 144, 520, 0 }, { dx + 144, 536, 128 } );
+            t.Add( { dx - 144, 264, 0 }, { dx - 128, 520, 128 } );
+            t.Add( { dx + 128, 264, 0 }, { dx + 144, 520, 128 } );
+            t.Add( { dx - 128, 248, 0 }, { dx - 24, 264, 128 } );
+            t.Add( { dx + 24, 248, 0 }, { dx + 128, 264, 128 } );
+        }
+        t.Add( { at, 248, 0 }, { x1, 264, 128 } );
+    }
+
+    // A1: a hallway is one acoustic space. The 41 m hallway rang 0.22-0.32 s as 6 pieces; as one
+    // space it should ring between its measured halves (0.67 s) and one Eyring box (0.76 s).
+    void TestHallwaySpace()
+    {
+        std::puts( "a 41 m hallway is one space (round 11, A1)" );
+        // Before (round 10 bake, scenes.exe): 6 pieces ringing 0.19-0.33 s at every cube size.
+        // The bake's own cubes make this 96 x 128 hallway about a third larger than it is (the same
+        // 440 m3 the old halves had at 24), so as one box it rings a little over the 0.76 s of the
+        // true box; the bound allows for that.
+        const std::pair<float, int> cases[] = { { 16.0f, 0 }, { 24.0f, 0 }, { 32.0f, 0 }, { 24.0f, 5 } };
+        for ( const auto& [ voxel, sideRooms ] : cases )
+        {
+            Scene t( 0.1f );
+            const float len = 1600, x0 = 416, x1 = 416 + len;
+            HallwayScene( t, len, sideRooms );
+            BakeSettings set;
+            set.voxel = voxel;
+            set.maxVoxel = voxel;
+            SoundMap m;
+            const bool ok = t.Bake( m, { { 200, 200, 64 }, { x1 + 216, 200, 64 } }, {}, set );
+            std::vector<int> cells;
+            for ( size_t i = 0; i < m.regions.size(); i++ )
+            {
+                const Region& r = m.regions[ i ];
+                if ( r.centroid.x >= x0 - 8 && r.centroid.x <= x1 + 8 && r.centroid.y >= 152 && r.centroid.y <= 248 && r.centroid.z <= 128 ) cells.push_back( int( i ) );
+            }
+            std::sort( cells.begin(), cells.end(), [ & ]( int a, int b ) { return m.regions[ size_t( a ) ].centroid.x < m.regions[ size_t( b ) ].centroid.x; } );
+            const int endA = m.RegionAt( { 200, 200, 64 } ), endB = m.RegionAt( { x1 + 216, 200, 64 } );
+            bool oneSpace = !cells.empty(), endsApart = endA >= 0 && endB >= 0;
+            float rtMin = 1e9f, rtMax = 0.0f;
+            for ( int c : cells )
+            {
+                const Region& r = m.regions[ size_t( c ) ];
+                oneSpace = oneSpace && r.space == m.regions[ size_t( cells[ 0 ] ) ].space;
+                rtMin = std::min( rtMin, r.reverbTime[ 1 ] );
+                rtMax = std::max( rtMax, r.reverbTime[ 1 ] );
+                if ( endA >= 0 ) endsApart = endsApart && r.space != m.regions[ size_t( endA ) ].space;
+                if ( endB >= 0 ) endsApart = endsApart && r.space != m.regions[ size_t( endB ) ].space;
+            }
+            int sideApart = 0;
+            for ( int k = 0; k < sideRooms; k++ )
+            {
+                const int s = m.RegionAt( { x0 + ( k + 0.5f ) * len / float( sideRooms ), 400, 64 } );
+                if ( s >= 0 && !cells.empty() && m.regions[ size_t( s ) ].space != m.regions[ size_t( cells[ 0 ] ) ].space ) sideApart++;
+            }
+            float volume = 0, walls = 0, open = 0, xlo = 1e9f, xhi = -1e9f;
+            for ( int c : cells )
+            {
+                const Region& r = m.regions[ size_t( c ) ];
+                volume += r.volume; walls += r.surface; open += r.openings;
+                xlo = std::min( xlo, r.mins.x ); xhi = std::max( xhi, r.maxs.x );
+            }
+            std::printf( "    voxel %.0f, %d side rooms: %zu rooms, %u spaces; %zu cells in the hallway (x %.0f..%.0f, %.0f m3, walls %.0f m2, openings %.1f m2), ringing %.2f..%.2f s; ends ring %.2f / %.2f s; bake %.2f s\n", voxel, sideRooms,
+                m.regions.size(), m.stats.spaces, cells.size(), xlo, xhi, volume, walls, open, rtMin, rtMax,
+                endA >= 0 ? m.regions[ size_t( endA ) ].reverbTime[ 1 ] : 0.0f, endB >= 0 ? m.regions[ size_t( endB ) ].reverbTime[ 1 ] : 0.0f, m.stats.seconds );
+            Check( ok && cells.size() >= 3, Fmt( "%d side rooms: the hallway keeps %zu stretches as routing cells", sideRooms, cells.size() ) );
+            Check( oneSpace && endsApart && sideApart == sideRooms, Fmt( "%d side rooms: its stretches are one space; the end rooms and %d of %d side rooms are spaces of their own", sideRooms, sideApart, sideRooms ) );
+            if ( sideRooms == 0 )
+                Check( rtMin >= 0.62f && rtMax <= 0.92f && rtMax - rtMin < 0.01f, Fmt( "voxel %.0f: every cell rings %.2f..%.2f s, as one space (was 0.19-0.33 s in pieces; true box 0.76 s)", voxel, rtMin, rtMax ) );
+            else
+                Check( rtMin >= 0.45f && rtMax <= 0.85f && rtMax - rtMin < 0.01f, Fmt( "with 5 doorways open every cell rings %.2f..%.2f s (was 0.27-0.36 s; true box 0.62 s)", rtMin, rtMax ) );
+
+            // Routing unchanged: a way from one end room to the other through the cells, no loss on
+            // its straight joints; the reverberant level falls along the hallway, not 3+ dB a cut.
+            Propagator prop( m );
+            const Propagation r = prop.Compute( { x1 + 216, 200, 64 }, { 200, 200, 64 } );
+            Check( r.valid && r.wayCount >= 1 && r.ways[ 0 ].portals >= int( cells.size() ) + 1 && r.ways[ 0 ].loss[ 1 ] < 1.0f,
+                Fmt( "%d side rooms: the way runs end to end through %d openings, losing %.1f dB (mid) on its straight joints", sideRooms, r.wayCount ? r.ways[ 0 ].portals : 0, r.wayCount ? r.ways[ 0 ].loss[ 1 ] : 0.0f ) );
+            if ( cells.size() >= 2 )
+            {
+                const Vec3 src{ m.regions[ size_t( cells.front() ) ].centroid.x, 200, 64 };
+                const Propagation nearCell = prop.Compute( m.regions[ size_t( cells.front() ) ].centroid, src );
+                const Propagation farCell = prop.Compute( m.regions[ size_t( cells.back() ) ].centroid, src );
+                const double a = 10.0 * std::log10( std::max( 1e-12f, nearCell.reverberant[ 1 ] ) ), b = 10.0 * std::log10( std::max( 1e-12f, farCell.reverberant[ 1 ] ) );
+                Check( a >= b && a - b < 1.6 * double( cells.size() ), Fmt( "%d side rooms: the hallway's reverberant level falls %.1f dB from end to end (%zu cells)", sideRooms, a - b, cells.size() ) );
+            }
+        }
+    }
+
+    // A hangar on open ground with a door a third of its width (stays its own room, door linked),
+    // and a duct between two sealed rooms (connected at Normal detail when 64 units wide).
+    void TestBakeScenes()
+    {
+        std::puts( "hangar and duct scenes (round 11)" );
+        {
+            Scene s;
+            const float half = 3000, top = 1600;
+            s.Add( { -half, -half, -64 }, { half, half, 0 } );
+            s.Add( { -half - 100, -half - 100, -64 }, { -half, half + 100, top }, 1 );
+            s.Add( { half, -half - 100, -64 }, { half + 100, half + 100, top }, 1 );
+            s.Add( { -half, -half - 100, -64 }, { half, -half, top }, 1 );
+            s.Add( { -half, half, -64 }, { half, half + 100, top }, 1 );
+            s.Add( { -half - 100, -half - 100, top }, { half + 100, half + 100, top + 100 }, 1 );
+            const float W = 1536, w = 512, y0 = ( W - w ) * 0.5f, y1 = y0 + w;
+            s.Add( { -16, -16, 768 }, { 2064, W + 16, 784 } );
+            s.Add( { 2048, -16, 0 }, { 2064, W + 16, 768 } );
+            s.Add( { -16, -16, 0 }, { 2048, 0, 768 } );
+            s.Add( { -16, W, 0 }, { 2048, W + 16, 768 } );
+            s.Add( { -16, 0, 0 }, { 0, y0, 768 } );
+            s.Add( { -16, y1, 0 }, { 0, W, 768 } );
+            s.Add( { -16, y0, 640 }, { 0, y1, 768 } );
+            BakeSettings set;
+            set.voxel = 32;
+            set.maxVoxel = 32;
+            SoundMap m;
+            const bool ok = s.Bake( m, { { -2000, 700, 64 }, { 1000, 700, 64 } }, { Door{ 7, "func_door", { -16, y0, 0 }, { 0, y1, 640 } } }, set );
+            const int inside = m.RegionAt( { 1000, 700, 300 } ), outside = m.RegionAt( { -2000, 700, 64 } );
+            int between = 0, linked = 0;
+            for ( const Portal& p : m.portals )
+                if ( ( p.a == inside && p.b == outside ) || ( p.b == inside && p.a == outside ) ) { between++; linked += p.door >= 0 ? 1 : 0; }
+            Check( ok && inside >= 0 && outside >= 0 && inside != outside && between >= 1 && linked >= 1,
+                Fmt( "a hangar with a door a third of its width is its own room (%d, outside %d), %d portal(s) to the outside, door linked in %d", inside, outside, between, linked ) );
+        }
+        {
+            Scene t;
+            const float g = 64, cy = 200, cz = 88;
+            // Two 400 x 400 x 176 rooms, their facing walls holed for a duct g x g, 512 long.
+            for ( float ox : { 0.0f, 928.0f } )
+            {
+                const Vec3 lo{ ox, 0, 0 }, hi{ ox + 400, 400, 176 };
+                t.Add( { lo.x - 16, lo.y - 16, lo.z - 16 }, { hi.x + 16, hi.y + 16, lo.z } );
+                t.Add( { lo.x - 16, lo.y - 16, hi.z }, { hi.x + 16, hi.y + 16, hi.z + 16 } );
+                t.Add( { lo.x, lo.y - 16, lo.z }, { hi.x, lo.y, hi.z } );
+                t.Add( { lo.x, hi.y, lo.z }, { hi.x, hi.y + 16, hi.z } );
+                const float wall = ox == 0.0f ? hi.x : lo.x - 16, outer = ox == 0.0f ? lo.x - 16 : hi.x;
+                t.Add( { outer, lo.y - 16, lo.z }, { outer + 16, hi.y + 16, hi.z } );
+                t.Add( { wall, lo.y - 16, lo.z }, { wall + 16, cy - g / 2, hi.z } );
+                t.Add( { wall, cy + g / 2, lo.z }, { wall + 16, hi.y + 16, hi.z } );
+                t.Add( { wall, cy - g / 2, lo.z }, { wall + 16, cy + g / 2, cz - g / 2 } );
+                t.Add( { wall, cy - g / 2, cz + g / 2 }, { wall + 16, cy + g / 2, hi.z } );
+            }
+            t.Add( { 416, cy - g / 2 - 16, cz - g / 2 - 16 }, { 912, cy + g / 2 + 16, cz - g / 2 } );
+            t.Add( { 416, cy - g / 2 - 16, cz + g / 2 }, { 912, cy + g / 2 + 16, cz + g / 2 + 16 } );
+            t.Add( { 416, cy - g / 2 - 16, cz - g / 2 }, { 912, cy - g / 2, cz + g / 2 } );
+            t.Add( { 416, cy + g / 2, cz - g / 2 }, { 912, cy + g / 2 + 16, cz + g / 2 } );
+            BakeSettings set;
+            set.voxel = 24;
+            set.maxVoxel = 24;
+            SoundMap m;
+            const bool ok = t.Bake( m, { { 200, 200, 64 }, { 1128, 200, 64 } }, {}, set );
+            Propagator prop( m );
+            const Propagation r = prop.Compute( { 1128, 200, 64 }, { 200, 200, 64 } );
+            Check( ok && r.valid && r.sourceRegion != r.listenerRegion && r.wayCount >= 1, Fmt( "a 64-unit duct joins two sealed rooms at 24-unit cubes (%d ways)", r.wayCount ) );
+        }
+    }
+
+    // A6: doors link at load, by how much of a doorway they cover; double doors; unlinked ones
+    // reported; the doorway is as open as its most open leaf.
+    void TestDoorLinking()
+    {
+        std::puts( "doors linked by cover, double doors (round 11, A6)" );
+        Scene s;
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 156, 144 } );           // the wall, with a doorway y 156..252, z 0..96
+        s.Add( { 400, 252, 0 }, { 416, 400, 144 } );
+        s.Add( { 400, 156, 96 }, { 416, 252, 144 } );
+        const Door leafA{ 11, "prop_door_rotating", { 402, 156, 0 }, { 414, 204, 96 } };
+        const Door leafB{ 12, "prop_door_rotating", { 402, 204, 0 }, { 414, 252, 96 } };
+        const Door elsewhere{ 13, "func_door", { 100, 100, 0 }, { 112, 150, 96 } };   // stands in a room, shuts nothing
+        SoundMap m;
+        const bool ok = s.Bake( m, { { 200, 200, 64 } }, { leafA, leafB, elsewhere } );
+        const Portal* doorway = nullptr;
+        for ( const Portal& p : m.portals ) if ( std::fabs( p.center.x - 408 ) < 30 ) doorway = &p;
+        Check( ok && doorway && doorway->doors.size() == 2 && m.stats.doorsLinked == 2 && m.stats.doorsUnlinked == 1,
+            Fmt( "both leaves of the double door are linked to its doorway (%zu), the third door is reported unlinked (%u linked, %u not)", doorway ? doorway->doors.size() : size_t( 0 ), m.stats.doorsLinked, m.stats.doorsUnlinked ) );
+        const Vec3 L{ 100, 350, 64 }, S{ 700, 60, 64 };
+        Propagator all( m );
+        const Heard openH = Hear( m, L, S, &all );
+        Propagator shut( m );
+        shut.SetDoorOpen( 0, 0.0f );
+        shut.SetDoorOpen( 1, 0.0f );
+        const Heard shutH = Hear( m, L, S, &shut );
+        Propagator oneLeaf( m );
+        oneLeaf.SetDoorOpen( 0, 0.0f );   // leaf A shut, leaf B open
+        const Heard oneH = Hear( m, L, S, &oneLeaf );
+        Check( openH.total[ 1 ] - shutH.total[ 1 ] >= 15.0 && std::fabs( openH.total[ 1 ] - oneH.total[ 1 ] ) < 0.5,
+            Fmt( "both leaves shut: %.1f dB quieter; one leaf open: %.1f dB from fully open (the most open leaf counts)", openH.total[ 1 ] - shutH.total[ 1 ], openH.total[ 1 ] - oneH.total[ 1 ] ) );
+
+        // At load, with the doors as listed this session (another order, one leaf gone): linked anew.
+        std::vector<uint8_t> bytes;
+        m.Serialize( bytes );
+        SoundMap back;
+        std::string error;
+        const bool read = back.Deserialize( bytes, error );
+        back.doors = { elsewhere, leafB };
+        back.LinkDoors();
+        const Portal* again = nullptr;
+        for ( const Portal& p : back.portals ) if ( std::fabs( p.center.x - 408 ) < 30 ) again = &p;
+        Check( read && again && again->doors.size() == 1 && again->door == 1 && back.stats.doorsLinked == 1 && back.stats.doorsUnlinked == 1,
+            Fmt( "a loaded bake links the doors listed now, not those it was baked with (doorway -> door %d)", again ? again->door : -9 ) );
+    }
+
+    // A5: the 3D skybox is found by flooding round sky_camera; a box that holds a spawn point is
+    // never left out (gm_flatgrass: "no air around the spawn points").
+    void TestSkybox()
+    {
+        std::puts( "3D skybox (round 11, A5)" );
+        auto outdoors = []( Scene& s )
+        {
+            s.Add( { -2000, -2000, -64 }, { 2000, 2000, 0 } );
+            s.Add( { -2100, -2100, -64 }, { -2000, 2100, 1500 }, 1 );
+            s.Add( { 2000, -2100, -64 }, { 2100, 2100, 1500 }, 1 );
+            s.Add( { -2000, -2100, -64 }, { 2000, -2000, 1500 }, 1 );
+            s.Add( { -2000, 2000, -64 }, { 2000, 2100, 1500 }, 1 );
+            s.Add( { -2100, -2100, 1500 }, { 2100, 2100, 1600 }, 1 );
+        };
+        auto bake = []( Scene& s, Vec3 cam, SoundMap& m, std::vector<Vec3> extraSeeds = {}, std::vector<Vec3> people = {} )
+        {
+            s.Finish();
+            BakeInput in;
+            in.world = s.world.get();
+            in.materials = s.materials;
+            in.seeds = { { -1500, -1500, 64 } };
+            for ( const Vec3& e : extraSeeds ) in.seeds.push_back( e );
+            in.people = std::move( people );
+            in.skyCameras = { cam };
+            in.settings.capHeight = 512;
+            std::string error;
+            const bool ok = soundmap::Bake( in, m, error );
+            if ( !ok ) std::printf( "    bake failed: %s\n", error.c_str() );
+            return ok;
+        };
+        {
+            // A real 3D skybox: a small sealed box of sky walls far below, with scenery in it.
+            Scene s;
+            outdoors( s );
+            s.Add( { -600, -600, -6016 }, { 600, 600, -6000 }, 1 );
+            s.Add( { -600, -600, -5000 }, { 600, 600, -4984 }, 1 );
+            s.Add( { -616, -600, -6000 }, { -600, 600, -5000 }, 1 );
+            s.Add( { 600, -600, -6000 }, { 616, 600, -5000 }, 1 );
+            s.Add( { -600, -616, -6000 }, { 600, -600, -5000 }, 1 );
+            s.Add( { -600, 600, -6000 }, { 600, 616, -5000 }, 1 );
+            s.Add( { -200, -200, -6000 }, { 200, 200, -5600 } );   // a scale model of a building
+            SoundMap m;
+            const bool ok = bake( s, { 0, 0, -5500 }, m );
+            Check( ok && m.stats.skyboxes == 1 && !m.regions.empty(), Fmt( "a sealed skybox round sky_camera is left out (%u) and the map bakes (%zu rooms)", m.stats.skyboxes, m.regions.size() ) );
+            // gm_construct: static props in the skybox are seeds too; only people (spawn points,
+            // players) tell the play area from it, with them given or not.
+            SoundMap withProps, withPeople;
+            const bool okProps = bake( s, { 0, 0, -5500 }, withProps, { { 300, 300, -5980 } } );
+            const bool okPeople = bake( s, { 0, 0, -5500 }, withPeople, { { 300, 300, -5980 } }, { { -1500, -1500, 64 } } );
+            Check( okProps && okPeople && withProps.stats.skyboxes == 1 && withPeople.stats.skyboxes == 1,
+                Fmt( "with a prop seed inside the skybox it is still left out (%u without people given, %u with)", withProps.stats.skyboxes, withPeople.stats.skyboxes ) );
+        }
+        {
+            // gm_flatgrass: sky_camera in the same sealed sky box as the play area.
+            Scene s;
+            outdoors( s );
+            SoundMap m;
+            const bool ok = bake( s, { 0, 0, 1000 }, m );
+            Check( ok && m.stats.skyboxes == 0 && !m.regions.empty(), Fmt( "a skybox box that holds the spawn point is not left out (%u), the map bakes (%zu rooms)", m.stats.skyboxes, m.regions.size() ) );
+        }
+    }
+
+    // C2: the "too big" ladder ends exactly on maxVoxel (gm_nihility fits only at 64).
+    void TestBakeLadder()
+    {
+        std::puts( "bake retry ladder (round 11, C2)" );
+        Scene s;
+        s.Shell( { 0, 0, 0 }, { 800, 800, 400 } );
+        // The step before the largest size (16 x 1.33 x 1.33 ... below 30), and the air at it and at
+        // 30: allow air between the two, so only exactly 30 fits. The old ladder jumped from the
+        // step before to over 30 and gave up.
+        const float maxVoxel = 30.0f;
+        float before = 16.0f;
+        while ( before * 1.33f < maxVoxel ) before *= 1.33f;
+        auto airAt = [ & ]( float v )
+        {
+            BakeSettings fixed;
+            fixed.voxel = v;
+            fixed.maxVoxel = v;
+            SoundMap m;
+            s.Bake( m, { { 400, 400, 200 } }, {}, fixed );
+            return m.stats.airVoxels;
+        };
+        const uint64_t airBefore = airAt( before ), airMax = airAt( maxVoxel );
+        BakeSettings set;
+        set.voxel = 16;
+        set.maxVoxel = maxVoxel;
+        set.maxAirVoxels = ( airBefore + airMax ) / 2;
+        SoundMap m;
+        const bool ok = airBefore > airMax + 1 && s.Bake( m, { { 400, 400, 200 } }, {}, set );
+        Check( ok && std::fabs( m.stats.voxelSize - maxVoxel ) < 0.01f, Fmt( "too much air at %.1f (%llu cubes): the last try is exactly the largest size, %.1f units (%llu cubes)", before,
+            (unsigned long long)airBefore, m.stats.voxelSize, (unsigned long long)m.stats.airVoxels ) );
+    }
+
+    // RegionAt: the nearest air by true distance (directions.md 4b), ties to the lower room.
+    void TestRegionAtNearest()
+    {
+        std::puts( "the room of a point inside a wall (round 11)" );
+        SoundMap m;
+        m.regions.resize( 2 );
+        m.Allocate( 10.0f, { 0, 0, 0 }, 16, 16, 16 );
+        m.SetVoxelRegion( 10, 10, 10, 1 );   // offset (2, 2, 2): 3.46 voxels away, in the nearer shell
+        m.SetVoxelRegion( 11, 8, 8, 2 );     // offset (3, 0, 0): 3 voxels away
+        const int far = m.RegionAt( { 85, 85, 85 }, 3 );
+        SoundMap t;
+        t.regions.resize( 2 );
+        t.Allocate( 10.0f, { 0, 0, 0 }, 16, 16, 16 );
+        t.SetVoxelRegion( 9, 8, 8, 2 );
+        t.SetVoxelRegion( 7, 8, 8, 1 );
+        const int tie = t.RegionAt( { 85, 85, 85 } );
+        Check( far == 1 && tie == 0, Fmt( "nearest by distance, not by search order (%d, expected 1); a tie goes to the lower room (%d, expected 0)", far, tie ) );
+    }
+
+    // A damaged or hostile bake file must be refused, never read past its arrays.
+    void TestBakeFileChecks()
+    {
+        std::puts( "bake file checks (round 11)" );
+        Scene s;
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 180, 144 } );
+        s.Add( { 400, 228, 0 }, { 416, 400, 144 } );
+        s.Add( { 400, 180, 96 }, { 416, 228, 144 } );
+        SoundMap m;
+        s.Bake( m, { { 200, 200, 64 } }, { Door{ 42, "prop_door_rotating", { 398, 178, 0 }, { 418, 230, 96 } } } );
+        auto refused = [ & ]( void ( *damage )( SoundMap& ), std::string& error )
+        {
+            SoundMap bad = m;
+            damage( bad );
+            std::vector<uint8_t> bytes;
+            bad.Serialize( bytes );
+            SoundMap back;
+            return !back.Deserialize( bytes, error );
+        };
+        std::string e1, e2, e3;
+        const bool portalIndex = refused( []( SoundMap& b ) { b.regions[ 0 ].portals.push_back( 99999 ); }, e1 );
+        const bool doorIndex = refused( []( SoundMap& b ) { if ( !b.portals.empty() ) b.portals[ 0 ].door = 5; }, e2 );
+        const bool space = refused( []( SoundMap& b ) { b.regions[ 0 ].space = 70000; }, e3 );
+        Check( portalIndex && doorIndex && space, Fmt( "a room's portal out of range (%s), a portal's door out of range (%s) and a bad space (%s) are refused", e1.c_str(), e2.c_str(), e3.c_str() ) );
+
+        // Random damage: whatever loads must be safe to use.
+        std::vector<uint8_t> bytes;
+        m.Serialize( bytes );
+        std::mt19937 rng( 11 );
+        int loaded = 0, used = 0;
+        for ( int round = 0; round < 3000; round++ )
+        {
+            std::vector<uint8_t> b = bytes;
+            const int flips = 1 + int( rng() % 4 );
+            for ( int k = 0; k < flips; k++ ) b[ rng() % b.size() ] = uint8_t( rng() );
+            SoundMap back;
+            std::string error;
+            if ( !back.Deserialize( b, error ) ) continue;
+            loaded++;
+            back.LinkDoors();
+            Propagator prop( back );
+            for ( const Vec3& at : { Vec3{ 100, 100, 50 }, Vec3{ 700, 300, 50 }, Vec3{ 408, 204, 50 } } )
+                used += prop.Compute( at, { 700, 60, 64 } ).valid ? 1 : 0;
+        }
+        Check( loaded > 0, Fmt( "3000 randomly damaged files: %d loaded and were used %d times without a bad access", loaded, used ) );
+    }
+}
+
+namespace
+{
+    // Round 11, stage 2: the corner search on map-like scenes (walls in pieces, an L, a U-turn, a Z
+    // with two corners, walking round to behind a building). A listener walks at 250 u/s while the
+    // occlusion worker's rhythm is replayed: a pass every 25 ms, a fresh search every fourth (every
+    // sixteenth while a held corner works), the held corner(s) re-checked in between. The level is the mid band mixed the way RenderVoice
+    // mixed direct, floor and bend (no easing, so a step here is the worst case). Before round 11
+    // the search lost these corners and the sound fell to the floor (corners.md: 23-29 dB drops).
+    struct CornerScene
+    {
+        std::string name;
+        Scene scene{ 0.15f };
+        Vec3 source;
+        std::vector<Vec3> path;
+        float segment = 0.0f;              // > 0: walls cut into pieces this long, like a map's brushes
+        bool prop = false;                 // the box propLo..propHi is a prop (an object), not the map
+        Vec3 propLo, propHi;
+
+        void Wall( Vec3 lo, Vec3 hi )
+        {
+            const float dx = hi.x - lo.x, dy = hi.y - lo.y;
+            if ( segment > 0.0f && dx >= dy && dx > segment )
+            {
+                for ( float x = lo.x; x < hi.x - 0.5f; x += segment ) scene.Add( { x, lo.y, lo.z }, { std::min( hi.x, x + segment ), hi.y, hi.z } );
+                return;
+            }
+            if ( segment > 0.0f && dy > dx && dy > segment )
+            {
+                for ( float y = lo.y; y < hi.y - 0.5f; y += segment ) scene.Add( { lo.x, y, lo.z }, { hi.x, std::min( hi.y, y + segment ), hi.z } );
+                return;
+            }
+            scene.Add( lo, hi );
+        }
+    };
+
+    std::vector<std::unique_ptr<CornerScene>> CornerScenes()
+    {
+        std::vector<std::unique_ptr<CornerScene>> v;
+        auto add = [ & ]( const char* name, float segment ) -> CornerScene&
+        {
+            v.push_back( std::make_unique<CornerScene>() );
+            v.back()->name = name;
+            v.back()->segment = segment;
+            return *v.back();
+        };
+        // An L corridor (96 wide, 128 high, 16 u walls): the sound in leg A, the listener walks up
+        // leg A to the corner and away up leg B.
+        for ( float segment : { 0.0f, 128.0f } )
+        {
+            CornerScene& c = add( segment > 0.0f ? "L, walls in 128 u pieces" : "L, one brush per wall", segment );
+            const float A = 700, B = 1500, W = 96, H = 128;
+            c.scene.Add( { -16, -16, -16 }, { A + 16, B + 16, 0 } );
+            c.scene.Add( { -16, -16, H }, { A + 16, B + 16, H + 16 } );
+            c.Wall( { 0, -16, 0 }, { A, 0, H } );
+            c.Wall( { -16, -16, 0 }, { 0, W + 16, H } );
+            c.Wall( { A, -16, 0 }, { A + 16, B + 16, H } );
+            c.Wall( { 0, W, 0 }, { A - W, W + 16, H } );
+            c.Wall( { A - W - 16, W, 0 }, { A - W, B, H } );
+            c.Wall( { A - W - 16, B, 0 }, { A + 16, B + 16, H } );
+            c.source = { 150, 48, 40 };
+            c.path = { { 300, 48, 64 }, { 652, 48, 64 }, { 652, 1450, 64 } };
+        }
+        // A U-turn: two corridors joined at one end (two corners).
+        {
+            CornerScene& c = add( "U-turn", 0.0f );
+            const float H = 128;
+            c.scene.Add( { -16, -16, -16 }, { 716, 416, 0 } );
+            c.scene.Add( { -16, -16, H }, { 716, 416, H + 16 } );
+            c.Wall( { 0, -16, 0 }, { 700, 0, H } );
+            c.Wall( { -16, -16, 0 }, { 0, 416, H } );
+            c.Wall( { 700, -16, 0 }, { 716, 416, H } );
+            c.Wall( { 0, 400, 0 }, { 700, 416, H } );
+            c.Wall( { 0, 96, 0 }, { 604, 304, H } );
+            c.source = { 150, 48, 40 };
+            c.path = { { 400, 48, 64 }, { 652, 48, 64 }, { 652, 352, 64 }, { 60, 352, 64 } };
+        }
+        // A Z: leg A along +x, leg B up +y, leg C along +x again (two corners), walls in pieces.
+        {
+            CornerScene& c = add( "Z, two corners, walls in 128 u pieces", 128.0f );
+            const float H = 128;
+            c.scene.Add( { -16, -16, -16 }, { 1216, 616, 0 } );
+            c.scene.Add( { -16, -16, H }, { 1216, 616, H + 16 } );
+            c.Wall( { -16, -16, 0 }, { 0, 112, H } );        // leg A's end
+            c.Wall( { 0, -16, 0 }, { 616, 0, H } );          // leg A south
+            c.Wall( { 0, 96, 0 }, { 504, 112, H } );         // leg A north
+            c.Wall( { 488, 112, 0 }, { 504, 616, H } );      // leg B west
+            c.Wall( { 600, 0, 0 }, { 616, 504, H } );        // leg B east
+            c.Wall( { 504, 600, 0 }, { 1216, 616, H } );     // legs B and C north
+            c.Wall( { 616, 488, 0 }, { 1200, 504, H } );     // leg C south
+            c.Wall( { 1200, 488, 0 }, { 1216, 616, H } );    // leg C's end
+            c.source = { 150, 48, 40 };
+            c.path = { { 300, 48, 64 }, { 552, 48, 64 }, { 552, 552, 64 }, { 1150, 552, 64 } };
+        }
+        // Outdoors: the sound on the street south of a building, the listener walks east, north round
+        // the corner, then west behind it (two corners). The building is one brush, hollow walls in
+        // 256 u pieces with a roof, or a prop (its box gives the corners: doors and props).
+        for ( int kind = 0; kind < 3; kind++ )
+        {
+            CornerScene& c = add( kind == 0 ? "behind a building, one brush" : kind == 1 ? "behind a hollow building, walls in 256 u pieces" : "behind a building that is a prop", kind == 1 ? 256.0f : 0.0f );
+            c.scene.Add( { -3000, -3000, -16 }, { 3000, 3000, 0 } );
+            if ( kind == 0 ) c.scene.Add( { 0, 0, 0 }, { 1024, 1024, 512 } );
+            else if ( kind == 1 )
+            {
+                c.Wall( { 0, 0, 0 }, { 1024, 16, 512 } );
+                c.Wall( { 0, 1008, 0 }, { 1024, 1024, 512 } );
+                c.Wall( { 0, 16, 0 }, { 16, 1008, 512 } );
+                c.Wall( { 1008, 16, 0 }, { 1024, 1008, 512 } );
+                c.scene.Add( { 0, 0, 496 }, { 1024, 1024, 512 } );   // roof
+            }
+            else
+            {
+                c.prop = true;
+                c.propLo = { 0, 0, 0 };
+                c.propHi = { 1024, 1024, 512 };
+            }
+            c.source = { 512, -200, 40 };
+            c.path = { { 700, -200, 64 }, { 1250, -200, 64 }, { 1250, 1250, 64 }, { 300, 1250, 64 } };
+        }
+        for ( auto& c : v ) c->scene.Finish();
+        return v;
+    }
+
+    std::vector<std::vector<Vec3>> BoxHull( Vec3 lo, Vec3 hi )
+    {
+        std::vector<std::vector<Vec3>> hull( 1 );
+        const Vec3 c[ 8 ] = { { lo.x, lo.y, lo.z }, { hi.x, lo.y, lo.z }, { hi.x, hi.y, lo.z }, { lo.x, hi.y, lo.z }, { lo.x, lo.y, hi.z }, { hi.x, lo.y, hi.z }, { hi.x, hi.y, hi.z }, { lo.x, hi.y, hi.z } };
+        const int f[ 12 ][ 3 ] = { { 0, 2, 1 }, { 0, 3, 2 }, { 4, 5, 6 }, { 4, 6, 7 }, { 0, 1, 5 }, { 0, 5, 4 }, { 1, 2, 6 }, { 1, 6, 5 }, { 2, 3, 7 }, { 2, 7, 6 }, { 3, 0, 4 }, { 3, 4, 7 } };
+        for ( const auto& t : f ) for ( int k = 0; k < 3; k++ ) hull[ 0 ].push_back( c[ t[ k ] ] );
+        return hull;
+    }
+
+    Vec3 CornerPathAt( const std::vector<Vec3>& poly, float s )
+    {
+        for ( size_t i = 0; i + 1 < poly.size(); i++ )
+        {
+            const Vec3 d = poly[ i + 1 ] - poly[ i ];
+            const float L = std::sqrt( Dot( d, d ) );
+            if ( s <= L ) return poly[ i ] + d * ( s / std::max( 1e-3f, L ) );
+            s -= L;
+        }
+        return poly.back();
+    }
+
+    float CornerPathLength( const std::vector<Vec3>& poly )
+    {
+        float L = 0.0f;
+        for ( size_t i = 0; i + 1 < poly.size(); i++ ) { const Vec3 d = poly[ i + 1 ] - poly[ i ]; L += std::sqrt( Dot( d, d ) ); }
+        return L;
+    }
+
+    // Mid band (2.5 kHz) of a level-75 sound, dB re the sound at 1 m: direct, floor and bend combined.
+    double CornerLevelDb( const DirectPath& d, Vec3 l, Vec3 s )
+    {
+        const DistanceSettings ds;
+        const Vec3 ls = s - l;
+        const float dg = DistanceGain( UnitsToMetres( std::sqrt( Dot( ls, ls ) ) ), 75, ds );
+        float extra = 0.0f;
+        if ( d.bent && d.bendLength > 0.0f && dg > 1e-6f ) extra = std::min( 1.0f, DistanceGain( UnitsToMetres( d.bendLength ), 75, ds ) / dg );
+        const float t = d.transmission[ 1 ], b = d.bent ? d.bend[ 1 ] * extra : 0.0f;
+        const float blocked = std::min( 1.0f, std::sqrt( t * t + b * b ) );
+        return 20.0 * std::log10( std::max( 1e-9, double( dg * ( d.occlusion + ( 1.0f - d.occlusion ) * blocked ) ) ) );
+    }
+
+    struct CornerWalk
+    {
+        int passes = 0, failures = 0;
+        double worstStep = 0.0, worstAt = 0.0;
+        double corePercent = 0.0;                 // search and re-check time per second of walking, % of one core
+        std::vector<double> searchUs, recheckUs;   // per sound: a fresh search, a re-check of the held corner
+    };
+
+    CornerWalk WalkCorners( const CornerScene& c, int cornerSearch )
+    {
+        OcclusionSettings os;
+        const float floorBending[ 3 ] = { 0.07f, 0.03f, 0.01f };   // cl_map.lua FLOOR_BENDING
+        std::copy( floorBending, floorBending + 3, os.floor );
+        os.cornerSearch = cornerSearch;
+        OcclusionSettings plainSettings = os;
+        plainSettings.bending = false;
+        Occlusion occ( 1 ), plain( 1 );   // plain: the same without the corner search, to time the search alone
+        occ.SetSettings( os );
+        plain.SetSettings( plainSettings );
+        occ.SetWorld( c.scene.world, c.scene.materials );
+        plain.SetWorld( c.scene.world, c.scene.materials );
+        if ( c.prop )
+        {
+            occ.SetHullObject( 1, BoxHull( c.propLo, c.propHi ), 0, geo::Transform{} );
+            plain.SetHullObject( 1, BoxHull( c.propLo, c.propHi ), 0, geo::Transform{} );
+        }
+        CornerWalk w;
+        Occlusion::BendHold hold;
+        const float step = 250.0f * 0.025f;   // 250 u/s, a worker pass every 25 ms
+        const float total = CornerPathLength( c.path );
+        double prev = 0.0;
+        bool havePrev = false;
+        using Clock = std::chrono::steady_clock;
+        auto us = []( Clock::duration d ) { return std::chrono::duration<double, std::micro>( d ).count(); };
+        int pass = 0;
+        bool searched = false;
+        double busyUs = 0.0;
+        for ( float arc = 0.0f; arc <= total; arc += step, pass++ )
+        {
+            const Vec3 l = CornerPathAt( c.path, arc );
+            const bool searches = !searched || pass % ( hold.has ? 16 : 4 ) == 0;
+            const auto t0 = Clock::now();
+            const DirectPath d = occ.ComputeHold( l, c.source, hold, searches );
+            const auto t1 = Clock::now();
+            searched = d.occlusion < 1.0f;   // the worker forgets a sound while it is in sight
+            if ( d.occlusion < 1.0f )
+            {
+                ( void )plain.Compute( l, c.source );
+                const double cost = std::max( 0.0, us( t1 - t0 ) - us( Clock::now() - t1 ) );
+                ( searches ? w.searchUs : w.recheckUs ).push_back( cost );
+                busyUs += cost;
+            }
+            w.passes++;
+            if ( d.occlusion < 0.01f && !d.bent ) w.failures++;
+            if ( pass % 2 == 0 )   // every 50 ms
+            {
+                const double level = CornerLevelDb( d, l, c.source );
+                if ( havePrev && std::fabs( level - prev ) > std::fabs( w.worstStep ) ) { w.worstStep = level - prev; w.worstAt = arc; }
+                prev = level;
+                havePrev = true;
+            }
+        }
+        w.corePercent = 100.0 * busyUs / ( double( w.passes ) * 25000.0 );
+        return w;
+    }
+
+    void TestCornerSearch()
+    {
+        std::puts( "the corner search on map-like scenes (round 11: hold, brush edges, chains)" );
+        const auto scenes = CornerScenes();
+        auto median = []( std::vector<double> v ) { if ( v.empty() ) return 0.0; std::sort( v.begin(), v.end() ); return v[ v.size() / 2 ]; };
+        auto worst = []( const std::vector<double>& v ) { return v.empty() ? 0.0 : *std::max_element( v.begin(), v.end() ); };
+        for ( int mode = 0; mode < 2; mode++ )
+        {
+            const char* modeName = mode ? "thorough" : "normal";
+            std::vector<double> allSearch, allRecheck;
+            double worstCore = 0.0;
+            for ( const auto& c : scenes )
+            {
+                const CornerWalk w = WalkCorners( *c, mode );
+                allSearch.insert( allSearch.end(), w.searchUs.begin(), w.searchUs.end() );
+                allRecheck.insert( allRecheck.end(), w.recheckUs.begin(), w.recheckUs.end() );
+                worstCore = std::max( worstCore, w.corePercent );
+                std::printf( "    %-48s %-8s: %d of %d passes on the floor, worst step %+.1f dB per 50 ms at %.0f u; search %.0f us typical, %.0f worst; re-check %.0f us; %.2f %% of a core\n",
+                    c->name.c_str(), modeName, w.failures, w.passes, w.worstStep, w.worstAt, median( w.searchUs ), worst( w.searchUs ), median( w.recheckUs ), w.corePercent );
+                Check( w.failures == 0, Fmt( "%s (%s): the way round is never lost (%d of %d passes on the floor)", c->name.c_str(), modeName, w.failures, w.passes ) );
+                Check( std::fabs( w.worstStep ) <= 3.0, Fmt( "%s (%s): walking at 250 u/s, no step over 3 dB per 50 ms (worst %+.1f dB)", c->name.c_str(), modeName, w.worstStep ) );
+            }
+            std::printf( "    %s, all scenes: a fresh search %.0f us typical, %.0f us worst (fan included); a re-check %.0f us typical, %.0f us worst; up to %.2f %% of a core per sound behind a corner\n",
+                modeName, median( allSearch ), worst( allSearch ), median( allRecheck ), worst( allRecheck ), worstCore );
+        }
+
+        // A sound whose origin sits in the floor (an NPC on a displacement) still bends round the
+        // corner: the search starts from the point moved out of the solid.
+        {
+            const CornerScene& L = *scenes[ 0 ];
+            OcclusionSettings os;
+            Occlusion occ( 1 );
+            occ.SetSettings( os );
+            occ.SetWorld( L.scene.world, L.scene.materials );
+            const Vec3 listener{ 652, 600, 64 };
+            const DirectPath above = occ.Compute( listener, { 150, 48, 40 } );
+            for ( float z : { 0.0f, -1.0f, -8.0f } )
+            {
+                const DirectPath d = occ.Compute( listener, { 150, 48, z } );
+                const double diff = 20.0 * std::log10( std::max( 1e-9f, d.bend[ 1 ] ) / std::max( 1e-9f, above.bend[ 1 ] ) );
+                Check( d.bent && std::fabs( diff ) < 3.0, Fmt( "a sound %.0f u into the floor bends round the corner like one above it (bent %s, %+.1f dB)", -z, d.bent ? "yes" : "no", diff ) );
+            }
+        }
+    }
+}
+
 int main( int argc, char** argv )
 {
     if ( argc > 2 && std::string( argv[ 1 ] ) == "map" ) return BakeMapFile( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "life" ) return Lifecycle( argv[ 2 ], argc > 3 ? std::atoi( argv[ 3 ] ) : 4, argc > 4 ? float( std::atof( argv[ 4 ] ) ) : 20.0f );
+    // "corners": only the corner search (round 11, stage 2).
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "corners" )
+    {
+        TestCornerSearch();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
+    // "bake": only the round 11 bake tests (scenes, doors, skybox, ladder, file checks).
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "bake" )
+    {
+        TestTwoRooms();
+        TestCorridors();
+        TestHallwaySpace();
+        TestBakeScenes();
+        TestDoorLinking();
+        TestSkybox();
+        TestBakeLadder();
+        TestRegionAtNearest();
+        TestBakeFileChecks();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
+    // "directions": only the one-direction-per-sound tests (round 11, stage 4).
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "directions" )
+    {
+        TestDirections();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {
         TestEngine();
+        TestDirections();
         TestDeafness();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
@@ -1108,9 +1996,18 @@ int main( int argc, char** argv )
     TestOutdoors();
     TestHouse();
     TestCornerLoudness();
+    TestCornerSearch();
     TestDoorway();
+    TestHallwaySpace();
+    TestBakeScenes();
+    TestDoorLinking();
+    TestSkybox();
+    TestBakeLadder();
+    TestRegionAtNearest();
+    TestBakeFileChecks();
     TestRoomReverb();
     TestEngine();
+    TestDirections();
     TestDeafness();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );

@@ -219,7 +219,7 @@ LUA_FUNCTION( SoundInfo )
     return 1;
 }
 
-// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay, lowShelfDb, highShelfDb, reverbSend, cabinExempt, attached, ox, oy, oz )
+// pbs.Play( id, x, y, z, vx, vy, vz, volume, pitch, level, flags, loop, speedOfSoundDelay, lowShelfDb, highShelfDb, reverbSend, cabinExempt, attached, ox, oy, oz, inWater, groundDipDb, tailGateDb )
 //   -> handle (0 = not played), "ok" | "notready" | "notloaded" | "busy" | "queuefull"
 LUA_FUNCTION( Play )
 {
@@ -247,6 +247,7 @@ LUA_FUNCTION( Play )
     if ( p.attached ) p.attachOffset = { OptNumber( LUA, 19, 0.0f ), OptNumber( LUA, 20, 0.0f ), OptNumber( LUA, 21, 0.0f ) };
     p.inWater = LUA->IsType( 22, Type::Bool ) && LUA->GetBool( 22 );
     p.groundDipDb = std::clamp( OptNumber( LUA, 23, 0.0f ), -15.0f, 0.0f );
+    p.tailGateDb = std::clamp( OptNumber( LUA, 24, 0.0f ), 0.0f, 30.0f );
     pbs::PlayResult result;
     LUA->PushNumber( g_engine->Play( p, &result ) );
     static const char* const kResults[] = { "ok", "notready", "notloaded", "busy", "queuefull" };

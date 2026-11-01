@@ -2,7 +2,9 @@
 -- sound names are sent once per client as numbered registrations.
 --
 --   pbs_ready (client -> server, reliable)   protocol version, ready flag
---   pbs_reg   (server -> client, reliable)   sound id -> name registrations
+--   pbs_reg   (server -> client, reliable)   sound id -> name registrations; the client preloads
+--                                            each name, so the server also sends a class's past
+--                                            sounds ahead when a new entity of it spawns
 --   pbs_ev    (server -> client, unreliable) disposable events (one-shots, updates)
 --   pbs_evr   (server -> client, reliable)   lifecycle events (loop starts, stops)
 --   pbs_live  (server -> client, reliable)   instances still alive (watchdog)
@@ -13,7 +15,7 @@
 PBS.Net = PBS.Net or {}
 local N = PBS.Net
 
-N.VERSION = 2   -- 2: impacts carry the mass that hit
+N.VERSION = 3   -- 2: impacts carry the mass that hit; 3: stop fades in 16 bits (10 ms steps, up to 655 s)
 N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS = "pbs_ready", "pbs_reg", "pbs_ev", "pbs_evr", "pbs_live", "pbs_loops"
 N.STATE = "pbs_state"
 
@@ -33,7 +35,7 @@ local function ReadPos()
 end
 
 -- Approximate size in bytes, for the budget.
-N.START_BYTES, N.UPDATE_BYTES, N.STOP_BYTES = 20, 5, 4
+N.START_BYTES, N.UPDATE_BYTES, N.STOP_BYTES = 20, 5, 5
 
 function N.WriteEvent( e )
 	net.WriteUInt( e.type, 2 )
@@ -56,7 +58,9 @@ function N.WriteEvent( e )
 		net.WriteUInt( math.Clamp( math.Round( ( e.vol or 1 ) * 255 ), 0, 255 ), 8 )
 		net.WriteUInt( math.Clamp( math.Round( e.pitch or 100 ), 0, 255 ), 8 )
 	else
-		net.WriteUInt( math.Clamp( math.Round( ( e.fade or 0 ) * 100 ), 0, 255 ), 8 )
+		-- Fade-out time in 10 ms steps: 16 bits reaches 655 s, so long engine/ambient fades aren't cut
+		-- short (the old 8-bit field capped at 2.55 s).
+		net.WriteUInt( math.Clamp( math.Round( ( e.fade or 0 ) * 100 ), 0, 65535 ), 16 )
 	end
 end
 
@@ -78,7 +82,7 @@ function N.ReadEvent()
 		e.vol = net.ReadUInt( 8 ) / 255
 		e.pitch = net.ReadUInt( 8 )
 	else
-		e.fade = net.ReadUInt( 8 ) / 100
+		e.fade = net.ReadUInt( 16 ) / 100
 	end
 	return e
 end

@@ -22,6 +22,11 @@ namespace pbs
             return s;
         }
 
+        // The late tail's level against the convolution's (the omni channel feeds a two-output FDN;
+        // set so the tail meets the response where the convolution ends, P6-style test in
+        // pbs_tests).
+        constexpr double kLateCalibration = 1.5;
+
         IPLMaterial ToIpl( const AcousticMaterial& m )
         {
             IPLMaterial i{};
@@ -150,6 +155,14 @@ namespace pbs
 
         // Far echo: without it the reverb still works.
         m_farReady = m_farEcho.Init( m_context, m_hrtf, sampleRate, frameSize );
+
+        // The late tail's FDN: lines for a mid-sized room; its times follow the room (Retune).
+        const float lateStart[ 3 ] = { 1.0f, 1.0f, 1.0f };
+        m_late.Init( sampleRate );
+        m_late.Configure( lateStart, 8.0f, 3u );
+        m_lateIn.assign( size_t( frameSize ), 0.0f );
+        for ( int b = 0; b < 3; b++ ) m_lateApplied[ b ] = 1.0f;
+        m_lateFeedApplied = 0.0f;
 
         if ( startWorker )
         {
@@ -589,6 +602,13 @@ namespace pbs
 
         iplSimulatorRunReflections( m_simulator );
         m_simulations++;
+        // The room's own Eyring time, for the late tail (open air: 0).
+        if ( s.lateTail && m_world )
+        {
+            float eyring[ 3 ] = { 0.0f, 0.0f, 0.0f };
+            if ( !EstimateRoom( *m_world, m_materials, listener.position, eyring ) ) eyring[ 0 ] = eyring[ 1 ] = eyring[ 2 ] = 0.0f;
+            for ( int b = 0; b < 3; b++ ) m_eyring[ b ].store( eyring[ b ], std::memory_order_relaxed );
+        }
         {
             std::lock_guard<std::mutex> lock( m_paramsMutex );
             for ( int k = 0; k < kSpots; k++ ) m_spotSimulated[ k ] = { m_spots[ k ].active, m_spots[ k ].position };
@@ -785,16 +805,51 @@ namespace pbs
     void Reflections::Update()
     {
         if ( !m_source || !m_ready.load( std::memory_order_acquire ) ) return;
+        ReflectionSettings settings;
+        {
+            std::lock_guard<std::mutex> lock( m_mutex );
+            settings = m_settings;
+        }
         IPLSimulationOutputs out{};
         iplSourceGetOutputs( m_source, IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
         IPLReflectionEffectParams p = out.reflections;
         p.type = IPL_REFLECTIONEFFECTTYPE_HYBRID;
         p.numChannels = 4;
-        p.irSize = m_irSize;
+        // Only the part of the response that is used is convolved (Steam Audio: fewer samples, less
+        // CPU): with the late tail, the convolution part (and its overlap into the tail); else all.
+        const float duration = std::clamp( settings.duration, 0.1f, kMaxDuration );
+        const float convolved = settings.lateTail ? std::min( duration, std::clamp( settings.transition, 0.1f, duration ) * 1.25f ) : duration;
+        p.irSize = std::min( m_irSize, int( convolved * float( m_sampleRate ) ) + m_frameSize );
         p.tanDevice = nullptr;
         m_rt0 = p.reverbTimes[ 0 ];
         m_rt1 = p.reverbTimes[ 1 ];
         m_rt2 = p.reverbTimes[ 2 ];
+        {
+            // The late tail (round 11): rings at Steam's reverb time x the shortfall its 64 bounces
+            // leave (from the room's Eyring time), fed by the convolution so that, past the end of
+            // the convolution, it carries on at the level the response had there. For a response
+            // decaying at tau_c and a tail at tau_f fed over the first D seconds, the tail meets the
+            // response at D when feed^2 = K tau_f k / (e^(k D) - 1), k = 1/tau_c - 1/tau_f.
+            const float steam[ 3 ] = { p.reverbTimes[ 0 ], p.reverbTimes[ 1 ], p.reverbTimes[ 2 ] };
+            float eyring[ 3 ];
+            for ( int b = 0; b < 3; b++ ) eyring[ b ] = m_eyring[ b ].load( std::memory_order_relaxed );
+            float late[ 3 ];
+            LateTimes( steam, eyring, eyring[ 1 ] > 0.0f, late );
+            const bool on = settings.lateTail && steam[ 1 ] > 0.05f;
+            float feed = 0.0f;
+            if ( on )
+            {
+                const double tauC = double( steam[ 1 ] ) / 13.8155, tauF = double( late[ 1 ] ) / 13.8155;
+                const double D = double( std::clamp( settings.transition, 0.1f, duration ) );
+                const double k = std::max( 1e-3, 1.0 / tauC - 1.0 / tauF );
+                feed = float( std::sqrt( kLateCalibration * tauF * k / std::max( 1e-9, std::exp( k * D ) - 1.0 ) ) );
+            }
+            // Steam's own parametric tail (10-15 dB too quiet, P6b) gives way to it.
+            if ( on ) p.eq[ 0 ] = p.eq[ 1 ] = p.eq[ 2 ] = 1e-4f;
+            for ( int b = 0; b < 3; b++ ) m_lateT60[ b ].store( late[ b ], std::memory_order_relaxed );
+            m_lateFeed.store( feed, std::memory_order_relaxed );
+            m_lateOn.store( on, std::memory_order_release );
+        }
         Spot simulated[ kSpots ];
         uint64_t sequence = 0;
         {
@@ -838,6 +893,7 @@ namespace pbs
                 m_spotAudio[ k ].active = false;
                 m_spotTail[ k ] = 0;
             }
+            m_late.Reset();
         }
         if ( !Active() ) return;
 
@@ -886,6 +942,29 @@ namespace pbs
             d.orientation = Space( listener );
             d.binaural = IPL_TRUE;
             iplAmbisonicsDecodeEffectApply( m_decode, &d, &m_ambi, &m_out );
+
+            // The late tail (round 11): the convolution's omni channel into PBS's FDN, which rings on
+            // at the room's reverb time after the (short) convolution ends. All round you.
+            if ( m_lateOn.load( std::memory_order_acquire ) && int( m_lateIn.size() ) >= m_frameSize )
+            {
+                float t60[ 3 ];
+                bool retune = false;
+                for ( int b = 0; b < 3; b++ )
+                {
+                    t60[ b ] = m_lateT60[ b ].load( std::memory_order_relaxed );
+                    if ( std::fabs( t60[ b ] - m_lateApplied[ b ] ) > 0.03f * m_lateApplied[ b ] ) retune = true;
+                }
+                if ( retune )
+                {
+                    m_late.Retune( t60 );
+                    for ( int b = 0; b < 3; b++ ) m_lateApplied[ b ] = t60[ b ];
+                }
+                const float feed = m_lateFeed.load( std::memory_order_relaxed );
+                const float step = ( feed - m_lateFeedApplied ) / float( m_frameSize );
+                for ( int i = 0; i < m_frameSize; i++ ) m_lateIn[ size_t( i ) ] = m_ambi.data[ 0 ][ i ] * ( m_lateFeedApplied + step * float( i + 1 ) );
+                m_lateFeedApplied = feed;
+                m_late.Process( m_lateIn.data(), m_out.data[ 0 ], m_out.data[ 1 ], m_frameSize );
+            }
         }
         // Far echo, with the reverb (and its level).
         if ( m_farReady && farSend ) m_farEcho.Process( farSend, listener, m_out.data[ 0 ], m_out.data[ 1 ] );
@@ -921,6 +1000,88 @@ namespace pbs
         m_appliedLevel = target;
     }
 
+    bool Reflections::EstimateRoom( const geo::World& world, const std::vector<AcousticMaterial>& materials, Vec3 at, float eyring[ 3 ] )
+    {
+        constexpr int kRays = 96, kBounces = 16;
+        constexpr float kReach = 16384.0f;   // units (~420 m)
+        constexpr float kAir[ 3 ] = { 0.0004f, 0.0011f, 0.01f };   // air absorption, 1/m (energy), per band
+        uint32_t seed = 0x9E3779B9u;
+        auto random = [ &seed ]() { seed = seed * 1664525u + 1013904223u; return float( seed >> 8 ) / float( 1 << 24 ); };
+        double segments = 0.0, absorbed[ 3 ] = { 0.0, 0.0, 0.0 };
+        int hits = 0, escapes = 0, segmentCount = 0;
+        for ( int r = 0; r < kRays; r++ )
+        {
+            // Evenly over the sphere (Fibonacci), then diffuse (Lambert) reflections.
+            const float z = 1.0f - 2.0f * ( float( r ) + 0.5f ) / float( kRays );
+            const float ring = std::sqrt( std::max( 0.0f, 1.0f - z * z ) ), phi = 2.3999632f * float( r );
+            Vec3 dir{ ring * std::cos( phi ), ring * std::sin( phi ), z };
+            Vec3 p = at;
+            for ( int b = 0; b < kBounces; b++ )
+            {
+                int solid = -1;
+                const float t = world.FirstHit( p, p + dir * kReach, &solid );
+                if ( t >= 1.0f ) { escapes++; break; }
+                const Vec3 hit = p + dir * ( t * kReach );
+                float alpha[ 3 ] = { 0.4f, 0.4f, 0.4f };   // terrain: earth and rock (as the far echo)
+                Vec3 normal = dir * -1.0f;
+                if ( solid >= 0 )
+                {
+                    const geo::ConvexSolid& s = world.solids[ size_t( solid ) ];
+                    const int surface = s.surface;
+                    const int material = surface >= 0 && size_t( surface ) < world.surfaceMaterial.size() ? world.surfaceMaterial[ size_t( surface ) ] : -1;
+                    if ( material >= 0 && size_t( material ) < materials.size() )
+                    {
+                        const AcousticMaterial& m = materials[ size_t( material ) ];
+                        if ( m.name == "sky" || m.absorption[ 1 ] >= 0.99f ) { escapes++; break; }
+                        for ( int k = 0; k < 3; k++ ) alpha[ k ] = std::clamp( m.absorption[ k ], 0.0f, 0.99f );
+                    }
+                    else for ( int k = 0; k < 3; k++ ) alpha[ k ] = 0.1f;
+                    // The face it hit: the plane the point lies on.
+                    float best = 1e30f;
+                    for ( const auto& plane : s.planes )
+                    {
+                        const float d = std::fabs( Dot( plane.normal, hit ) - plane.dist );
+                        if ( d < best ) { best = d; normal = plane.normal; }
+                    }
+                }
+                if ( Dot( normal, dir ) > 0.0f ) normal = normal * -1.0f;
+                segments += double( t * kReach );
+                segmentCount++;
+                hits++;
+                for ( int k = 0; k < 3; k++ ) absorbed[ k ] += alpha[ k ];
+                // Lambert: cosine-weighted about the face.
+                const Vec3 helper = std::fabs( normal.x ) < 0.9f ? Vec3{ 1, 0, 0 } : Vec3{ 0, 1, 0 };
+                Vec3 tangent{ normal.y * helper.z - normal.z * helper.y, normal.z * helper.x - normal.x * helper.z, normal.x * helper.y - normal.y * helper.x };
+                tangent = tangent * ( 1.0f / std::max( 1e-6f, std::sqrt( Dot( tangent, tangent ) ) ) );
+                const Vec3 bitangent{ normal.y * tangent.z - normal.z * tangent.y, normal.z * tangent.x - normal.x * tangent.z, normal.x * tangent.y - normal.y * tangent.x };
+                const float u1 = random(), u2 = random();
+                const float rr = std::sqrt( u1 ), th = 6.2831853f * u2;
+                dir = tangent * ( rr * std::cos( th ) ) + bitangent * ( rr * std::sin( th ) ) + normal * std::sqrt( std::max( 0.0f, 1.0f - u1 ) );
+                p = hit + normal * 0.5f;
+            }
+        }
+        const int events = hits + escapes;
+        if ( segmentCount < kRays || events <= 0 || escapes * 2 > events ) return false;   // the open: no room to ring
+        const float mfp = float( segments / double( segmentCount ) ) * kMetresPerUnit;
+        for ( int k = 0; k < 3; k++ )
+        {
+            // A ray escaping (an opening, the sky) is absorbed for good.
+            const double alpha = std::min( 0.99, ( absorbed[ k ] + double( escapes ) ) / double( events ) );
+            // Eyring, per unit area: T = 0.161 V / (-S ln(1 - a) + 4 m V) = 0.04025 mfp / (-ln(1 - a) + m mfp).
+            eyring[ k ] = float( 0.04025 * double( mfp ) / ( -std::log( 1.0 - alpha ) + double( kAir[ k ] ) * double( mfp ) ) );
+        }
+        return true;
+    }
+
+    void Reflections::LateTimes( const float steam[ 3 ], const float eyring[ 3 ], bool measured, float out[ 3 ] )
+    {
+        for ( int b = 0; b < 3; b++ )
+        {
+            const float s = std::max( 0.05f, steam[ b ] );
+            out[ b ] = measured && eyring[ b ] > 0.0f ? s * std::clamp( eyring[ b ] / s, 1.0f, 1.7f ) : s;
+        }
+    }
+
     void Reflections::RequestImpulse()
     {
         m_probeDone = false;
@@ -947,6 +1108,11 @@ namespace pbs
         s.reverbTimes[ 0 ] = m_rt0.load();
         s.reverbTimes[ 1 ] = m_rt1.load();
         s.reverbTimes[ 2 ] = m_rt2.load();
+        for ( int b = 0; b < 3; b++ )
+        {
+            s.roomTimes[ b ] = m_eyring[ b ].load( std::memory_order_relaxed );
+            s.lateTimes[ b ] = m_lateOn.load( std::memory_order_relaxed ) ? m_lateT60[ b ].load( std::memory_order_relaxed ) : 0.0f;
+        }
         const std::vector<FarTap> taps = m_farEcho.Taps();
         s.farTaps = int( taps.size() );
         double energy = 0.0;
