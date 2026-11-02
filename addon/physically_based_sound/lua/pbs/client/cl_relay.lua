@@ -284,10 +284,12 @@ end )
 --
 
 -- A sound on an entity's channel replaces what played on that channel, as in Source
--- (CHAN_STATIC never does, CHAN_AUTO only the same sound); a patch replaces itself.
+-- (CHAN_STATIC never does); on CHAN_AUTO the same sound again plays alongside the first unless
+-- it loops (in-game check 2026-11-02); world sounds never replace each other; a patch replaces
+-- itself.
 local function ReplaceOnChannel( entIndex, chan, name, patch )
 	for id, s in pairs( locals ) do
-		if ( s.entIndex == entIndex and ( ( patch and s.patch == patch ) or ( chan != CHAN_STATIC and s.chan != CHAN_STATIC and ( chan == CHAN_AUTO and s.name == name or chan != CHAN_AUTO and s.chan == chan ) ) ) ) then
+		if ( s.entIndex == entIndex and ( ( patch and s.patch == patch ) or ( entIndex != 0 and chan != CHAN_STATIC and s.chan != CHAN_STATIC and ( chan == CHAN_AUTO and s.name == name and s.ends == math.huge or chan != CHAN_AUTO and s.chan == chan ) ) ) ) then
 			StopSoundRecord( s, 0.02 )
 			locals[ id ] = nil
 		end

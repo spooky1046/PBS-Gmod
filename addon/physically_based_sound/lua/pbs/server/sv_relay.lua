@@ -263,11 +263,14 @@ local function OnEmit( data )
 	if ( speech and #vanillaPlayers > 0 ) then if ( T ) then T.Note( "vanilla: speech, a listener without PBS", data ) end return end
 
 	-- A sound on an entity's channel replaces what played on that channel, as in Source
-	-- (CHAN_STATIC never does, CHAN_AUTO only the same sound; plan A7). A patch replaces itself.
+	-- (CHAN_STATIC never does; plan A7). On CHAN_AUTO the same sound again plays alongside the
+	-- first, as in Source (in-game check 2026-11-02, reports/raw/r11_vanilla), unless it loops:
+	-- a loop replaces itself. World sounds (entity 0) never replace each other, and a patch
+	-- replaces itself.
 	local chan = data.Channel or CHAN_AUTO
-	if ( chan != CHAN_STATIC ) then
+	if ( chan != CHAN_STATIC and entIndex != 0 ) then
 		for _, other in ipairs( OnEntity( entIndex ) ) do
-			if ( other.chan != CHAN_STATIC and ( chan == CHAN_AUTO and other.name == name or chan != CHAN_AUTO and other.chan == chan ) ) then StopInstance( other, 0.02 ) end
+			if ( other.chan != CHAN_STATIC and ( chan == CHAN_AUTO and other.name == name and ( loops or other.loops ) or chan != CHAN_AUTO and other.chan == chan ) ) then StopInstance( other, 0.02 ) end
 		end
 	end
 	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
