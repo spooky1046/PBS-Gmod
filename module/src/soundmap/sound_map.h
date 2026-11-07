@@ -26,6 +26,41 @@ namespace pbs::soundmap
     constexpr int kBrick = 8;                       // voxels per brick edge
     constexpr int kBrickVoxels = kBrick * kBrick * kBrick;
 
+    // The payload after round 12 (sound_map.cpp): it starts with kPayloadMagic and a layout number, so
+    // the beta4 layout (kFormatVersion 2, which starts with the number 2) is still read; packed files
+    // (Pack/Unpack) are compressed. Adding a field: put it at the END of its record (region, portal,
+    // door, header) in Serialize and read it in Deserialize with `if ( rr.More() )`: older files then
+    // leave it at its default, and nothing needs a new layout number or a re-bake.
+    constexpr uint32_t kPayloadMagic = 0x4D534250;  // "PBSM"
+    constexpr uint32_t kPayloadLayout = 1;
+
+    // Quality levels (round 12, stage C): what a bake was asked for.
+    enum Quality : int32_t { kQualityUnknown = -1, kQualityFast = 0, kQualityNormal = 1, kQualityAccurate = 2, kQualityUltra = 3 };
+
+    // What a bake was made with (round 12, B6), kept in its file. A newer PBS compares the versions
+    // at load (soundmap_bindings.cpp):
+    //  - geometry: how air, rooms and portals are found. Older: the bake still loads and works, but is
+    //    "stale", and a new one is offered (or made, with "bake automatically") to replace it;
+    //  - acoustics: how reverb is worked out from the rooms; redone at load from what the file keeps
+    //    (each room's wall faces by material: RecomputeAcoustics), as are material changes;
+    //  - doors: how doors are linked; they are linked at every load anyway (LinkDoors).
+    struct BakeRecord
+    {
+        uint32_t geometryVersion = 0, acousticsVersion = 0, doorsVersion = 0;   // 0: unknown (a beta4 file)
+        int32_t quality = kQualityUnknown;
+        float voxelAsked = 0.0f;                    // the cube size asked for (SoundMap::voxel is the one used)
+        uint32_t options = 0;                       // kOption* as asked
+    };
+    constexpr uint32_t kOptionGapRescue = 1, kOptionRayReverb = 2;
+
+    // A material as the bake used it: by name (the material table can change order between
+    // versions), with its absorption then.
+    struct BakedMaterial
+    {
+        std::string name;
+        float absorption[ 3 ] = { 0.1f, 0.1f, 0.1f };
+    };
+
     struct Region
     {
         Vec3 mins, maxs, centroid;                  // Source units
@@ -43,6 +78,16 @@ namespace pbs::soundmap
         // the whole corridor rings as one room. A plain room is its own space. -1 before it is set.
         int space = -1;
         std::vector<int> portals;                   // indices into SoundMap::portals
+        // Its boundary in voxel faces (round 12, for RecomputeAcoustics): against walls by material
+        // (index into SoundMap::materials, faces), open to the sky, and open to another space.
+        std::vector<std::pair<uint16_t, uint32_t>> wallFaces;
+        uint32_t skyFaces = 0, openFaces = 0;
+        // Round 12 (bake.cpp): a vent or duct, a tube of small cross-section (BakeSettings::ductMax*),
+        // for the duct model; its mean cross-section (m^2, volume / length) and its length (m, the
+        // longest side of its bounds). Indoors: covered by a roof (BakeSettings::coverSplit). Stored.
+        bool duct = false;
+        float crossSection = 0.0f, length = 0.0f;
+        bool indoor = false;
     };
 
     struct Portal
@@ -55,9 +100,22 @@ namespace pbs::soundmap
         float area = 0.0f;                          // m^2
         float saddle = 0.0f;                        // units: the opening's half-width (distance field)
         int door = -1;                              // the leaf that covers most of it (index into SoundMap::doors, or -1); display and back-compat
-        // Every door leaf in this opening (double doors): the opening is as open as its most open
-        // leaf. Linked at load, not stored (LinkDoors), so a door change never forces a re-bake.
+        // Every door leaf in this opening (double doors, shutters of several parts). Linked at load,
+        // not stored (LinkDoors), so a door change never forces a re-bake.
         std::vector<int> doors;
+        // Round 12: how much of the opening each of `doors` shuts when it is shut (their share of it;
+        // together at most 1). The opening is open 1 - sum( doorShut * (1 - leaf open) ). Not stored.
+        std::vector<float> doorShut;
+        // A doorway a shut door cut at bake (door_split.h): how much of it the shut door covers
+        // (1: it seals it; less: a gap beside it was closed to cut). 0: an ordinary portal. Stored.
+        float doorCover = 0.0f;
+        // On one of the map's own areaportals (round 12, A3): the map cut the rooms here, and when the
+        // areaportal's outline is this one opening, its size and place are that outline, not the
+        // cubes'. areaportalDoors: the map creation IDs (Door::entIndex) of the doors in this opening
+        // that the map's areaportals open and shut with, matched at bake; meant for LinkDoors to
+        // link whatever they cover (it doesn't read them yet). Stored.
+        bool areaportal = false;
+        std::vector<int> areaportalDoors;
     };
 
     struct Door
@@ -65,6 +123,17 @@ namespace pbs::soundmap
         int entIndex = 0;                           // the door's map creation ID (the same every session)
         std::string classname;
         Vec3 mins, maxs;                            // world bounds when baked
+    };
+
+    // A shut door that cut a room in two at bake (round 12, door_split.h): the box of its leaves (and
+    // of a gap closed beside them), its thin axis, and how much of the opening it covers. Used by
+    // LinkDoors at bake to mark the doorway (Portal::doorCover); not stored.
+    struct DoorCut
+    {
+        Vec3 mins, maxs;
+        int axis = 0;                               // 0 x, 1 y, 2 z
+        float cover = 1.0f;
+        std::vector<int> doors;                     // its leaves (indices into SoundMap::doors)
     };
 
     struct BakeStats
@@ -78,9 +147,16 @@ namespace pbs::soundmap
         uint32_t spaces = 0;                        // acoustic spaces (a hallway's stretches count as one)
         uint32_t doorsLinked = 0;                   // doors linked to at least one portal
         uint32_t doorsUnlinked = 0;                 // doors that fell in no portal (reported, round 11 A6)
+        uint32_t doorCuts = 0;                      // rooms cut off by shut doors (round 12, door_split.h)
+        double doorCutSeconds = 0.0;                // ... how long that took (not stored)
+        // Round 12 (bake.cpp): cubes opened by the gap rescue; air left out as unreachable pockets
+        // (cubes, places); the map's areaportals that became portals; ducts; indoor rooms.
+        uint64_t rescuedVoxels = 0, pocketVoxelsLeftOut = 0;
+        uint32_t pocketsLeftOut = 0, areaportals = 0, ducts = 0, indoorRooms = 0;
         double seconds = 0.0;
         double phaseSeconds[ 8 ] = {};              // air, distance, rooms, merge, split, portals, acoustics, doors
-        uint64_t peakBytes = 0;
+        uint64_t peakBytes = 0;                     // the bake's own estimate (bake.cpp)
+        uint64_t processPeakBytes = 0;              // measured: the baker process's peak memory (0: baked in the game)
     };
 
     class SoundMap
@@ -96,6 +172,9 @@ namespace pbs::soundmap
         std::vector<Door> doors;
         BakeStats stats;
         uint64_t mapChecksum = 0;
+        BakeRecord record;                          // what it was made with (round 12)
+        std::vector<BakedMaterial> materials;       // Region::wallFaces index these (empty in a beta4 file)
+        std::vector<DoorCut> doorCuts;              // bake only (door_split.h), for LinkDoors; not stored
 
         bool Empty() const { return regions.empty(); }
 
@@ -108,22 +187,53 @@ namespace pbs::soundmap
         // Building (soundmap/bake.cpp).
         void Allocate( float voxelSize, Vec3 gridOrigin, int sizeX, int sizeY, int sizeZ );
         void SetVoxelRegion( int x, int y, int z, uint16_t id );
+        // Bricks whose voxels are all one room become a single entry, and empty parts of the grid
+        // are dropped (round 12, B5: gm_construct at 16 units, 114 MB to about a third). Lookups give
+        // the same answers before and after; Deserialize and the bake call it.
+        void Compact();
 
         // Link each portal to the door leaves whose closed-pose box covers enough of its plane
-        // (several leaves to one portal; the primary is the one that covers most). `doors` must
-        // already be set. Done at load so a door that spawns open, or changes, never forces a
-        // re-bake. Fills stats.doorsLinked / doorsUnlinked. (soundmap/bake.cpp)
+        // (several leaves to one portal; the primary is the one that covers most), and give each
+        // its share of the opening (Portal::doorShut). Leaves that touch are one door: all of them
+        // link where one does. `doors` must already be set. Done at load so a door that spawns
+        // open, or changes, never forces a re-bake. Fills stats.doorsLinked / doorsUnlinked.
+        // (soundmap/door_split.cpp)
         void LinkDoors( float coverageMin = 0.25f );
 
-        // File payload (cache/cache_file.h wraps it with the checks).
+        // File payload (cache/cache_file.h wraps it with the checks). Deserialize also reads the
+        // beta4 layout, checks every index against its array (the file may come from another
+        // player: bake sharing), and compacts the grid.
         void Serialize( std::vector<uint8_t>& out ) const;
         bool Deserialize( const std::vector<uint8_t>& in, std::string& error );
+        // The same, compressed (Windows' LZMS; round 12, B5): what the files hold. Unpack also takes
+        // an uncompressed payload (a beta4 file). maxBytes caps the unpacked size.
+        void Pack( std::vector<uint8_t>& out ) const;
+        bool Unpack( const std::vector<uint8_t>& in, std::string& error, uint64_t maxBytes = 512ull << 20 );
+
+        // Reverb again from the walls the file keeps (Region::wallFaces), with the materials as they
+        // are now (by name; ones not given keep their baked absorption): a material or reverb-maths
+        // change never forces a re-bake (round 12, B6). Each space's reverb time is scaled by the
+        // ratio of its Eyring time with the new materials to that with the baked ones, so whatever
+        // the bake measured (rays, Eyring) follows the change. False when nothing changed (or the
+        // file has no wall record).
+        bool RecomputeAcoustics( const std::vector<BakedMaterial>& now );
 
         uint64_t MemoryBytes() const;
 
     private:
+        // The grid in two levels (round 12): superbricks of kSuper^3 bricks, each either absent (no
+        // air) or a block of brick entries; a brick entry is a brick of voxels (>= 0, its index in
+        // m_bricks) or, when all its voxels are one room, that room (-(id + 1); -1 is no air).
+        static constexpr int kSuper = 8;
         int bx = 0, by = 0, bz = 0;                 // bricks per axis
-        std::vector<int32_t> m_brickIndex;          // -1: no air in it
-        std::vector<uint16_t> m_bricks;             // kBrickVoxels per allocated brick
+        int sx = 0, sy = 0, sz = 0;                 // superbricks per axis
+        std::vector<int32_t> m_top;                 // per superbrick: -1 or the first of its entries in m_mid
+        std::vector<int32_t> m_mid;                 // kSuper^3 brick entries per present superbrick
+        std::vector<uint16_t> m_bricks;             // kBrickVoxels per stored brick
+
+        int32_t* Entry( int bxi, int byi, int bzi, bool create );
+        int32_t EntryAt( int bxi, int byi, int bzi ) const;
+        void PutBrick( int bxi, int byi, int bzi, const uint16_t* voxels );   // reading files
+        bool DeserializeV2( const std::vector<uint8_t>& in, std::string& error );
     };
 }

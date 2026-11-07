@@ -1,15 +1,42 @@
 -- The sound map (PBS 2): rooms and portals of the current map, baked once and saved
--- (module: soundmap/bake.h). This file starts bakes, loads saved ones, and draws the rooms and
--- portals for checking (pbs_show_rooms 1).
+-- (module: soundmap/bake.h). This file starts bakes (in pbs_baker.exe, round 12), loads saved
+-- ones, takes the host's when allowed, estimates each quality level, reports how a bake went, and
+-- draws the rooms and portals for checking (pbs_show_rooms 1).
 
 local SoundMap = {}
 PBS.SoundMap = SoundMap
 
 local cv = {
 	show = CreateClientConVar( "pbs_show_rooms", "0", false, false, "Draw the sound map: portals (doorways, corridor joints) and the room you are in.", 0, 1 ),
-	quality = CreateClientConVar( "pbs_bake_quality", "1", true, false, "Sound map detail: 0 coarse (32-unit cubes), 1 normal (24), 2 fine (16, finds narrow vents; slower).", 0, 2 ),
+	quality = CreateClientConVar( "pbs_bake_quality", "1", true, false, "Sound map quality: 0 Fast (32-unit cubes), 1 Normal (24, finds vents), 2 Accurate (16, reverb measured with rays), 3 Ultra (preview: 12-unit cubes where they fit).", 0, 3 ),
+	auto = CreateClientConVar( "pbs_bake_auto", "0", true, false, "Bake maps that have no sound map by themselves, in the background, 15-20 s after you spawn (no question asked).", 0, 1 ),
+	refine = CreateClientConVar( "pbs_bake_refine", "1", true, false, "On a map without a sound map, bake a Fast one first (ready in seconds), then the chosen quality, which replaces it.", 0, 1 ),
+	process = CreateClientConVar( "pbs_bake_process", "1", true, false, "Bake in a separate program (pbs_baker.exe): the game's memory is untouched and a crash can't take the game down.", 0, 1 ),
+	accept = CreateClientConVar( "pbs_bake_share_accept", "0", true, false, "Take the host's sound map when you join a map you have none for (checked against the map; if anything is off you bake your own).", 0, 1 ),
 }
-local VOXEL = { [ 0 ] = 32, [ 1 ] = 24, [ 2 ] = 16 }
+
+-- The quality levels (round 12, stage C). maxAir: the most air cubes a level bakes at its cube size;
+-- more and the bake picks larger cubes (and never more than about 3/4 of the free memory).
+SoundMap.LEVELS = {
+	[ 0 ] = { name = "Fast", voxel = 32, gapRescue = false, rays = 0, maxAir = 40e6 },
+	[ 1 ] = { name = "Normal", voxel = 24, gapRescue = true, rays = 0, maxAir = 60e6 },
+	[ 2 ] = { name = "Accurate", voxel = 16, gapRescue = true, rays = 2000, maxAir = 100e6 },
+	[ 3 ] = { name = "Ultra (preview)", voxel = 12, gapRescue = true, rays = 4000, maxAir = 160e6 },
+}
+-- What a bake costs, for the estimates: measured in pbs_baker.exe (round 12, offline: gm_construct
+-- at 16 and 24, Fazbear's at 16, gm_flatgrass at 32: 28-43 bytes and, at low priority as it runs in
+-- game, about 1.5 us per air cube after some 5 s per map), then from this PC's own bakes
+-- (data/pbs/bake_rates.txt).
+SoundMap.RATES = { secondsPerAir = 1.5e-6, bytesPerAir = 32, baseBytes = 64e6, baseSeconds = 5, raySeconds = 2 }
+local RATES_FILE = "pbs/bake_rates.txt"
+do
+	local saved = util.JSONToTable( file.Read( RATES_FILE, "DATA" ) or "" )
+	if ( istable( saved ) ) then
+		for k, v in pairs( saved ) do if ( isnumber( v ) and SoundMap.RATES[ k ] and v > 0 ) then SoundMap.RATES[ k ] = v end end
+	end
+end
+
+function SoundMap.Level( q ) return SoundMap.LEVELS[ math.Clamp( math.floor( q or cv.quality:GetInt() ), 0, 3 ) ] end
 
 local function Seeds()
 	local seeds = {}
@@ -59,10 +86,50 @@ local function People()
 	return people
 end
 
-function SoundMap.Bake()
+-- Free and total memory (bytes), or nil without the module.
+function SoundMap.Memory()
+	if ( !PBS.module or !PBS.module.SoundMapMemory ) then return nil end
+	return PBS.module.SoundMapMemory()
+end
+
+-- The most air a level may bake on this PC now: its own cap, and about 3/4 of the free memory.
+local function MaxAir( L, free )
+	local R = SoundMap.RATES
+	local cap = L.maxAir
+	if ( free ) then cap = math.min( cap, math.max( 10e6, ( free * 0.75 - R.baseBytes ) / R.bytesPerAir ) ) end
+	return cap
+end
+
+-- Bakes the map at a quality level (default: the setting) now. While it runs, the map in use (if
+-- any) keeps working; the new one replaces it when ready.
+function SoundMap.Bake( q )
 	if ( !PBS.module or !PBS.module.SoundMapBake ) then return false, "no module" end
 	if ( !SoundMap.serverDoors ) then return false, "the server hasn't sent the map's doors yet" end
-	return PBS.module.SoundMapBake( { voxel = VOXEL[ cv.quality:GetInt() ] or 24, seeds = Seeds(), people = People(), doors = Doors() } )
+	q = math.Clamp( math.floor( q or cv.quality:GetInt() ), 0, 3 )
+	local L = SoundMap.LEVELS[ q ]
+	local ok, err = PBS.module.SoundMapBake( { voxel = L.voxel, quality = q, gapRescue = L.gapRescue, rays = L.rays, maxAir = MaxAir( L, SoundMap.Memory() ),
+		process = cv.process:GetBool(), seeds = Seeds(), people = People(), doors = Doors() } )
+	if ( ok ) then SoundMap.baking = { level = q, started = SysTime() } end
+	return ok, err
+end
+
+-- Coarse first, then refine (round 12, D2): on a map without a sound map a Fast bake is ready in
+-- seconds; the chosen level follows and replaces it. With a map in use (even one from an older PBS,
+-- which works meanwhile) it bakes the level directly.
+function SoundMap.BakeSmart( q )
+	q = math.Clamp( math.floor( q or cv.quality:GetInt() ), 0, 3 )
+	if ( q > 0 and cv.refine:GetBool() and !SoundMap.info ) then
+		local ok, err = SoundMap.Bake( 0 )
+		if ( ok ) then SoundMap.refineTo = q end
+		return ok, err
+	end
+	SoundMap.refineTo = nil
+	return SoundMap.Bake( q )
+end
+
+function SoundMap.Cancel()
+	SoundMap.refineTo = nil
+	if ( PBS.module and PBS.module.SoundMapCancel ) then PBS.module.SoundMapCancel() end
 end
 
 function SoundMap.Load()
@@ -70,15 +137,19 @@ function SoundMap.Load()
 	-- The module links the doors to their doorways now, with the doors as the server lists them
 	-- this session (closed pose, sv_doors.lua): a door change never needs a new bake (round 11).
 	-- Before the list has come, the bake's own doors are used, and the load runs again once it has.
-	local ok, err = PBS.module.SoundMapLoad( SoundMap.serverDoors and { doors = Doors() } or nil )
+	local ok, err, stale = PBS.module.SoundMapLoad( SoundMap.serverDoors and { doors = Doors() } or nil )
 	SoundMap.loadedWithDoors = ok and SoundMap.serverDoors != nil
 	-- Doors linked again too (each sends its state anew: the module starts a loaded map all open).
-	if ( ok ) then SoundMap.Refresh() SoundMap.LinkDoors() end
-	return ok, err
+	if ( ok ) then
+		SoundMap.Refresh()
+		SoundMap.LinkDoors()
+		SoundMap.generation = select( 6, PBS.module.SoundMapStatus() )
+	end
+	return ok, err, stale
 end
 
 function SoundMap.Status()
-	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return "none", 0, "", "" end
+	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return "none", 0, "", "", false, 0, 0 end
 	return PBS.module.SoundMapStatus()
 end
 
@@ -87,19 +158,127 @@ function SoundMap.Refresh()
 	SoundMap.regions = PBS.module.SoundMapRegions()
 	SoundMap.portals = PBS.module.SoundMapPortals()
 	SoundMap.info = PBS.module.SoundMapInfo()
+	SoundMap.doorList = PBS.module.SoundMapDoors and PBS.module.SoundMapDoors() or nil
 end
 
 PBS.Hook( "Think", "pbs_soundmap", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
-	local phase = PBS.module.SoundMapStatus()
-	-- By the door links, not the rooms: a loaded map fetched its rooms already (in-game test
-	-- 2026-10-19: a saved sound map loaded with no door linked, so doors never shut anything).
-	if ( phase == "ready" and !SoundMap.doorLinks ) then
+	local phase, _, _, _, hasMap, generation = PBS.module.SoundMapStatus()
+	if ( !hasMap ) then
+		SoundMap.regions, SoundMap.portals, SoundMap.doorLinks, SoundMap.info, SoundMap.doorList = nil, nil, nil, nil, nil
+		SoundMap.generation = generation
+		return
+	end
+	-- Another map in use (a bake finished, a Fast one refined, the host's arrived): its rooms, and
+	-- its doors linked anew (round 12, D2). By the door links, not the rooms: a loaded map fetched
+	-- its rooms already (in-game test 2026-10-19: a saved sound map loaded with no door linked).
+	if ( generation != SoundMap.generation ) then
+		SoundMap.generation = generation
+		SoundMap.Refresh()
+		SoundMap.LinkDoors()
+	elseif ( !SoundMap.doorLinks ) then
 		if ( !SoundMap.regions ) then SoundMap.Refresh() end
 		SoundMap.LinkDoors()
 	end
-	if ( phase != "ready" ) then SoundMap.regions, SoundMap.portals, SoundMap.doorLinks = nil, nil, nil end
 end )
+
+--
+-- Estimates (round 12, stage C): before baking, each level's time and peak memory on this map,
+-- from a quick count of its air (in pbs_baker.exe) and the cost per air cube.
+--
+SoundMap.estimate = nil   -- { air, voxel } once counted for this map
+
+function SoundMap.Estimate()
+	if ( SoundMap.estimate or SoundMap.estimating or !PBS.module or !PBS.module.SoundMapEstimate ) then return end
+	local ok = PBS.module.SoundMapEstimate( { seeds = Seeds(), people = People() } )
+	SoundMap.estimating = ok
+end
+
+PBS.Hook( "Think", "pbs_soundmap_estimate", function()
+	if ( !SoundMap.estimating ) then return end
+	local r = PBS.module.SoundMapEstimateResult()
+	if ( !r ) then return end
+	SoundMap.estimating = false
+	SoundMap.estimate = ( r.air or 0 ) > 0 and r or { failed = r.error or "no air found" }
+end )
+
+-- One level's estimate: { voxel (the cube size it will bake at), air, seconds, bytes, warn ("orange"
+-- when it needs over half the free memory, "red" when more than is free) } or nil.
+function SoundMap.LevelEstimate( q )
+	local e = SoundMap.estimate
+	if ( !e or !e.air ) then return nil end
+	local L, R = SoundMap.LEVELS[ q ], SoundMap.RATES
+	local free = SoundMap.Memory()
+	local cap = MaxAir( L, free )
+	local function airAt( v ) return e.air * ( e.voxel / v ) ^ 3 end
+	local v = L.voxel
+	-- Too much air: the bake takes larger cubes, as many as fit (bake.cpp picks them from its own count).
+	if ( airAt( v ) > 0.9 * cap ) then v = math.min( 64, L.voxel * ( airAt( L.voxel ) / ( 0.9 * cap ) ) ^ ( 1 / 3 ) ) end
+	local air = airAt( v )
+	local seconds = R.baseSeconds + air * R.secondsPerAir + ( L.rays > 0 and R.raySeconds * L.rays / 2000 or 0 )
+	local bytes = R.baseBytes + air * R.bytesPerAir
+	local warn = free and ( bytes > free and "red" or bytes > free * 0.5 and "orange" ) or nil
+	return { voxel = v, air = air, seconds = seconds, bytes = bytes, warn = warn, coarser = v > L.voxel + 0.5 }
+end
+
+local function Duration( s )
+	if ( s < 60 ) then return string.format( "%d s", math.max( 1, math.Round( s / 5 ) * 5 ) ) end
+	return string.format( "%.0f min", math.max( 1, s / 60 ) )
+end
+local function Size( b )
+	if ( b >= 1e9 ) then return string.format( "%.1f GB", b / 1e9 ) end
+	return string.format( "%d MB", math.Round( b / 1e6 / 10 ) * 10 )
+end
+
+-- One line per level: "Normal: about 40 s, 600 MB" (+ a warning), and its colour.
+SoundMap.WARN_COLOR = { orange = Color( 230, 140, 20 ), red = Color( 220, 50, 40 ) }
+function SoundMap.EstimateText( q )
+	local L = SoundMap.LEVELS[ q ]
+	if ( !SoundMap.estimating and !SoundMap.estimate ) then SoundMap.Estimate() end   -- asked before the map was ready: again
+	if ( !SoundMap.estimating and !SoundMap.estimate ) then return L.name .. ": estimated once the map is read", nil end
+	if ( SoundMap.estimating ) then return L.name .. ": estimating...", nil end
+	if ( SoundMap.estimate.failed ) then return L.name .. ": no estimate (" .. tostring( SoundMap.estimate.failed ) .. ")", nil end
+	local e = SoundMap.LevelEstimate( q )
+	local text = string.format( "%s: about %s, %s of memory", L.name, Duration( e.seconds ), Size( e.bytes ) )
+	if ( e.coarser ) then text = text .. string.format( " (map too big: %d-unit cubes)", math.Round( e.voxel ) ) end
+	if ( e.warn == "red" ) then text = text .. ": more than is free now"
+	elseif ( e.warn == "orange" ) then text = text .. ": over half of the free memory" end
+	return text, e.warn and SoundMap.WARN_COLOR[ e.warn ] or nil
+end
+
+-- This PC's own speed, from each bake in pbs_baker.exe: the estimates follow it.
+local function LearnRates( info )
+	if ( !info or ( info.airVoxels or 0 ) < 1e6 or ( info.processPeakBytes or 0 ) <= 0 or ( info.seconds or 0 ) <= 0 ) then return end
+	local R = SoundMap.RATES
+	R.secondsPerAir = 0.5 * R.secondsPerAir + 0.5 * math.max( 0.1e-6, ( info.seconds - R.baseSeconds ) / info.airVoxels )
+	R.bytesPerAir = 0.5 * R.bytesPerAir + 0.5 * math.max( 1, ( info.processPeakBytes - R.baseBytes ) / info.airVoxels )
+	file.CreateDir( "pbs" )
+	file.Write( RATES_FILE, util.TableToJSON( { secondsPerAir = R.secondsPerAir, bytesPerAir = R.bytesPerAir } ) )
+end
+
+--
+-- The quality report (round 12, D3): after each bake, how it went, in the Map tab.
+--
+function SoundMap.Report( info )
+	info = info or SoundMap.info
+	if ( !info ) then return nil end
+	local lines = {}
+	local asked, used = info.voxelAsked or info.voxel, info.voxel
+	local level = info.quality and info.quality >= 0 and SoundMap.LEVELS[ info.quality ]
+	lines[ #lines + 1 ] = string.format( "%s%.0f-unit cubes%s", level and ( level.name .. ", " ) or "", used,
+		used > asked + 0.5 and string.format( " (asked for %.0f: the map is too big for it)", asked ) or "" )
+	lines[ #lines + 1 ] = string.format( "%d rooms in %d spaces, %d doorways; %d rooms without a doorway", info.regions or 0, info.spaces or 0, info.portals or 0, info.sealedRooms or 0 )
+	if ( ( info.doors or 0 ) > 0 ) then
+		lines[ #lines + 1 ] = string.format( "Doors: %d of %d linked to a doorway%s", info.doorsLinked or 0, info.doors, ( info.doorsUnlinked or 0 ) > 0 and string.format( ", %d not found (red in the room view)", info.doorsUnlinked ) or "" )
+	end
+	lines[ #lines + 1 ] = string.format( "Largest room %s m3; %d %% of the air is outdoors", string.Comma( math.Round( info.largestRoom or 0 ) ), math.Round( ( info.outdoorShare or 0 ) * 100 ) )
+	local verdict
+	if ( info.stale ) then verdict = "Made by an older PBS: it works, but a new bake finds the rooms better"
+	elseif ( used > 24.5 ) then verdict = "Coarse: narrow doors may be missed"
+	elseif ( ( info.doorsUnlinked or 0 ) > 0 ) then verdict = string.format( "%d doors not found", info.doorsUnlinked )
+	else verdict = "Good" end
+	return verdict, lines
+end
 
 --
 -- Doors (milestone 2): each door of the sound map is linked by its map ID, and how open it is
@@ -173,6 +352,13 @@ PBS.Hook( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, s
 			end
 		end
 	end
+	-- Doors that fell in no doorway: red (round 12, D3).
+	for _, d in ipairs( SoundMap.doorList or {} ) do
+		if ( !d.linked ) then
+			local lo, hi = V( d.mins ), V( d.maxs )
+			if ( ( ( lo + hi ) * 0.5 ):DistToSqr( eye ) < 3000 * 3000 ) then render.DrawWireframeBox( vector_origin, angle_zero, lo, hi, Color( 255, 40, 40 ), true ) end
+		end
+	end
 	-- The space you are in, in one colour: every cell of it (a whole hallway).
 	if ( space ) then
 		for _, r in ipairs( regions ) do
@@ -190,7 +376,7 @@ PBS.Hook( "HUDPaint", "pbs_show_rooms", function()
 	if ( info ) then
 		lines[ #lines + 1 ] = string.format( "  %d rooms in %d spaces (%d outdoors), %d portals (%d with doors), %.0f-unit cubes, baked in %.1f s", info.regions, info.spaces or info.regions, info.outdoorRegions, info.portals, info.portalsWithDoors, info.voxel, info.seconds )
 		if ( info.doors and info.doors > 0 ) then
-			lines[ #lines + 1 ] = string.format( "  doors: %d of %d linked to a doorway%s", info.doorsLinked or 0, info.doors, ( info.doorsUnlinked or 0 ) > 0 and string.format( " (%d in no doorway)", info.doorsUnlinked ) or "" )
+			lines[ #lines + 1 ] = string.format( "  doors: %d of %d linked to a doorway%s", info.doorsLinked or 0, info.doors, ( info.doorsUnlinked or 0 ) > 0 and string.format( " (%d in no doorway, red)", info.doorsUnlinked ) or "" )
 		end
 	end
 	local eye = EyePos()
@@ -207,12 +393,89 @@ PBS.Hook( "HUDPaint", "pbs_show_rooms", function()
 	for i, line in ipairs( lines ) do
 		draw.SimpleTextOutlined( line, "DermaDefaultBold", 20, ScrH() * 0.5 + i * 16, Color( 255, 255, 255 ), TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP, 1, Color( 0, 0, 0 ) )
 	end
+	-- Each nearby room labelled at its centre: its size and how long it rings (round 12, D3).
+	local regions = SoundMap.regions
+	if ( !regions ) then return end
+	local near = {}
+	for i, r in ipairs( regions ) do
+		local d = V( r.centroid ):DistToSqr( eye )
+		if ( d < 2500 * 2500 ) then near[ #near + 1 ] = { i = i, d = d } end
+	end
+	table.sort( near, function( a, b ) return a.d < b.d end )
+	for k = 1, math.min( #near, 40 ) do
+		local r = regions[ near[ k ].i ]
+		local s = V( r.centroid ):ToScreen()
+		if ( s.visible ) then
+			draw.SimpleTextOutlined( string.format( "%s m3, %.1f s%s", string.Comma( math.Round( r.volume ) ), r.rt60[ 2 ], r.outdoor and ", outdoors" or "" ), "DermaDefault", s.x, s.y,
+				RoomColor( r.space ), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 1, Color( 0, 0, 0 ) )
+		end
+	end
 end )
 
-concommand.Add( "pbs_bake", function() print( "[PBS] bake:", SoundMap.Bake() ) end )
+concommand.Add( "pbs_bake", function( _, _, args ) print( "[PBS] bake:", SoundMap.BakeSmart( tonumber( args[ 1 ] or "" ) ) ) end )
+concommand.Add( "pbs_bake_estimate", function()
+	SoundMap.estimate = nil
+	SoundMap.Estimate()
+	timer.Create( "pbs_bake_estimate_print", 0.5, 120, function()
+		if ( SoundMap.estimating ) then return end
+		timer.Remove( "pbs_bake_estimate_print" )
+		for q = 0, 3 do print( "[PBS] " .. ( SoundMap.EstimateText( q ) ) ) end
+	end )
+end )
 
 --
--- On joining a map: load its sound map, or offer to bake one (round 8 answer: a prompt).
+-- Sharing (round 12, D4): with "Accept bakes from the host" on, a joiner without a sound map for
+-- this map asks the host (sv_bakeshare.lua) and takes its bake if the module accepts it (this map's
+-- version, this PBS's bake, every index checked); otherwise it goes on as without.
+--
+local share   -- { done = fn, total, chunks, crc, compressed, parts = {}, deadline }
+local SHARE_MAX = 32 * 1024 * 1024
+
+local function ShareDone( ok, why )
+	local s = share
+	share = nil
+	timer.Remove( "pbs_bake_share" )
+	if ( s and s.done ) then s.done( ok, why ) end
+end
+
+function SoundMap.RequestShared( done )
+	if ( share or game.SinglePlayer() ) then if ( done ) then done( false, "not now" ) end return end
+	local ply = LocalPlayer()
+	if ( IsValid( ply ) and ply:IsListenServerHost() ) then if ( done ) then done( false, "you are the host" ) end return end
+	share = { done = done, parts = {} }
+	net.Start( "pbs_bake_want" )
+	net.WriteString( game.GetMap() )
+	net.SendToServer()
+	-- No answer (a server without PBS's share), or it stalls: go on without.
+	timer.Create( "pbs_bake_share", 15, 1, function() ShareDone( false, "the host didn't answer" ) end )
+end
+
+net.Receive( "pbs_bake_offer", function()
+	if ( !share ) then return end
+	if ( !net.ReadBool() ) then ShareDone( false, "the host has no sound map to send" ) return end
+	share.total, share.chunks, share.compressed, share.crc = net.ReadUInt( 32 ), net.ReadUInt( 16 ), net.ReadBool(), net.ReadString()
+	if ( share.total <= 0 or share.total > SHARE_MAX or share.chunks <= 0 ) then ShareDone( false, "too big" ) return end
+	timer.Create( "pbs_bake_share", 60, 1, function() ShareDone( false, "the transfer stalled" ) end )
+end )
+
+net.Receive( "pbs_bake_chunk", function( len )
+	if ( !share or !share.chunks ) then return end
+	local index, size = net.ReadUInt( 16 ), net.ReadUInt( 16 )
+	if ( index != #share.parts + 1 or size * 8 > len ) then ShareDone( false, "a part went missing" ) return end
+	share.parts[ index ] = net.ReadData( size )
+	net.Start( "pbs_bake_ack" ) net.WriteUInt( index, 16 ) net.SendToServer()
+	if ( index < share.chunks ) then return end
+	local data = table.concat( share.parts )
+	if ( #data != share.total or util.CRC( data ) != share.crc ) then ShareDone( false, "it arrived damaged" ) return end
+	if ( share.compressed ) then data = util.Decompress( data, SHARE_MAX ) end
+	if ( !data or data == "" ) then ShareDone( false, "it didn't unpack" ) return end
+	local ok, err = PBS.module.SoundMapShared( data, SoundMap.serverDoors and { doors = Doors() } or nil )
+	ShareDone( ok, err )
+end )
+
+--
+-- On joining a map: load its sound map; else the host's (if allowed); else bake one by itself
+-- ("Bake automatically") or offer to (the prompt, round 8).
 --
 local NEVER = "pbs/soundmap_never.txt"
 local function NeverList()
@@ -224,14 +487,18 @@ local function AddNever( map )
 	file.CreateDir( "pbs" )
 	file.Append( NEVER, map .. "\n" )
 end
+SoundMap.NeverList = NeverList
 
-function SoundMap.Prompt()
+local function Say( ... ) chat.AddText( Color( 120, 220, 120 ), "[PBS] ", color_white, ... ) end
+
+function SoundMap.Prompt( stale )
 	if ( IsValid( SoundMap.prompt ) ) then SoundMap.prompt:Remove() end
+	SoundMap.Estimate()
 	local f = vgui.Create( "DFrame" )
 	SoundMap.prompt = f
 	f:SetTitle( "Physically Based Sound" )
-	f:SetSize( 460, 190 )
-	f:SetPos( ScrW() - 480, ScrH() * 0.25 )
+	f:SetSize( 500, 300 )
+	f:SetPos( ScrW() - 520, ScrH() * 0.25 )
 	f:SetDraggable( true )
 	f:ShowCloseButton( true )
 	f:MakePopup()
@@ -240,8 +507,32 @@ function SoundMap.Prompt()
 	text:SetWrap( true )
 	text:SetAutoStretchVertical( true )
 	text:Dock( TOP )
-	text:DockMargin( 8, 4, 8, 8 )
-	text:SetText( "This map has no sound map yet. Baking one lets sound travel through its doorways and down its hallways the way it really would.\n\nIt runs in the background (you can keep playing, it may take a few minutes on a big map) and is saved for next time." )
+	text:DockMargin( 8, 4, 8, 6 )
+	text:SetText( stale and "This map's sound map is from an older PBS. It keeps working, but a new bake finds its rooms and doorways better.\n\nThe bake runs in the background, in a separate program (you can keep playing), and is saved for next time."
+		or "This map has no sound map yet. Baking one lets sound travel through its doorways and down its hallways the way it really would.\n\nIt runs in the background, in a separate program (you can keep playing), and is saved for next time." )
+	-- The levels, each with its estimate for this map.
+	local chosen = cv.quality:GetInt()
+	local boxes = {}
+	for q = 0, 3 do
+		local row = vgui.Create( "DCheckBoxLabel", f )
+		row:Dock( TOP )
+		row:DockMargin( 12, 2, 8, 0 )
+		row:SetChecked( q == chosen )
+		row.OnChange = function( _, on )
+			if ( on ) then chosen = q end
+			for k, b in pairs( boxes ) do if ( b:GetChecked() != ( k == chosen ) ) then b:SetChecked( k == chosen ) end end
+		end
+		local nextUpdate = 0
+		row.Think = function( self )
+			if ( RealTime() < nextUpdate ) then return end
+			nextUpdate = RealTime() + 0.5
+			local line, col = SoundMap.EstimateText( q )
+			self:SetText( line )
+			self:SetTextColor( col or color_white )
+			self:SizeToContents()
+		end
+		boxes[ q ] = row
+	end
 	local row = vgui.Create( "DPanel", f )
 	row:SetPaintBackground( false )
 	row:Dock( BOTTOM )
@@ -251,44 +542,88 @@ function SoundMap.Prompt()
 		local b = vgui.Create( "DButton", row )
 		b:SetText( label )
 		b:Dock( LEFT )
-		b:SetWide( 140 )
+		b:SetWide( 150 )
 		b:DockMargin( 0, 0, 6, 0 )
 		b.DoClick = function() fn() f:Remove() end
 	end
 	Button( "Bake now", function()
-		local ok, err = SoundMap.Bake()
+		if ( chosen != cv.quality:GetInt() ) then RunConsoleCommand( "pbs_bake_quality", tostring( chosen ) ) end
+		local ok, err = SoundMap.BakeSmart( chosen )
 		if ( !ok ) then MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "bake didn't start: ", tostring( err ), "\n" ) end
 	end )
 	Button( "Later", function() end )
 	Button( "Never for this map", function() AddNever( game.GetMap() ) end )
 end
 
-local tried, prompted
+-- "Bake automatically" (round 12, D1): no prompt; 15-20 s after the map is active (past the join
+-- hitch), and only with at least 2 GB of memory free.
+local AUTO_DELAY, AUTO_MIN_FREE = 17, 2e9
+local function AutoBake()
+	if ( !cv.auto:GetBool() or NeverList()[ game.GetMap() ] ) then return end
+	local phase = SoundMap.Status()
+	if ( phase == "baking" ) then return end
+	local free = SoundMap.Memory()
+	if ( free and free < AUTO_MIN_FREE ) then
+		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, string.format( "not baking the sound map by itself: only %.1f GB of memory free (2 GB needed)\n", free / 1e9 ) )
+		return
+	end
+	local ok, err = SoundMap.BakeSmart()
+	if ( !ok ) then MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "bake didn't start: ", tostring( err ), "\n" ) end
+end
+
+-- No usable sound map: the host's, then a bake (by itself or asked).
+local function WithoutSoundMap( stale )
+	local function Own()
+		-- Tests bake on their own; maps marked "never" are left alone; once a session is enough.
+		local wanted = GetConVar( "pbs_bake_prompt" )
+		if ( file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
+		if ( cv.auto:GetBool() ) then timer.Create( "pbs_bake_auto", AUTO_DELAY, 1, AutoBake ) return end
+		if ( SoundMap.prompted or ( wanted and !wanted:GetBool() ) ) then return end
+		SoundMap.prompted = true
+		timer.Simple( 3, function() SoundMap.Prompt( stale ) end )
+	end
+	if ( !cv.accept:GetBool() ) then Own() return end
+	SoundMap.RequestShared( function( ok, why )
+		if ( ok ) then Say( "Sound map received from the host." ) return end
+		MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map from the host (", tostring( why ), ")\n" )
+		Own()
+	end )
+end
+
+local tried
 PBS.Hook( "Think", "pbs_soundmap_join", function()
 	if ( tried or !PBS.Map or PBS.Map.state.phase != "active" or !PBS.module or !PBS.module.SoundMapLoad ) then return end
 	tried = true
-	local ok, err = SoundMap.Load()
-	if ( ok ) then return end
-	MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map for ", game.GetMap(), " (", tostring( err ), ")\n" )
-	-- Tests bake on their own; maps marked "never" are left alone; once a session is enough.
-	local wanted = GetConVar( "pbs_bake_prompt" )
-	if ( prompted or ( wanted and !wanted:GetBool() ) or file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
-	prompted = true
-	timer.Simple( 3, SoundMap.Prompt )
+	local ok, err, stale = SoundMap.Load()
+	if ( ok and !stale ) then return end
+	if ( ok ) then MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "the sound map of ", game.GetMap(), " is from an older PBS: it works until a new bake replaces it\n" )
+	else MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map for ", game.GetMap(), " (", tostring( err ), ")\n" ) end
+	WithoutSoundMap( ok and stale )
 end )
 -- PBS switched off and on again forgets the map: load it again then.
 hook.Add( "PBS_EngineStopped", "pbs_soundmap", function() tried = false end )
 
--- A finished bake while playing: tell the player once.
+-- A bake finished: the Fast one goes on to the chosen level; the last one tells the player once.
 local lastPhase
 PBS.Hook( "Think", "pbs_soundmap_done", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase, _, _, err = PBS.module.SoundMapStatus()
 	if ( phase != lastPhase and lastPhase == "baking" ) then
+		local info = PBS.module.SoundMapInfo() or {}
+		if ( phase == "ready" and SoundMap.baking ) then LearnRates( info ) end
+		SoundMap.baking = nil
+		local nextLevel = SoundMap.refineTo
+		if ( phase == "ready" and nextLevel ) then
+			SoundMap.refineTo = nil
+			local ok, why = SoundMap.Bake( nextLevel )
+			if ( ok ) then lastPhase = "baking" return end
+			MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "the refined bake didn't start: ", tostring( why ), "\n" )
+		end
 		if ( phase == "ready" ) then
-			local info = PBS.module.SoundMapInfo() or {}
-			chat.AddText( Color( 120, 220, 120 ), "[PBS] ", color_white, string.format( "Sound map ready: %d rooms, %d portals (baked in %.0f s).", info.regions or 0, info.portals or 0, info.seconds or 0 ) )
+			local verdict = SoundMap.Report( info )
+			Say( string.format( "Sound map ready: %d rooms, %d doorways (baked in %.0f s). %s.", info.regions or 0, info.portals or 0, info.seconds or 0, verdict or "" ) )
 		elseif ( phase == "failed" ) then
+			SoundMap.refineTo = nil
 			chat.AddText( Color( 255, 180, 60 ), "[PBS] ", color_white, "Baking the sound map failed: ", tostring( err ) )
 		end
 	end
@@ -300,5 +635,7 @@ PBS.Hook( "HUDPaint", "pbs_soundmap_progress", function()
 	if ( !PBS.module or !PBS.module.SoundMapStatus ) then return end
 	local phase, progress, step = PBS.module.SoundMapStatus()
 	if ( phase != "baking" ) then return end
-	draw.SimpleTextOutlined( string.format( "PBS: baking the sound map, %d%% (%s)", math.floor( progress * 100 ), step ), "DermaDefault", ScrW() * 0.5, 8, Color( 255, 255, 255 ), TEXT_ALIGN_CENTER, TEXT_ALIGN_TOP, 1, Color( 0, 0, 0 ) )
+	local level = SoundMap.baking and SoundMap.LEVELS[ SoundMap.baking.level ]
+	local what = level and ( level.name .. ( SoundMap.refineTo and ", then " .. SoundMap.LEVELS[ SoundMap.refineTo ].name or "" ) ) or "the sound map"
+	draw.SimpleTextOutlined( string.format( "PBS: baking the sound map (%s), %d%% (%s)", what, math.floor( progress * 100 ), step ), "DermaDefault", ScrW() * 0.5, 8, Color( 255, 255, 255 ), TEXT_ALIGN_CENTER, TEXT_ALIGN_TOP, 1, Color( 0, 0, 0 ) )
 end )

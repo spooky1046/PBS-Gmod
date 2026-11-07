@@ -36,7 +36,9 @@ namespace pbs::geo
         LUMP_BRUSHSIDES = 19,
         LUMP_DISPINFO = 26,
         LUMP_DISP_VERTS = 33,
+        LUMP_AREAPORTALS = 21,
         LUMP_GAME_LUMP = 35,
+        LUMP_CLIPPORTALVERTS = 41,
         LUMP_TEXDATA_STRING_DATA = 43,
         LUMP_TEXDATA_STRING_TABLE = 44,
         kNumLumps = 64,
@@ -49,6 +51,9 @@ namespace pbs::geo
         LUMP_BRUSHSIDES, LUMP_DISPINFO, LUMP_DISP_VERTS, LUMP_GAME_LUMP, LUMP_TEXDATA_STRING_DATA,
         LUMP_TEXDATA_STRING_TABLE,
     };
+    // Lumps read when present (round 12): a map without them, or with them compressed, still
+    // loads. Not part of the map's version hash (map_bindings.cpp), so saved bakes stay valid.
+    inline constexpr int kOptionalLumps[] = { LUMP_AREAPORTALS, LUMP_CLIPPORTALVERTS };
 
     // Brush contents (bspflags.h).
     enum Contents : uint32_t
@@ -104,8 +109,24 @@ namespace pbs::geo
         std::string targetname;
         int model = 0;
         int solidity = 0;   // func_brush: 0 toggle, 1 never solid, 2 always solid
+        // An output of the map turns it on or off (Enable, Disable, Toggle), or it starts off: a
+        // func_brush like that is a door, not a wall (round 12, world.cpp).
+        bool toggled = false;
         Vec3 origin;
         Vec3 angles;
+    };
+
+    // A map's own areaportal (func_areaportal, func_areaportalwindow): the exact outline of a
+    // doorway or window the mapper sealed one area of the map from the next with (round 12, A3).
+    // From lump 21 (dareaportal_t, once per side: the first is kept) and lump 41 (its outline).
+    struct AreaPortal
+    {
+        int key = 0;                        // the entity's "portalnumber"
+        bool window = false;                // func_areaportalwindow (its target is a fade brush, not a door)
+        std::string target;                 // func_areaportal: the door that opens and shuts it
+        Vec3 normal;                        // unit, of its plane
+        std::vector<Vec3> polygon;          // its outline, convex, in its plane
+        std::vector<std::pair<Vec3, Vec3>> targetBoxes;   // the target's brush entities (all with its name), Hammer pose bounds
     };
 
     struct Bsp
@@ -134,6 +155,7 @@ namespace pbs::geo
         // is not a place anyone can be) and where players spawn.
         std::vector<Vec3> skyCameras;
         std::vector<Vec3> spawnPoints;
+        std::vector<AreaPortal> areaPortals;
         int staticPropVersion = 0;
         std::vector<std::string> warnings;   // non-fatal problems (e.g. compressed static props)
 

@@ -84,8 +84,14 @@ local OPTIONS = {
 	{ tab = "effects", section = "Bullets", cvar = "pbs_compat_m9k_nearmiss", kind = "check", label = "Replace M9K's own bullet whizz", advanced = true, cost = "none" },
 
 	-- Map and bake (with the status panel built below).
-	{ tab = "map", section = "Sound map", cvar = "pbs_bake_quality", kind = "choice", label = "Bake detail", choices = { { "Coarse (32-unit cubes, fastest)", 0 }, { "Normal (24)", 1 }, { "Fine (16, finds narrow vents; slower)", 2 } }, cost = "none", costText = "a longer bake, once per map" },
-	{ tab = "map", section = "Sound map", cvar = "pbs_bake_prompt", kind = "check", label = "Offer to bake on maps without a sound map", cost = "none" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_quality", kind = "choice", label = "Bake quality", choices = { { "Fast (32-unit cubes)", 0 }, { "Normal (24, finds vents)", 1 }, { "Accurate (16, reverb measured with rays)", 2 }, { "Ultra (preview: 12-unit cubes where they fit)", 3 } },
+		help = "Finer cubes find narrower doorways and vents. Each level's time and memory for this map are shown above.", cost = "none", costText = "a longer bake, once per map" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_auto", kind = "check", label = "Bake automatically", help = "Maps without a sound map are baked in the background 15-20 s after you spawn, without asking (not with under 2 GB of memory free).", cost = "low", costText = "a bake in the background, once per map" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_prompt", kind = "check", label = "Otherwise, offer to bake on maps without a sound map", cost = "none" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_refine", kind = "check", label = "Quick bake first", help = "A Fast sound map is ready in seconds; the chosen quality replaces it when done.", cost = "none" },
+	{ tab = "map", section = "Sharing", cvar = "pbs_bake_share_send", kind = "check", label = "Send my bakes to players who join", help = "Friends without a sound map for this map get yours instead of baking (they check it against the map).", server = true, cost = "low", costText = "on the host: a few hundred KB per player, once" },
+	{ tab = "map", section = "Sharing", cvar = "pbs_bake_share_accept", kind = "check", label = "Accept bakes from the host", help = "On a map you have no sound map for, take the host's. If anything about it is off, you bake your own.", cost = "none" },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_process", kind = "check", label = "Bake in a separate program", help = "pbs_baker.exe: the game's memory is untouched, and a crash can't take the game down. Off: in the game, on a background thread.", advanced = true, cost = "none" },
 	{ tab = "map", section = "Sound map", cvar = "pbs_show_rooms", kind = "check", label = "Show the rooms and doorways", help = "Doorways as coloured panes (orange: with a door), the room you are in as a box.", cost = "medium", costText = "drawing, only while on" },
 	{ tab = "map", section = "Map geometry", cvar = "pbs_map_auto", kind = "check", label = "Read each map's walls when it loads", advanced = true, cost = "low", costText = "a few seconds per map, saved" },
 
@@ -400,12 +406,14 @@ function Settings.Open( search )
 				if ( !SM ) then return "The sound map isn't available." end
 				local phase, progress, step, err = SM.Status()
 				local text = game.GetMap() .. ": "
-				if ( phase == "ready" ) then
+				if ( phase == "ready" or ( phase != "baking" and SM.info ) ) then
 					local i = SM.info or {}
 					text = text .. string.format( "sound map ready, %d rooms (%d outdoors), %d doorways (%d with doors), %.0f-unit cubes, baked in %.1f s", i.regions or 0, i.outdoorRegions or 0,
 						i.portals or 0, i.portalsWithDoors or 0, i.voxel or 0, i.seconds or 0 )
 				elseif ( phase == "baking" ) then
-					text = text .. string.format( "baking the sound map, %d%% (%s)", math.floor( ( progress or 0 ) * 100 ), step or "" )
+					local level = SM.baking and SM.LEVELS[ SM.baking.level ]
+					text = text .. string.format( "baking the sound map%s, %d%% (%s)%s", level and ( " (" .. level.name .. ")" ) or "", math.floor( ( progress or 0 ) * 100 ), step or "",
+						SM.info and "; the current one works meanwhile" or "" )
 				elseif ( phase == "failed" ) then
 					text = text .. "the bake failed: " .. tostring( err )
 				else
@@ -415,16 +423,58 @@ function Settings.Open( search )
 				if ( m and m.phase != "active" ) then text = text .. "\nMap geometry: " .. ( m.message != "" and m.message or m.phase ) end
 				return text
 			end )
+			-- How the last bake went (round 12, D3): one line, then the details.
+			LiveLabel( p, function()
+				local SM = PBS.SoundMap
+				local verdict, lines = SM and SM.Report()
+				if ( !verdict ) then return "" end
+				return "Quality: " .. verdict .. "\n" .. table.concat( lines, "\n" )
+			end )
 			local row = Row( p )
-			Button( row, "Bake now", function() local ok, err = PBS.SoundMap.Bake() if ( !ok ) then Derma_Message( "The bake didn't start: " .. tostring( err ), "Physically Based Sound", "OK" ) end end )
-			Button( row, "Cancel the bake", function() if ( PBS.module and PBS.module.SoundMapCancel ) then PBS.module.SoundMapCancel() end end )
-			Button( row, "Delete this map's bake", function()
+			Button( row, "Bake now", function() local ok, err = PBS.SoundMap.BakeSmart() if ( !ok ) then Derma_Message( "The bake didn't start: " .. tostring( err ), "Physically Based Sound", "OK" ) end end )
+			Button( row, "Cancel the bake", function() PBS.SoundMap.Cancel() end )
+			local higher = Button( row, "Bake again at a higher level", function()
+				local i = PBS.SoundMap.info
+				local q = math.min( 3, math.max( ( i and i.quality or -1 ), GetConVar( "pbs_bake_quality" ):GetInt() - 1 ) + 1 )
+				RunConsoleCommand( "pbs_bake_quality", tostring( q ) )
+				local ok, err = PBS.SoundMap.Bake( q )
+				if ( !ok ) then Derma_Message( "The bake didn't start: " .. tostring( err ), "Physically Based Sound", "OK" ) end
+			end, 180 )
+			local higherThink = higher.Think
+			higher.Think = function( self )
+				if ( higherThink ) then higherThink( self ) end
+				local i = PBS.SoundMap and PBS.SoundMap.info
+				self:SetEnabled( i != nil and ( i.quality or -1 ) < 3 )
+			end
+			local row3 = Row( p )
+			Button( row3, "Delete this map's bake", function()
 				Derma_Query( "Delete the saved sound map of " .. game.GetMap() .. "?", "Physically Based Sound", "Delete", function()
 					file.Delete( "pbs/soundmaps/" .. game.GetMap() .. ".dat" )
 					if ( PBS.module and PBS.module.SoundMapClear ) then PBS.module.SoundMapClear() end
 				end, "Cancel" )
 			end )
-			Note( p, "The bake runs in the background while you play, at low priority, and is saved for next time. Everyone bakes their own.", 4 )
+			-- Each level's estimate for this map: time and peak memory, orange over half the free
+			-- memory, red over all of it (round 12, stage C).
+			Heading( p, "Estimates for this map" )
+			if ( PBS.SoundMap ) then PBS.SoundMap.Estimate() end
+			for q = 0, 3 do
+				local l = vgui.Create( "DLabel", p )
+				l:SetTextColor( TEXT )
+				l:Dock( TOP )
+				l:DockMargin( 24, 0, 8, 2 )
+				local nextUpdate = 0
+				l.Think = function( self )
+					if ( RealTime() < nextUpdate or !PBS.SoundMap ) then return end
+					nextUpdate = RealTime() + 0.5
+					local text, col = PBS.SoundMap.EstimateText( q )
+					local free = PBS.SoundMap.Memory()
+					self:SetText( text .. ( q == GetConVar( "pbs_bake_quality" ):GetInt() and "   (chosen)" or "" ) )
+					self:SetTextColor( col or TEXT )
+					self:SizeToContents()
+					if ( q == 3 and free ) then self:SetTooltip( string.format( "%.1f GB of memory free now", free / 1e9 ) ) end
+				end
+			end
+			Note( p, "The bake runs in the background in a separate program, at low priority, and is saved for next time. Hosts can send theirs to friends (below).", 4 )
 			FillTab( p, t.id )
 			local row2 = Row( p )
 			Button( row2, "Forget \"never for this map\"", function() file.Delete( "pbs/soundmap_never.txt" ) end, 200 )

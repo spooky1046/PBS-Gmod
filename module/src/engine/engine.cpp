@@ -1116,11 +1116,35 @@ namespace pbs
                 m_paused = c.paused;
                 break;
             case CommandType::SoundMap:
-                // Another map (or none): every room reverb is free again.
+            {
+                // Another map (or none): every room reverb is free again. When one map replaces
+                // another while playing (a finer bake, the host's: round 12, D2), the tails ringing
+                // now move to the retiring buses and fade out over kRetireSeconds instead of
+                // stopping dead (retiring buses never look up their old room).
+                int moved = 0;
+                if ( m_regions && c.regions && m_roomBuses )
+                    for ( int k = 0; k < kRoomBuses && moved < kRetireBuses; k++ )
+                    {
+                        RoomBus& b = m_roomBuses[ size_t( k ) ];
+                        if ( b.region < 0 || b.reverb.Silent() ) continue;
+                        RoomBus& ret = m_roomBuses[ size_t( kRoomBuses + moved ) ];
+                        std::swap( ret.reverb, b.reverb );
+                        ret.region = b.region;
+                        ret.from = b.from;
+                        ret.area = b.area;
+                        ret.hasFrom = b.hasFrom;
+                        ret.own = b.own;
+                        ret.appliedGain = b.appliedGain;
+                        ret.retiring = true;
+                        ret.retireGain = 1.0f;
+                        if ( ret.binaural ) iplBinauralEffectReset( ret.binaural );
+                        moved++;
+                    }
                 m_regions = c.regions;
                 m_regionCount = c.regions ? c.regionCount : 0;
                 for ( int k = 0; m_roomBuses && k < kRoomBuses + kRetireBuses; k++ )
                 {
+                    if ( k >= kRoomBuses && k < kRoomBuses + moved ) continue;   // a tail fading out
                     RoomBus& b = m_roomBuses[ size_t( k ) ];
                     b.region = -1;
                     b.hasFrom = false;
@@ -1129,6 +1153,7 @@ namespace pbs
                 }
                 m_lastBlockRegion = -1;
                 break;
+            }
             }
         }
     }
@@ -1826,8 +1851,11 @@ namespace pbs
             for ( int w = 0; w < v.prop.wayCount && w < 3; w++ )
             {
                 const soundmap::Way& way = v.prop.ways[ w ];
-                const float g = DistanceGain( UnitsToMetres( way.length ), v.params.level, m_settings.distance );
-                const float detour = straightLen / std::max( straightLen, way.length );
+                // Loudness by how far it spreads: its length, except through ducts (round 12: a vent
+                // guides sound without spreading it, soundmap::DuctSpread).
+                const float spread = way.spread > 0.0f ? way.spread : way.length;
+                const float g = DistanceGain( UnitsToMetres( spread ), v.params.level, m_settings.distance );
+                const float detour = straightLen / std::max( straightLen, spread );
                 Arrival& a = arr[ na++ ];
                 a.length = std::max( 1.0f, way.length );
                 a.weight = 1.0f;

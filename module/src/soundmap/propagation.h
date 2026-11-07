@@ -20,6 +20,7 @@
 
 #include "sound_map.h"
 
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -46,12 +47,35 @@ namespace pbs::soundmap
         Vec3 from;                   // the last opening's point on the way: where it seems to come from
         Vec3 via;                    // the point just before `from` (the previous opening, or the source):
                                      // where the sound passes through `from` from, for the portal-plane crossfade
-        float length = 0.0f;         // units, along the way
-        float loss[ 3 ] = { 0, 0, 0 };   // dB per band from bending and doors (not distance)
+        float length = 0.0f;         // units, along the way (through a duct: along the duct)
+        // Units: how far it spreads as in open air, for its loudness (DistanceGain and the detour). The
+        // length, except through ducts (Region::duct), which guide it without spreading (duct model,
+        // round 12: DuctSpread).
+        float spread = 0.0f;
+        float loss[ 3 ] = { 0, 0, 0 };   // dB per band from bending and doors (not distance); in ducts, their walls and bends too
         int portals = 0;             // openings passed
         int entry = -1;              // the portal it enters your room by
         float entryHalfWidth = 48.0f;   // half the entry opening's width (at least 48 u), for the crossfade
     };
+
+    // The duct model (round 12, corners.md F8). A vent or duct guides sound along it like a speaking
+    // tube: inside, it doesn't spread, it loses a little to the walls per metre and a little per bend
+    // (hard walls carry treble round a bend by reflection, so far less than the open-air turn cap).
+    // The values are a hypothesis to tune by ear (duct acoustics: ASHRAE, unlined sheet-metal ducts
+    // and elbows, about 0.1-0.3 dB/m and 1-3 dB per square elbow at these bands).
+    constexpr float kDuctLossDbPerM[ 3 ] = { 0.25f, 0.15f, 0.1f };
+    constexpr float kDuctBendDbPer90[ 3 ] = { 1.0f, 2.0f, 3.0f };
+
+    // How far a way spreads as in open air, from its legs in order (units): a source in a duct
+    // starts as a point sqrt(S / 2 pi) away (half its power each way, so the duct's intensity W / 2S);
+    // inside a duct nothing is added; out of a duct's mouth (into a half space) it spreads again, at
+    // the rate of the intensity it came out with: L / r0 per unit of distance. Entering a duct from
+    // the open, the duct takes what reaches its mouth (L stays, but at least r0). So from inside a
+    // vent: r0 + distance from the mouth; into a vent: the distance to the mouth; room to room
+    // through one: d1 (r0 + d2) / r0, much weaker than through a doorway, as a small duct's mouth
+    // catches only a little of a far sound (its reverberant share goes by the rooms' coupling).
+    struct DuctLegSpread { float length = 0.0f; float r0 = 0.0f; };   // r0 > 0: a duct leg (units)
+    float DuctSpread( const DuctLegSpread* legs, int count );
 
     struct Propagation
     {
@@ -108,13 +132,42 @@ namespace pbs::soundmap
 
         // A portal between two cells of the same acoustic space (a bake cut, not a doorway).
         bool Internal( const Portal& p ) const;
-        // How open a portal is: its most open door leaf (1 with no door).
+        // How open a portal is: 1 minus the share of it its shut leaves cover (1 with no door).
         float PortalOpen( const Portal& p ) const;
+
+        // A leg inside a duct region, along the duct (its voxels' geodesic, pulled tight): length
+        // (units), the turning on the way (degrees, bends of 10 degrees or more), the direction it
+        // leaves `from` and the one it arrives at the portal in. ok false: not a duct, or not reached.
+        struct DuctLeg { float length = 0.0f, turn = 0.0f; Vec3 depart, arrive; bool ok = false; };
+        bool IsDuct( int region ) const { return region >= 0 && size_t( region ) < m_ductOf.size() && m_ductOf[ size_t( region ) ] >= 0; }
+        DuctLeg DuctPath( int region, Vec3 from, int portal ) const;
 
     private:
         const SoundMap& m_map;
         std::vector<float> m_absorption;       // per region: its space's
         std::vector<float> m_cellAbsorption;   // per region: its own (joints inside its space not counted)
         std::vector<float> m_doorOpen;
+
+        // Duct regions (round 12): their voxels in a box, a chamfer distance field from each of their
+        // portals, and the legs between their portals (worked out once, at load).
+        struct Duct
+        {
+            int region = -1;
+            int x0 = 0, y0 = 0, z0 = 0, nx = 0, ny = 0, nz = 0;   // voxel box
+            std::vector<int32_t> cell;                            // box -> voxel index, -1 not in it
+            std::vector<std::array<int, 3>> voxels;
+            std::vector<int> portals;                             // the region's portal indices
+            std::vector<int> anchor;                              // per portal: its nearest voxel
+            std::vector<std::vector<uint32_t>> field;             // per portal: thirds of a voxel, per voxel
+            std::vector<DuctLeg> between;                         // portals x portals
+            float r0 = 0.0f;                                      // units: sqrt(S / 2 pi)
+        };
+        std::vector<Duct> m_ducts;
+        std::vector<int> m_ductOf;             // per region: index into m_ducts, -1 not a duct
+        const Duct* DuctOf( int region ) const { return IsDuct( region ) ? &m_ducts[ size_t( m_ductOf[ size_t( region ) ] ) ] : nullptr; }
+        void BuildDucts();
+        int DuctVoxel( const Duct& d, Vec3 p ) const;              // the duct's voxel at p, or the nearest (-1: none near)
+        float DuctDistance( const Duct& d, Vec3 from, size_t portalSlot ) const;   // units, by the field (quick)
+        DuctLeg DuctWalk( const Duct& d, int fromVoxel, Vec3 fromPoint, size_t portalSlot ) const;
     };
 }

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <queue>
 
 namespace pbs::soundmap
@@ -83,6 +85,253 @@ namespace pbs::soundmap
                 m_absorption[ r * 3 + size_t( b ) ] = g.space >= 0 && size_t( g.space ) < n ? std::max( 0.5f, space[ size_t( g.space ) * 3 + size_t( b ) ] ) : m_cellAbsorption[ r * 3 + size_t( b ) ];
         }
         m_doorOpen.assign( map.doors.size(), 1.0f );
+        BuildDucts();
+    }
+
+    //
+    // Ducts (round 12, corners.md F8).
+    //
+
+    float DuctSpread( const DuctLegSpread* legs, int count )
+    {
+        float spread = 0.0f, rate = 1.0f, r0 = 0.0f;
+        bool inDuct = false;
+        for ( int i = 0; i < count; i++ )
+        {
+            const DuctLegSpread& g = legs[ i ];
+            if ( g.r0 > 0.0f )
+            {
+                // A source in it starts r0 away; from the open, the mouth takes what reaches it.
+                if ( !inDuct ) spread = std::max( spread, g.r0 );
+                inDuct = true;
+                r0 = g.r0;
+                continue;
+            }
+            // Out of a mouth: it spreads again from there, at the rate of what came out.
+            if ( inDuct ) { rate = spread / std::max( 1e-3f, r0 ); inDuct = false; }
+            spread += rate * g.length;
+        }
+        return spread;
+    }
+
+    void Propagator::BuildDucts()
+    {
+        m_ductOf.assign( m_map.regions.size(), -1 );
+        const float v = m_map.voxel;
+        if ( v <= 0.0f ) return;
+        constexpr int kSteps[ 26 ][ 4 ] = {   // dx, dy, dz, chamfer weight (thirds of a voxel)
+            { 1, 0, 0, 3 }, { -1, 0, 0, 3 }, { 0, 1, 0, 3 }, { 0, -1, 0, 3 }, { 0, 0, 1, 3 }, { 0, 0, -1, 3 },
+            { 1, 1, 0, 4 }, { 1, -1, 0, 4 }, { -1, 1, 0, 4 }, { -1, -1, 0, 4 }, { 1, 0, 1, 4 }, { 1, 0, -1, 4 },
+            { -1, 0, 1, 4 }, { -1, 0, -1, 4 }, { 0, 1, 1, 4 }, { 0, 1, -1, 4 }, { 0, -1, 1, 4 }, { 0, -1, -1, 4 },
+            { 1, 1, 1, 5 }, { 1, 1, -1, 5 }, { 1, -1, 1, 5 }, { 1, -1, -1, 5 }, { -1, 1, 1, 5 }, { -1, 1, -1, 5 }, { -1, -1, 1, 5 }, { -1, -1, -1, 5 } };
+        for ( size_t r = 0; r < m_map.regions.size(); r++ )
+        {
+            const Region& g = m_map.regions[ r ];
+            if ( !g.duct || g.crossSection <= 0.0f || g.portals.empty() ) continue;
+            Duct d;
+            d.region = int( r );
+            d.x0 = int( std::floor( ( g.mins.x - m_map.origin.x ) / v ) ) - 1;
+            d.y0 = int( std::floor( ( g.mins.y - m_map.origin.y ) / v ) ) - 1;
+            d.z0 = int( std::floor( ( g.mins.z - m_map.origin.z ) / v ) ) - 1;
+            d.nx = int( std::ceil( ( g.maxs.x - m_map.origin.x ) / v ) ) + 1 - d.x0;
+            d.ny = int( std::ceil( ( g.maxs.y - m_map.origin.y ) / v ) ) + 1 - d.y0;
+            d.nz = int( std::ceil( ( g.maxs.z - m_map.origin.z ) / v ) ) + 1 - d.z0;
+            if ( d.nx <= 0 || d.ny <= 0 || d.nz <= 0 || int64_t( d.nx ) * d.ny * d.nz > ( int64_t( 1 ) << 22 ) ) continue;   // no duct is that big
+            d.cell.assign( size_t( d.nx ) * d.ny * d.nz, -1 );
+            for ( int z = 0; z < d.nz; z++ )
+                for ( int y = 0; y < d.ny; y++ )
+                    for ( int x = 0; x < d.nx; x++ )
+                        if ( m_map.VoxelRegion( d.x0 + x, d.y0 + y, d.z0 + z ) == uint16_t( r + 1 ) )
+                        {
+                            d.cell[ size_t( x ) + size_t( d.nx ) * ( size_t( y ) + size_t( d.ny ) * size_t( z ) ) ] = int32_t( d.voxels.size() );
+                            d.voxels.push_back( { d.x0 + x, d.y0 + y, d.z0 + z } );
+                        }
+            if ( d.voxels.empty() ) continue;
+            d.r0 = std::sqrt( g.crossSection / ( 2.0f * kPi ) ) / kMetresPerUnit;
+            d.portals = g.portals;
+            auto centre = [ & ]( const std::array<int, 3>& c ) { return Vec3{ m_map.origin.x + ( c[ 0 ] + 0.5f ) * v, m_map.origin.y + ( c[ 1 ] + 0.5f ) * v, m_map.origin.z + ( c[ 2 ] + 0.5f ) * v }; };
+            for ( int pi : d.portals )
+            {
+                // The opening's own voxel in the duct: the nearest to its centre.
+                const Vec3 pc = pi >= 0 && size_t( pi ) < m_map.portals.size() ? m_map.portals[ size_t( pi ) ].center : g.centroid;
+                int best = 0;
+                float bestD = 1e30f;
+                for ( size_t k = 0; k < d.voxels.size(); k++ )
+                {
+                    const Vec3 c = centre( d.voxels[ k ] ) - pc;
+                    const float dd = Dot( c, c );
+                    if ( dd < bestD ) { bestD = dd; best = int( k ); }
+                }
+                d.anchor.push_back( best );
+                // Chamfer distance (3-4-5) through the duct's voxels from it.
+                std::vector<uint32_t> field( d.voxels.size(), UINT32_MAX );
+                using Item = std::pair<uint32_t, int>;
+                std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
+                field[ size_t( best ) ] = 0;
+                queue.push( { 0u, best } );
+                while ( !queue.empty() )
+                {
+                    const auto [ dist, k ] = queue.top();
+                    queue.pop();
+                    if ( dist > field[ size_t( k ) ] ) continue;
+                    const auto& c = d.voxels[ size_t( k ) ];
+                    for ( const auto& s : kSteps )
+                    {
+                        const int x = c[ 0 ] + s[ 0 ] - d.x0, y = c[ 1 ] + s[ 1 ] - d.y0, z = c[ 2 ] + s[ 2 ] - d.z0;
+                        if ( x < 0 || y < 0 || z < 0 || x >= d.nx || y >= d.ny || z >= d.nz ) continue;
+                        const int32_t q = d.cell[ size_t( x ) + size_t( d.nx ) * ( size_t( y ) + size_t( d.ny ) * size_t( z ) ) ];
+                        if ( q < 0 ) continue;
+                        const uint32_t nd = dist + uint32_t( s[ 3 ] );
+                        if ( nd < field[ size_t( q ) ] ) { field[ size_t( q ) ] = nd; queue.push( { nd, q } ); }
+                    }
+                }
+                d.field.push_back( std::move( field ) );
+            }
+            // The legs between its openings, once.
+            const size_t np = d.portals.size();
+            d.between.resize( np * np );
+            for ( size_t i = 0; i < np; i++ )
+                for ( size_t j = 0; j < np; j++ )
+                    if ( i != j ) d.between[ i * np + j ] = DuctWalk( d, d.anchor[ i ], m_map.portals[ size_t( d.portals[ i ] ) ].center, j );
+            m_ductOf[ r ] = int( m_ducts.size() );
+            m_ducts.push_back( std::move( d ) );
+        }
+    }
+
+    int Propagator::DuctVoxel( const Duct& d, Vec3 p ) const
+    {
+        const float v = m_map.voxel;
+        const int x = int( std::floor( ( p.x - m_map.origin.x ) / v ) ) - d.x0, y = int( std::floor( ( p.y - m_map.origin.y ) / v ) ) - d.y0, z = int( std::floor( ( p.z - m_map.origin.z ) / v ) ) - d.z0;
+        auto at = [ & ]( int xx, int yy, int zz ) -> int32_t
+        {
+            if ( xx < 0 || yy < 0 || zz < 0 || xx >= d.nx || yy >= d.ny || zz >= d.nz ) return -1;
+            return d.cell[ size_t( xx ) + size_t( d.nx ) * ( size_t( yy ) + size_t( d.ny ) * size_t( zz ) ) ];
+        };
+        if ( const int32_t k = at( x, y, z ); k >= 0 ) return k;
+        // In a wall beside it (RegionAt looks 2 voxels round): the nearest of its voxels.
+        int best = -1, bestD = 1 << 30;
+        for ( int dz = -2; dz <= 2; dz++ )
+            for ( int dy = -2; dy <= 2; dy++ )
+                for ( int dx = -2; dx <= 2; dx++ )
+                {
+                    const int32_t k = at( x + dx, y + dy, z + dz );
+                    const int dd = dx * dx + dy * dy + dz * dz;
+                    if ( k >= 0 && dd < bestD ) { bestD = dd; best = k; }
+                }
+        return best;
+    }
+
+    float Propagator::DuctDistance( const Duct& d, Vec3 from, size_t slot ) const
+    {
+        const Vec3 target = m_map.portals[ size_t( d.portals[ slot ] ) ].center;
+        const int k = DuctVoxel( d, from );
+        if ( k < 0 || d.field[ slot ][ size_t( k ) ] == UINT32_MAX ) return Length( target - from );
+        const float v = m_map.voxel;
+        const auto& c = d.voxels[ size_t( k ) ];
+        const Vec3 centre{ m_map.origin.x + ( c[ 0 ] + 0.5f ) * v, m_map.origin.y + ( c[ 1 ] + 0.5f ) * v, m_map.origin.z + ( c[ 2 ] + 0.5f ) * v };
+        return float( d.field[ slot ][ size_t( k ) ] ) / 3.0f * v + Length( centre - from );
+    }
+
+    Propagator::DuctLeg Propagator::DuctWalk( const Duct& d, int from, Vec3 fromPoint, size_t slot ) const
+    {
+        DuctLeg leg;
+        const std::vector<uint32_t>& field = d.field[ slot ];
+        if ( from < 0 || field[ size_t( from ) ] == UINT32_MAX ) return leg;
+        const float v = m_map.voxel;
+        auto centre = [ & ]( int k ) { const auto& c = d.voxels[ size_t( k ) ]; return Vec3{ m_map.origin.x + ( c[ 0 ] + 0.5f ) * v, m_map.origin.y + ( c[ 1 ] + 0.5f ) * v, m_map.origin.z + ( c[ 2 ] + 0.5f ) * v }; };
+        auto cellAt = [ & ]( int x, int y, int z ) -> int32_t
+        {
+            x -= d.x0; y -= d.y0; z -= d.z0;
+            if ( x < 0 || y < 0 || z < 0 || x >= d.nx || y >= d.ny || z >= d.nz ) return -1;
+            return d.cell[ size_t( x ) + size_t( d.nx ) * ( size_t( y ) + size_t( d.ny ) * size_t( z ) ) ];
+        };
+        // Down the field to the opening: the voxels of the shortest way.
+        std::vector<Vec3> points{ fromPoint };
+        int k = from;
+        for ( size_t guard = 0; guard < d.voxels.size() && field[ size_t( k ) ] > 0; guard++ )
+        {
+            const auto& c = d.voxels[ size_t( k ) ];
+            int next = -1;
+            uint32_t best = field[ size_t( k ) ];
+            for ( int dz = -1; dz <= 1; dz++ )
+                for ( int dy = -1; dy <= 1; dy++ )
+                    for ( int dx = -1; dx <= 1; dx++ )
+                    {
+                        const int32_t q = cellAt( c[ 0 ] + dx, c[ 1 ] + dy, c[ 2 ] + dz );
+                        if ( q >= 0 && field[ size_t( q ) ] < best ) { best = field[ size_t( q ) ]; next = q; }
+                    }
+            if ( next < 0 ) break;
+            k = next;
+            points.push_back( centre( k ) );
+        }
+        points.push_back( m_map.portals[ size_t( d.portals[ slot ] ) ].center );
+        // Pulled tight: from each corner, the farthest point still in sight through the duct (a
+        // point counts as inside when its voxel, or one a third of a voxel off along an axis, is the
+        // duct's, so a diagonal duct's staircase of voxels is one straight run).
+        auto inside = [ & ]( Vec3 p )
+        {
+            const float o = 0.35f * v;
+            const Vec3 offs[ 7 ] = { { 0, 0, 0 }, { o, 0, 0 }, { -o, 0, 0 }, { 0, o, 0 }, { 0, -o, 0 }, { 0, 0, o }, { 0, 0, -o } };
+            for ( const Vec3& f : offs )
+            {
+                const Vec3 q = p + f;
+                if ( cellAt( int( std::floor( ( q.x - m_map.origin.x ) / v ) ), int( std::floor( ( q.y - m_map.origin.y ) / v ) ), int( std::floor( ( q.z - m_map.origin.z ) / v ) ) ) >= 0 ) return true;
+            }
+            return false;
+        };
+        auto sight = [ & ]( Vec3 a, Vec3 b )
+        {
+            const float len = Length( b - a );
+            const int steps = std::max( 2, int( std::ceil( len / ( 0.5f * v ) ) ) );
+            for ( int s = 1; s < steps; s++ )
+                if ( !inside( a + ( b - a ) * ( float( s ) / float( steps ) ) ) ) return false;
+            return true;
+        };
+        std::vector<Vec3> line{ points[ 0 ] };
+        const size_t last = points.size() - 1;
+        for ( size_t i = 0; i < last; )
+        {
+            size_t lo = i + 1, hi = last;
+            if ( !sight( points[ i ], points[ hi ] ) )
+            {
+                while ( hi - lo > 1 )
+                {
+                    const size_t mid = ( lo + hi ) / 2;
+                    if ( sight( points[ i ], points[ mid ] ) ) lo = mid;
+                    else hi = mid;
+                }
+                hi = lo;
+            }
+            line.push_back( points[ hi ] );
+            i = hi;
+        }
+        for ( size_t i = 0; i + 1 < line.size(); i++ ) leg.length += Length( line[ i + 1 ] - line[ i ] );
+        std::vector<Vec3> dirs;
+        for ( size_t i = 0; i + 1 < line.size(); i++ )
+        {
+            const Vec3 s = line[ i + 1 ] - line[ i ];
+            const float l = Length( s );
+            if ( l > 1e-3f ) dirs.push_back( s * ( 1.0f / l ) );
+        }
+        if ( dirs.empty() ) return leg;
+        for ( size_t i = 0; i + 1 < dirs.size(); i++ )
+        {
+            const float turn = std::acos( std::clamp( Dot( dirs[ i ], dirs[ i + 1 ] ), -1.0f, 1.0f ) ) * 57.29578f;
+            if ( turn >= 10.0f ) leg.turn += turn;
+        }
+        leg.depart = dirs.front();
+        leg.arrive = dirs.back();
+        leg.ok = true;
+        return leg;
+    }
+
+    Propagator::DuctLeg Propagator::DuctPath( int region, Vec3 from, int portal ) const
+    {
+        const Duct* d = DuctOf( region );
+        if ( !d ) return {};
+        for ( size_t s = 0; s < d->portals.size(); s++ )
+            if ( d->portals[ s ] == portal ) return DuctWalk( *d, DuctVoxel( *d, from ), from, s );
+        return {};
     }
 
     bool Propagator::Internal( const Portal& p ) const
@@ -94,12 +343,17 @@ namespace pbs::soundmap
 
     float Propagator::PortalOpen( const Portal& p ) const
     {
-        // Double doors: the opening is as open as its most open leaf.
+        // Round 12: each leaf shuts its share of the opening (LinkDoors: Portal::doorShut) as far as
+        // it is shut (the server sends how much of its shut place each leaf still covers), so one
+        // leaf of a double door open leaves half of it open, and a door with a gap beside it never
+        // shuts all of it. Without shares (a portal made by hand), the leaves share it equally.
         if ( !p.doors.empty() )
         {
-            float open = 0.0f;
-            for ( int d : p.doors ) open = std::max( open, DoorOpen( d ) );
-            return open;
+            const bool shares = p.doorShut.size() == p.doors.size();
+            float shut = 0.0f;
+            for ( size_t k = 0; k < p.doors.size(); k++ )
+                shut += ( shares ? p.doorShut[ k ] : 1.0f / float( p.doors.size() ) ) * ( 1.0f - DoorOpen( p.doors[ k ] ) );
+            return std::clamp( 1.0f - shut, 0.0f, 1.0f );
         }
         return p.door >= 0 ? DoorOpen( p.door ) : 1.0f;
     }
@@ -244,10 +498,32 @@ namespace pbs::soundmap
         using Item = std::pair<float, int>;   // negative cost for a max-heap, portal
         std::priority_queue<Item> queue;
         auto penalty = [ & ]( const Portal& p ) { return p.door < 0 && p.doors.empty() ? 1.0f : 1.0f + 10.0f * ( 1.0f - PortalOpen( p ) ); };
+        // Ducts (round 12): a leg inside one runs along it, not through its walls.
+        auto slotOf = [ & ]( const Duct& d, int pi ) -> size_t
+        {
+            for ( size_t s = 0; s < d.portals.size(); s++ )
+                if ( d.portals[ s ] == pi ) return s;
+            return SIZE_MAX;
+        };
+        auto pointToPortal = [ & ]( int region, Vec3 from, int pi ) -> float
+        {
+            if ( const Duct* d = DuctOf( region ) )
+                if ( const size_t s = slotOf( *d, pi ); s != SIZE_MAX ) return DuctDistance( *d, from, s );
+            return Length( m_map.portals[ size_t( pi ) ].center - from );
+        };
+        auto portalToPortal = [ & ]( int region, int pi, int qi ) -> DuctLeg
+        {
+            if ( const Duct* d = DuctOf( region ) )
+            {
+                const size_t s = slotOf( *d, pi ), t = slotOf( *d, qi );
+                if ( s != SIZE_MAX && t != SIZE_MAX ) return d->between[ s * d->portals.size() + t ];
+            }
+            return {};
+        };
         for ( int pi : m_map.regions[ size_t( rs ) ].portals )
         {
             const Portal& p = m_map.portals[ size_t( pi ) ];
-            const float c = Length( p.center - source ) * penalty( p );
+            const float c = pointToPortal( rs, source, pi ) * penalty( p );
             if ( c < dist[ size_t( pi ) ] ) { dist[ size_t( pi ) ] = c; queue.push( { -c, pi } ); }
         }
         std::vector<int> hopsTo( portalCount, 0 );
@@ -266,7 +542,8 @@ namespace pbs::soundmap
                 {
                     if ( qi == pi ) continue;
                     const Portal& q = m_map.portals[ size_t( qi ) ];
-                    const float c = cost + Length( q.center - p.center ) * penalty( q );
+                    const DuctLeg along = portalToPortal( side, pi, qi );
+                    const float c = cost + ( along.ok ? along.length : Length( q.center - p.center ) ) * penalty( q );
                     if ( c < dist[ size_t( qi ) ] )
                     {
                         dist[ size_t( qi ) ] = c;
@@ -280,7 +557,7 @@ namespace pbs::soundmap
         // Candidates: each opening into the listener's room.
         std::vector<std::pair<float, int>> entries;
         for ( int pi : m_map.regions[ size_t( rl ) ].portals )
-            if ( dist[ size_t( pi ) ] < 1e29f ) entries.push_back( { dist[ size_t( pi ) ] + Length( listener - m_map.portals[ size_t( pi ) ].center ), pi } );
+            if ( dist[ size_t( pi ) ] < 1e29f ) entries.push_back( { dist[ size_t( pi ) ] + pointToPortal( rl, listener, pi ), pi } );
         std::sort( entries.begin(), entries.end() );
         for ( const auto& [ total, last ] : entries )
         {
@@ -293,16 +570,53 @@ namespace pbs::soundmap
                 if ( chain.size() > size_t( maxHops ) + 2 ) break;
             }
             std::reverse( chain.begin(), chain.end() );
-            // Pull tight: each opening's point on the line between its neighbours' points.
             const size_t n = chain.size();
+            // The legs: 0 from the sound to the first opening, i to opening i, n from the last one
+            // to you, each in one room. One in a duct runs along it (round 12): its length, bends and
+            // the directions it leaves and arrives in stand for the straight line's.
+            std::vector<DuctLeg> duct( n + 1 );
+            std::vector<float> ductR0( n + 1, 0.0f );
+            bool anyDuct = false;
+            for ( size_t k = 0; k <= n; k++ )
+            {
+                int region = rs;
+                if ( k == n ) region = rl;
+                else if ( k > 0 )
+                {
+                    const Portal& p = m_map.portals[ size_t( chain[ k - 1 ] ) ];
+                    const Portal& q = m_map.portals[ size_t( chain[ k ] ) ];
+                    region = p.a == q.a || p.a == q.b ? p.a : p.b;
+                }
+                if ( !IsDuct( region ) ) continue;
+                if ( k == 0 ) duct[ k ] = DuctPath( region, source, chain[ 0 ] );
+                else if ( k == n )
+                {
+                    // Walked from you to the opening: turned round.
+                    const DuctLeg back = DuctPath( region, listener, chain[ n - 1 ] );
+                    duct[ k ] = back;
+                    duct[ k ].depart = back.arrive * -1.0f;
+                    duct[ k ].arrive = back.depart * -1.0f;
+                }
+                else duct[ k ] = portalToPortal( region, chain[ k - 1 ], chain[ k ] );
+                if ( duct[ k ].ok ) { anyDuct = true; ductR0[ k ] = DuctOf( region )->r0; }
+            }
+            // The points before and after opening i: the neighbours' points, or along a duct leg,
+            // where the leg would start or end if the duct were straight (so a bend inside the duct
+            // is no bend at the opening, and the turn at a vent's mouth is from the duct's axis).
             std::vector<Vec3> x( n );
+            auto ends = [ & ]( size_t i, Vec3& a, Vec3& b )
+            {
+                a = duct[ i ].ok ? x[ i ] - duct[ i ].arrive * duct[ i ].length : ( i == 0 ? source : x[ i - 1 ] );
+                b = duct[ i + 1 ].ok ? x[ i ] + duct[ i + 1 ].depart * duct[ i + 1 ].length : ( i + 1 == n ? listener : x[ i + 1 ] );
+            };
+            // Pull tight: each opening's point on the line between its neighbours' points.
             std::vector<bool> bent( n, false );
             for ( size_t i = 0; i < n; i++ ) x[ i ] = m_map.portals[ size_t( chain[ i ] ) ].center;
             for ( int iteration = 0; iteration < 6; iteration++ )
                 for ( size_t i = 0; i < n; i++ )
                 {
-                    const Vec3 a = i == 0 ? source : x[ i - 1 ];
-                    const Vec3 b = i + 1 == n ? listener : x[ i + 1 ];
+                    Vec3 a, b;
+                    ends( i, a, b );
                     bool clamped = false;
                     x[ i ] = Through( m_map.portals[ size_t( chain[ i ] ) ], a, b, clamped );
                     bent[ i ] = clamped;
@@ -313,15 +627,23 @@ namespace pbs::soundmap
             w.from = x[ n - 1 ];
             // Where it passes through the entry from (the opening before it, or the sound), and the
             // entry's half-width: the engine crossfades toward `via` while you stand in the opening.
-            w.via = n >= 2 ? x[ n - 2 ] : source;
+            {
+                Vec3 a, b;
+                ends( n - 1, a, b );
+                w.via = a;
+            }
             w.entryHalfWidth = std::max( 48.0f, 0.5f * m_map.portals[ size_t( last ) ].width );
+            std::vector<DuctLegSpread> spread( n + 1 );
+            float ductTurn = 0.0f;
             Vec3 at = source;
             for ( size_t i = 0; i < n; i++ )
             {
-                w.length += Length( x[ i ] - at );
+                const float leg = duct[ i ].ok ? duct[ i ].length : Length( x[ i ] - at );
+                w.length += leg;
+                spread[ i ] = { leg, ductR0[ i ] };
                 at = x[ i ];
-                const Vec3 a = i == 0 ? source : x[ i - 1 ];
-                const Vec3 b = i + 1 == n ? listener : x[ i + 1 ];
+                Vec3 a, b;
+                ends( i, a, b );
                 const float excess = Length( x[ i ] - a ) + Length( b - x[ i ] ) - Length( b - a );
                 const Vec3 in = x[ i ] - a, outDir = b - x[ i ];
                 const float lin = Length( in ), lout = Length( outDir );
@@ -329,22 +651,38 @@ namespace pbs::soundmap
                 const Portal& p = m_map.portals[ size_t( chain[ i ] ) ];
                 // A joint inside one space costs nothing when the way goes on (nearly) straight: the
                 // cut is the bake's, not a wall's edge (round 11, A1; corners.md C4 b). A real turn
-                // there (an L-shaped corridor) still costs its bend.
+                // there (an L-shaped corridor) still costs its bend. A joint between two duct cells
+                // is a bend of the duct, costed as one (below).
                 const bool freeJoint = Internal( p ) && turn < 20.0f;
+                const bool ductJoint = duct[ i ].ok && duct[ i + 1 ].ok;
+                if ( ductJoint && turn >= 10.0f ) ductTurn += turn;
                 for ( int band = 0; band < 3; band++ )
                 {
-                    if ( bent[ i ] && !freeJoint ) w.loss[ band ] += BendLoss( excess, turn, band );
+                    if ( bent[ i ] && !freeJoint && !ductJoint ) w.loss[ band ] += BendLoss( excess, turn, band );
                     w.loss[ band ] += -10.0f * std::log10( std::max( 1e-6f, passes( p, band ) ) );
                 }
             }
-            w.length += Length( listener - at );
+            const float lastLeg = duct[ n ].ok ? duct[ n ].length : Length( listener - at );
+            w.length += lastLeg;
+            spread[ n ] = { lastLeg, ductR0[ n ] };
+            w.spread = w.length;
+            if ( anyDuct )
+            {
+                // Inside the ducts: no spreading, a little lost per metre and per bend.
+                float ductUnits = 0.0f;
+                for ( size_t k = 0; k <= n; k++ )
+                    if ( duct[ k ].ok ) { ductUnits += duct[ k ].length; ductTurn += duct[ k ].turn; }
+                for ( int band = 0; band < 3; band++ )
+                    w.loss[ band ] += kDuctLossDbPerM[ band ] * ductUnits * kMetresPerUnit + kDuctBendDbPer90[ band ] * ductTurn / 90.0f;
+                w.spread = DuctSpread( spread.data(), int( spread.size() ) );
+            }
             out.ways[ out.wayCount++ ] = w;
         }
-        // Strongest first (spreading over the way's length and the mid-band loss).
+        // Strongest first (spreading over the way's spreading length and the mid-band loss).
         std::sort( out.ways, out.ways + out.wayCount, []( const Way& a, const Way& b )
         {
-            const float ea = std::pow( 10.0f, -a.loss[ 1 ] / 10.0f ) / std::max( 1.0f, a.length * a.length );
-            const float eb = std::pow( 10.0f, -b.loss[ 1 ] / 10.0f ) / std::max( 1.0f, b.length * b.length );
+            const float ea = std::pow( 10.0f, -a.loss[ 1 ] / 10.0f ) / std::max( 1.0f, a.spread * a.spread );
+            const float eb = std::pow( 10.0f, -b.loss[ 1 ] / 10.0f ) / std::max( 1.0f, b.spread * b.spread );
             return ea > eb;
         } );
         return out;

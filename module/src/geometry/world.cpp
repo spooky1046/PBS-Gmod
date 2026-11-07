@@ -585,13 +585,26 @@ namespace pbs::geo
         {
             if ( Cancelled( in ) ) { error = "cancelled"; return false; }
             if ( e.model <= 0 || e.model >= int( bsp.modelBrushes.size() ) ) continue;
-            if ( IsStaticBrushClass( e.classname ) && !( e.classname == "func_brush" && e.solidity == 1 ) )
+            // A func_brush the map turns on and off (and solid only while on) and shaped like a door
+            // leaf is a door, like a func_wall_toggle: no wall in the sound map, its state comes from
+            // the server (round 12; beta4 baked it as a wall for good, so a shutter of this kind
+            // never opened). A thick one stays a wall: only a leaf can shut a doorway (the rule of
+            // soundmap::DoorLeafAxis: at most 0.35 of its middle side thick, or 24 units).
+            bool toggledBrush = e.classname == "func_brush" && e.toggled && e.solidity == 0 && size_t( e.model ) < bsp.models.size();
+            if ( toggledBrush )
+            {
+                const Vec3 d = bsp.models[ size_t( e.model ) ].maxs - bsp.models[ size_t( e.model ) ].mins;
+                float s[ 3 ] = { d.x, d.y, d.z };
+                std::sort( s, s + 3 );
+                toggledBrush = s[ 1 ] >= 32.0f && s[ 0 ] <= std::max( 0.35f * s[ 1 ], 24.0f );
+            }
+            if ( IsStaticBrushClass( e.classname ) && !( e.classname == "func_brush" && ( e.solidity == 1 || toggledBrush ) ) )
             {
                 const Transform t = Transform::FromAngles( e.origin, e.angles );
                 addBrushes( bsp.modelBrushes[ size_t( e.model ) ], &t, out.solids, out.mesh, true );
                 out.stats.staticEntities++;
             }
-            else if ( IsDynamicBrushClass( e.classname ) && out.models[ size_t( e.model ) ].solids.empty() )
+            else if ( ( IsDynamicBrushClass( e.classname ) || toggledBrush ) && out.models[ size_t( e.model ) ].solids.empty() )
             {
                 ModelGeometry& g = out.models[ size_t( e.model ) ];
                 addBrushes( bsp.modelBrushes[ size_t( e.model ) ], nullptr, g.solids, g.mesh, false );

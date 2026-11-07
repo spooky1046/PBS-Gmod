@@ -119,7 +119,7 @@ cvars.AddChangeCallback( "pbs_props", function() if ( Map.state.phase == "active
 --
 -- Reading the BSP
 --
-local LUMPS = { 0, 1, 2, 3, 5, 6, 7, 10, 12, 13, 14, 17, 18, 19, 26, 33, 35, 43, 44 }
+local LUMPS = { 0, 1, 2, 3, 5, 6, 7, 10, 12, 13, 14, 17, 18, 19, 21, 26, 33, 35, 41, 43, 44 }   -- 21, 41: areaportals (round 12; not in the map's version hash)
 
 local function ReadBsp()
 	local path = "maps/" .. game.GetMap() .. ".bsp"

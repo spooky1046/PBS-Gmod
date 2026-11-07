@@ -1,13 +1,23 @@
 #include "sound_map.h"
 
+#include "../engine/coords.h"
+
+#include <windows.h>
+#include <compressapi.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+
+#pragma comment( lib, "Cabinet.lib" )
 
 namespace pbs::soundmap
 {
     namespace
     {
+        constexpr uint32_t kPackMagic = 0x5A534250;   // "PBSZ": a compressed payload follows
+
         // Little-endian binary writer/reader for the payload.
         struct Writer
         {
@@ -20,17 +30,39 @@ namespace pbs::soundmap
             }
             void PutVec( Vec3 v ) { Put( v.x ); Put( v.y ); Put( v.z ); }
             void PutString( const std::string& s ) { Put( uint32_t( s.size() ) ); out.insert( out.end(), s.begin(), s.end() ); }
+            void PutVarint( uint64_t v )
+            {
+                while ( v >= 0x80 ) { out.push_back( uint8_t( v | 0x80 ) ); v >>= 7; }
+                out.push_back( uint8_t( v ) );
+            }
+        };
+
+        // A record: its length, then its fields. Fields added later go at the end; a reader of an
+        // older, shorter record leaves them at their defaults (Reader::More).
+        struct Record
+        {
+            Writer& w;
+            size_t at;
+            explicit Record( Writer& writer ) : w( writer ), at( writer.out.size() ) { w.Put( uint32_t( 0 ) ); }
+            ~Record()
+            {
+                const uint32_t n = uint32_t( w.out.size() - at - sizeof( uint32_t ) );
+                std::memcpy( w.out.data() + at, &n, sizeof( n ) );
+            }
         };
 
         struct Reader
         {
-            const std::vector<uint8_t>& in;
+            const uint8_t* data = nullptr;
+            size_t size = 0;
             size_t at = 0;
             bool ok = true;
+            Reader( const uint8_t* d, size_t n ) : data( d ), size( n ) {}
+            explicit Reader( const std::vector<uint8_t>& in ) : data( in.data() ), size( in.size() ) {}
             template <typename T> void Get( T& v )
             {
-                if ( at + sizeof( T ) > in.size() ) { ok = false; v = T{}; return; }
-                std::memcpy( &v, in.data() + at, sizeof( T ) );
+                if ( !ok || at + sizeof( T ) > size ) { ok = false; v = T{}; return; }
+                std::memcpy( &v, data + at, sizeof( T ) );
                 at += sizeof( T );
             }
             void GetVec( Vec3& v ) { Get( v.x ); Get( v.y ); Get( v.z ); }
@@ -38,13 +70,44 @@ namespace pbs::soundmap
             {
                 uint32_t n = 0;
                 Get( n );
-                if ( !ok || n > 4096 || at + n > in.size() ) { ok = false; return; }
-                s.assign( reinterpret_cast<const char*>( in.data() + at ), n );
+                if ( !ok || n > 4096 || at + n > size ) { ok = false; return; }
+                s.assign( reinterpret_cast<const char*>( data + at ), n );
                 at += n;
             }
+            uint64_t GetVarint()
+            {
+                uint64_t v = 0;
+                for ( int shift = 0; shift < 64; shift += 7 )
+                {
+                    uint8_t b = 0;
+                    Get( b );
+                    if ( !ok ) return 0;
+                    v |= uint64_t( b & 0x7F ) << shift;
+                    if ( !( b & 0x80 ) ) return v;
+                }
+                ok = false;
+                return 0;
+            }
+            // Fields left in the current record (one written by a newer PBS can hold more).
+            bool More() const { return ok && at < size; }
+            // The next record, as a reader of its own; this one moves past it.
+            Reader Next()
+            {
+                uint32_t n = 0;
+                Get( n );
+                if ( !ok || at + n > size ) { ok = false; Reader bad( nullptr, 0 ); bad.ok = false; return bad; }
+                Reader r( data + at, n );
+                at += n;
+                return r;
+            }
         };
+
+        bool Finite( Vec3 v ) { return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z ); }
     }
 
+    //
+    // The grid.
+    //
     void SoundMap::Allocate( float voxelSize, Vec3 gridOrigin, int sizeX, int sizeY, int sizeZ )
     {
         voxel = voxelSize;
@@ -55,29 +118,109 @@ namespace pbs::soundmap
         bx = ( nx + kBrick - 1 ) / kBrick;
         by = ( ny + kBrick - 1 ) / kBrick;
         bz = ( nz + kBrick - 1 ) / kBrick;
-        m_brickIndex.assign( size_t( bx ) * by * bz, -1 );
+        sx = ( bx + kSuper - 1 ) / kSuper;
+        sy = ( by + kSuper - 1 ) / kSuper;
+        sz = ( bz + kSuper - 1 ) / kSuper;
+        m_top.assign( size_t( sx ) * sy * sz, -1 );
+        m_mid.clear();
         m_bricks.clear();
+    }
+
+    int32_t SoundMap::EntryAt( int bxi, int byi, int bzi ) const
+    {
+        const int32_t t = m_top[ size_t( bxi / kSuper ) + size_t( sx ) * ( size_t( byi / kSuper ) + size_t( sy ) * size_t( bzi / kSuper ) ) ];
+        if ( t < 0 ) return -1;
+        return m_mid[ size_t( t ) + size_t( bxi % kSuper ) + kSuper * ( size_t( byi % kSuper ) + kSuper * size_t( bzi % kSuper ) ) ];
+    }
+
+    int32_t* SoundMap::Entry( int bxi, int byi, int bzi, bool create )
+    {
+        int32_t& t = m_top[ size_t( bxi / kSuper ) + size_t( sx ) * ( size_t( byi / kSuper ) + size_t( sy ) * size_t( bzi / kSuper ) ) ];
+        if ( t < 0 )
+        {
+            if ( !create ) return nullptr;
+            t = int32_t( m_mid.size() );
+            m_mid.resize( m_mid.size() + kSuper * kSuper * kSuper, -1 );
+        }
+        return &m_mid[ size_t( t ) + size_t( bxi % kSuper ) + kSuper * ( size_t( byi % kSuper ) + kSuper * size_t( bzi % kSuper ) ) ];
     }
 
     uint16_t SoundMap::VoxelRegion( int x, int y, int z ) const
     {
         if ( x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ) return 0;
-        const int32_t b = m_brickIndex[ size_t( x / kBrick ) + size_t( bx ) * ( size_t( y / kBrick ) + size_t( by ) * size_t( z / kBrick ) ) ];
-        if ( b < 0 ) return 0;
-        return m_bricks[ size_t( b ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ];
+        const int32_t e = EntryAt( x / kBrick, y / kBrick, z / kBrick );
+        if ( e < 0 ) return uint16_t( -( e + 1 ) );   // one room for the whole brick (-1: no air)
+        return m_bricks[ size_t( e ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ];
     }
 
     void SoundMap::SetVoxelRegion( int x, int y, int z, uint16_t id )
     {
         if ( x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ) return;
-        int32_t& b = m_brickIndex[ size_t( x / kBrick ) + size_t( bx ) * ( size_t( y / kBrick ) + size_t( by ) * size_t( z / kBrick ) ) ];
-        if ( b < 0 )
+        int32_t* e = Entry( x / kBrick, y / kBrick, z / kBrick, id != 0 );
+        if ( !e ) return;
+        if ( *e < 0 )
         {
-            if ( id == 0 ) return;
-            b = int32_t( m_bricks.size() / kBrickVoxels );
-            m_bricks.resize( m_bricks.size() + kBrickVoxels, 0 );
+            const uint16_t all = uint16_t( -( *e + 1 ) );
+            if ( all == id ) return;
+            *e = int32_t( m_bricks.size() / kBrickVoxels );
+            m_bricks.resize( m_bricks.size() + kBrickVoxels, all );
         }
-        m_bricks[ size_t( b ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ] = id;
+        m_bricks[ size_t( *e ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ] = id;
+    }
+
+    void SoundMap::PutBrick( int bxi, int byi, int bzi, const uint16_t* v )
+    {
+        bool uniform = true;
+        for ( int i = 1; i < kBrickVoxels && uniform; i++ ) uniform = v[ i ] == v[ 0 ];
+        if ( uniform && v[ 0 ] == 0 ) return;
+        int32_t* e = Entry( bxi, byi, bzi, true );
+        if ( uniform ) { *e = -( int32_t( v[ 0 ] ) + 1 ); return; }
+        *e = int32_t( m_bricks.size() / kBrickVoxels );
+        m_bricks.insert( m_bricks.end(), v, v + kBrickVoxels );
+    }
+
+    void SoundMap::Compact()
+    {
+        // Each stored brick's entry (every brick has exactly one: SetVoxelRegion and PutBrick make
+        // them so); then, in brick order, a brick of one room becomes its entry, and the others move
+        // down over the gaps (in place: no second copy of the grid).
+        const size_t count = m_bricks.size() / kBrickVoxels;
+        std::vector<int32_t*> owner( count, nullptr );
+        for ( int32_t& e : m_mid )
+            if ( e >= 0 && size_t( e ) < count ) owner[ size_t( e ) ] = &e;
+        size_t kept = 0;
+        for ( size_t b = 0; b < count; b++ )
+        {
+            if ( !owner[ b ] ) continue;   // not reachable (never happens)
+            const uint16_t* v = m_bricks.data() + b * kBrickVoxels;
+            bool uniform = true;
+            for ( int i = 1; i < kBrickVoxels && uniform; i++ ) uniform = v[ i ] == v[ 0 ];
+            if ( uniform ) { *owner[ b ] = -( int32_t( v[ 0 ] ) + 1 ); continue; }
+            if ( kept != b ) std::memmove( m_bricks.data() + kept * kBrickVoxels, v, kBrickVoxels * sizeof( uint16_t ) );
+            *owner[ b ] = int32_t( kept++ );
+        }
+        m_bricks.resize( kept * kBrickVoxels );
+        m_bricks.shrink_to_fit();
+        // Superbricks with no air left are dropped. Their blocks lie in m_mid in the order they were
+        // made, not in grid order, so they move down in the order they lie (a block never lands on
+        // one not yet moved).
+        constexpr size_t kBlock = size_t( kSuper ) * kSuper * kSuper;
+        std::vector<int32_t*> order;
+        for ( int32_t& t : m_top )
+            if ( t >= 0 ) order.push_back( &t );
+        std::sort( order.begin(), order.end(), []( const int32_t* a, const int32_t* b ) { return *a < *b; } );
+        size_t keptBlocks = 0;
+        for ( int32_t* t : order )
+        {
+            const int32_t* block = m_mid.data() + size_t( *t );
+            bool empty = true;
+            for ( size_t i = 0; i < kBlock && empty; i++ ) empty = block[ i ] == -1;
+            if ( empty ) { *t = -1; continue; }
+            if ( size_t( *t ) != keptBlocks * kBlock ) std::memmove( m_mid.data() + keptBlocks * kBlock, block, kBlock * sizeof( int32_t ) );
+            *t = int32_t( keptBlocks++ * kBlock );
+        }
+        m_mid.resize( keptBlocks * kBlock );
+        m_mid.shrink_to_fit();
     }
 
     int SoundMap::RegionAt( Vec3 p, int search ) const
@@ -106,24 +249,51 @@ namespace pbs::soundmap
 
     uint64_t SoundMap::MemoryBytes() const
     {
-        uint64_t bytes = m_brickIndex.size() * sizeof( int32_t ) + m_bricks.size() * sizeof( uint16_t );
+        uint64_t bytes = m_top.size() * sizeof( int32_t ) + m_mid.size() * sizeof( int32_t ) + m_bricks.size() * sizeof( uint16_t );
         bytes += regions.size() * sizeof( Region ) + portals.size() * sizeof( Portal ) + doors.size() * sizeof( Door );
+        for ( const Region& r : regions ) bytes += r.portals.size() * sizeof( int ) + r.wallFaces.size() * sizeof( r.wallFaces[ 0 ] );
         return bytes;
     }
 
+    //
+    // The payload.
+    //
     void SoundMap::Serialize( std::vector<uint8_t>& out ) const
     {
         out.clear();
         Writer w{ out };
-        w.Put( kFormatVersion );
-        w.Put( mapChecksum );
-        w.Put( voxel );
-        w.PutVec( origin );
-        w.Put( nx ); w.Put( ny ); w.Put( nz );
-
+        w.Put( kPayloadMagic );
+        w.Put( kPayloadLayout );
+        {
+            Record rec( w );   // header
+            w.Put( record.geometryVersion ); w.Put( record.acousticsVersion ); w.Put( record.doorsVersion );
+            w.Put( record.quality ); w.Put( record.voxelAsked ); w.Put( record.options );
+            w.Put( mapChecksum );
+            w.Put( voxel );
+            w.PutVec( origin );
+            w.Put( nx ); w.Put( ny ); w.Put( nz );
+        }
+        {
+            Record rec( w );   // stats
+            w.Put( stats.voxelSize ); w.Put( stats.airVoxels ); w.Put( stats.solidVoxels ); w.Put( stats.basins ); w.Put( stats.skyboxes );
+            w.Put( stats.openMerges ); w.Put( stats.spaces ); w.Put( stats.seconds );
+            for ( double s : stats.phaseSeconds ) w.Put( s );
+            w.Put( stats.peakBytes ); w.Put( stats.processPeakBytes );
+            w.Put( stats.doorCuts );
+            w.Put( stats.rescuedVoxels ); w.Put( stats.pocketVoxelsLeftOut ); w.Put( stats.pocketsLeftOut );
+            w.Put( stats.areaportals ); w.Put( stats.ducts ); w.Put( stats.indoorRooms );
+        }
+        w.Put( uint32_t( materials.size() ) );
+        for ( const BakedMaterial& m : materials )
+        {
+            Record rec( w );
+            w.PutString( m.name );
+            for ( float a : m.absorption ) w.Put( a );
+        }
         w.Put( uint32_t( regions.size() ) );
         for ( const Region& r : regions )
         {
+            Record rec( w );
             w.PutVec( r.mins ); w.PutVec( r.maxs ); w.PutVec( r.centroid );
             w.Put( r.volume ); w.Put( r.surface ); w.Put( r.openings ); w.Put( r.skyFraction );
             for ( float a : r.absorption ) w.Put( a );
@@ -132,55 +302,286 @@ namespace pbs::soundmap
             w.Put( int32_t( r.space ) );
             w.Put( uint32_t( r.portals.size() ) );
             for ( int p : r.portals ) w.Put( int32_t( p ) );
+            w.Put( r.skyFaces ); w.Put( r.openFaces );
+            w.Put( uint32_t( r.wallFaces.size() ) );
+            for ( const auto& [ m, faces ] : r.wallFaces ) { w.Put( m ); w.Put( faces ); }
+            w.Put( uint8_t( r.duct ? 1 : 0 ) ); w.Put( r.crossSection ); w.Put( r.length ); w.Put( uint8_t( r.indoor ? 1 : 0 ) );
         }
         w.Put( uint32_t( portals.size() ) );
         for ( const Portal& p : portals )
         {
+            Record rec( w );
             w.Put( int32_t( p.a ) ); w.Put( int32_t( p.b ) );
             w.PutVec( p.center ); w.PutVec( p.normal ); w.PutVec( p.axisU ); w.PutVec( p.axisV );
             w.Put( p.width ); w.Put( p.height ); w.Put( p.area ); w.Put( p.saddle ); w.Put( int32_t( p.door ) );
+            w.Put( p.doorCover );
+            w.Put( uint8_t( p.areaportal ? 1 : 0 ) );
+            w.Put( uint32_t( p.areaportalDoors.size() ) );
+            for ( int d : p.areaportalDoors ) w.Put( int32_t( d ) );
         }
         w.Put( uint32_t( doors.size() ) );
         for ( const Door& d : doors )
         {
+            Record rec( w );
             w.Put( int32_t( d.entIndex ) );
             w.PutString( d.classname );
             w.PutVec( d.mins ); w.PutVec( d.maxs );
         }
-        w.Put( stats.voxelSize ); w.Put( stats.airVoxels ); w.Put( stats.solidVoxels ); w.Put( stats.basins ); w.Put( stats.seconds );
 
-        // Voxels: the brick table, then each brick run-length coded (rooms are large runs).
-        w.Put( uint32_t( m_brickIndex.size() ) );
-        for ( int32_t b : m_brickIndex ) w.Put( b );
-        const uint32_t count = uint32_t( m_bricks.size() / kBrickVoxels );
-        w.Put( count );
-        for ( uint32_t b = 0; b < count; b++ )
-        {
-            const uint16_t* v = m_bricks.data() + size_t( b ) * kBrickVoxels;
-            std::vector<std::pair<uint16_t, uint16_t>> runs;   // (value, length)
-            for ( int i = 0; i < kBrickVoxels; )
-            {
-                int j = i;
-                while ( j < kBrickVoxels && v[ j ] == v[ i ] ) j++;
-                runs.push_back( { v[ i ], uint16_t( j - i ) } );
-                i = j;
-            }
-            w.Put( uint16_t( runs.size() ) );
-            for ( const auto& [ value, length ] : runs ) { w.Put( value ); w.Put( length ); }
-        }
+        // Voxels: only bricks with air, in brick order (the gap to the previous one as a varint);
+        // a brick of one room is one value, any other is run-length coded (rooms are long runs).
+        const uint64_t total = uint64_t( bx ) * by * bz;
+        const size_t countAt = out.size();
+        w.Put( uint32_t( 0 ) );
+        uint32_t count = 0;
+        int64_t previous = -1;
+        std::vector<std::pair<uint16_t, uint16_t>> runs;   // (value, length)
+        for ( int k = 0; k < bz; k++ )
+            for ( int j = 0; j < by; j++ )
+                for ( int i = 0; i < bx; i++ )
+                {
+                    const int32_t e = EntryAt( i, j, k );
+                    if ( e == -1 ) continue;
+                    const int64_t index = int64_t( i ) + int64_t( bx ) * ( int64_t( j ) + int64_t( by ) * k );
+                    w.PutVarint( uint64_t( index - previous - 1 ) );
+                    previous = index;
+                    count++;
+                    if ( e < 0 )
+                    {
+                        w.Put( uint8_t( 0 ) );
+                        w.Put( uint16_t( -( e + 1 ) ) );
+                        continue;
+                    }
+                    const uint16_t* v = m_bricks.data() + size_t( e ) * kBrickVoxels;
+                    runs.clear();
+                    for ( int a = 0; a < kBrickVoxels; )
+                    {
+                        int b = a;
+                        while ( b < kBrickVoxels && v[ b ] == v[ a ] ) b++;
+                        runs.push_back( { v[ a ], uint16_t( b - a ) } );
+                        a = b;
+                    }
+                    w.Put( uint8_t( 1 ) );
+                    w.Put( uint16_t( runs.size() ) );
+                    for ( const auto& [ value, length ] : runs ) { w.Put( value ); w.Put( length ); }
+                }
+        (void)total;
+        std::memcpy( out.data() + countAt, &count, sizeof( count ) );
     }
 
     bool SoundMap::Deserialize( const std::vector<uint8_t>& in, std::string& error )
     {
         Reader r{ in };
+        uint32_t magic = 0, layout = 0;
+        r.Get( magic );
+        if ( !r.ok ) { error = "empty"; return false; }
+        if ( magic == kFormatVersion ) return DeserializeV2( in, error );   // a beta4 file
+        if ( magic != kPayloadMagic ) { error = "old format"; return false; }
+        r.Get( layout );
+        if ( !r.ok || layout != kPayloadLayout ) { error = "made by a newer PBS"; return false; }
+        stats = BakeStats{};
+        record = BakeRecord{};
+        {
+            Reader h = r.Next();
+            h.Get( record.geometryVersion ); h.Get( record.acousticsVersion ); h.Get( record.doorsVersion );
+            h.Get( record.quality ); h.Get( record.voxelAsked ); h.Get( record.options );
+            h.Get( mapChecksum );
+            h.Get( voxel );
+            h.GetVec( origin );
+            h.Get( nx ); h.Get( ny ); h.Get( nz );
+            if ( !h.ok || !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 34 ) )
+            {
+                error = "corrupt grid";
+                return false;
+            }
+        }
+        {
+            Reader s = r.Next();
+            s.Get( stats.voxelSize ); s.Get( stats.airVoxels ); s.Get( stats.solidVoxels ); s.Get( stats.basins ); s.Get( stats.skyboxes );
+            s.Get( stats.openMerges ); s.Get( stats.spaces ); s.Get( stats.seconds );
+            for ( double& v : stats.phaseSeconds ) s.Get( v );
+            s.Get( stats.peakBytes ); s.Get( stats.processPeakBytes );
+            if ( s.More() ) s.Get( stats.doorCuts );
+            if ( s.More() )
+            {
+                s.Get( stats.rescuedVoxels ); s.Get( stats.pocketVoxelsLeftOut ); s.Get( stats.pocketsLeftOut );
+                s.Get( stats.areaportals ); s.Get( stats.ducts ); s.Get( stats.indoorRooms );
+            }
+            if ( !s.ok || !r.ok ) { error = "corrupt stats"; return false; }
+        }
+
+        uint32_t n = 0;
+        r.Get( n );
+        if ( !r.ok || n > 4096 ) { error = "corrupt materials"; return false; }
+        materials.assign( n, BakedMaterial{} );
+        for ( BakedMaterial& m : materials )
+        {
+            Reader rr = r.Next();
+            rr.GetString( m.name );
+            for ( float& a : m.absorption ) rr.Get( a );
+            if ( !rr.ok || !r.ok ) { error = "corrupt material"; return false; }
+            for ( float& a : m.absorption ) if ( !std::isfinite( a ) ) a = 0.1f;
+        }
+
+        r.Get( n );
+        if ( !r.ok || n > 65534 ) { error = "corrupt regions"; return false; }
+        regions.assign( n, Region{} );
+        for ( Region& g : regions )
+        {
+            Reader rr = r.Next();
+            rr.GetVec( g.mins ); rr.GetVec( g.maxs ); rr.GetVec( g.centroid );
+            rr.Get( g.volume ); rr.Get( g.surface ); rr.Get( g.openings ); rr.Get( g.skyFraction );
+            for ( float& a : g.absorption ) rr.Get( a );
+            for ( float& t : g.reverbTime ) rr.Get( t );
+            rr.Get( g.meanFreePath ); rr.Get( g.peak ); rr.Get( g.voxels );
+            uint8_t outdoor = 0;
+            rr.Get( outdoor );
+            g.outdoor = outdoor != 0;
+            int32_t space = -1;
+            rr.Get( space );
+            g.space = space;
+            uint32_t np = 0;
+            rr.Get( np );
+            if ( !rr.ok || np > 100000 ) { error = "corrupt region portals"; return false; }
+            g.portals.resize( np );
+            for ( int& p : g.portals ) { int32_t v = 0; rr.Get( v ); p = v; }
+            rr.Get( g.skyFaces ); rr.Get( g.openFaces );
+            uint32_t nw = 0;
+            rr.Get( nw );
+            if ( !rr.ok || nw > materials.size() ) { error = "corrupt region walls"; return false; }
+            g.wallFaces.resize( nw );
+            for ( auto& [ m, faces ] : g.wallFaces )
+            {
+                rr.Get( m ); rr.Get( faces );
+                if ( m >= materials.size() ) { error = "corrupt region wall material"; return false; }
+            }
+            if ( !rr.ok || !r.ok ) { error = "corrupt region"; return false; }
+            // (Fields added later are read here: `if ( rr.More() ) rr.Get( g.newField );`.)
+            if ( rr.More() )
+            {
+                uint8_t duct = 0, indoor = 0;
+                rr.Get( duct ); rr.Get( g.crossSection ); rr.Get( g.length ); rr.Get( indoor );
+                g.duct = duct != 0;
+                g.indoor = indoor != 0;
+                if ( !std::isfinite( g.crossSection ) || g.crossSection < 0.0f ) g.crossSection = 0.0f;
+                if ( !std::isfinite( g.length ) || g.length < 0.0f ) g.length = 0.0f;
+                if ( !rr.ok ) { error = "corrupt region"; return false; }
+            }
+        }
+        r.Get( n );
+        if ( !r.ok || n > 1000000 ) { error = "corrupt portals"; return false; }
+        portals.assign( n, Portal{} );
+        for ( Portal& p : portals )
+        {
+            Reader rr = r.Next();
+            int32_t a = 0, b = 0, door = 0;
+            rr.Get( a ); rr.Get( b );
+            rr.GetVec( p.center ); rr.GetVec( p.normal ); rr.GetVec( p.axisU ); rr.GetVec( p.axisV );
+            rr.Get( p.width ); rr.Get( p.height ); rr.Get( p.area ); rr.Get( p.saddle ); rr.Get( door );
+            p.a = a; p.b = b; p.door = door;
+            if ( rr.More() ) rr.Get( p.doorCover );
+            if ( !std::isfinite( p.doorCover ) ) p.doorCover = 0.0f;
+            p.doorCover = std::clamp( p.doorCover, 0.0f, 1.0f );
+            if ( rr.More() )
+            {
+                uint8_t areaportal = 0;
+                uint32_t nd = 0;
+                rr.Get( areaportal ); rr.Get( nd );
+                if ( !rr.ok || nd > 64 ) { error = "corrupt portal areaportal"; return false; }
+                p.areaportal = areaportal != 0;
+                p.areaportalDoors.resize( nd );
+                for ( int& d : p.areaportalDoors ) { int32_t v = 0; rr.Get( v ); d = v; }
+            }
+            if ( !rr.ok || !r.ok ) { error = "corrupt portal"; return false; }
+            if ( a < 0 || b < 0 || size_t( a ) >= regions.size() || size_t( b ) >= regions.size() ) { error = "corrupt portal regions"; return false; }
+        }
+        // Every region's portal indices and space are in range: the propagator indexes portals[]
+        // with them directly, so a damaged or hostile file must not reach past the arrays (round 11).
+        for ( const Region& g : regions )
+        {
+            if ( g.space < -1 || int64_t( g.space ) >= int64_t( regions.size() ) ) { error = "corrupt region space"; return false; }
+            for ( int p : g.portals )
+                if ( p < 0 || size_t( p ) >= portals.size() ) { error = "corrupt region portal index"; return false; }
+        }
+        r.Get( n );
+        if ( !r.ok || n > 100000 ) { error = "corrupt doors"; return false; }
+        doors.assign( n, Door{} );
+        for ( Door& d : doors )
+        {
+            Reader rr = r.Next();
+            int32_t e = 0;
+            rr.Get( e );
+            d.entIndex = e;
+            rr.GetString( d.classname );
+            rr.GetVec( d.mins ); rr.GetVec( d.maxs );
+            if ( !rr.ok || !r.ok ) { error = "corrupt door"; return false; }
+        }
+        for ( Portal& p : portals )
+            if ( p.door < -1 || int64_t( p.door ) >= int64_t( doors.size() ) ) { error = "corrupt portal door"; return false; }
+
+        // Voxels.
+        Allocate( voxel, origin, nx, ny, nz );
+        const uint64_t total = uint64_t( bx ) * by * bz;
+        uint32_t count = 0;
+        r.Get( count );
+        if ( !r.ok || count > total ) { error = "corrupt bricks"; return false; }
+        int64_t previous = -1;
+        std::array<uint16_t, kBrickVoxels> v{};
+        for ( uint32_t b = 0; b < count; b++ )
+        {
+            const uint64_t gap = r.GetVarint();
+            if ( !r.ok || gap >= total ) { error = "corrupt brick index"; return false; }
+            const int64_t index = previous + 1 + int64_t( gap );
+            if ( index < 0 || uint64_t( index ) >= total ) { error = "corrupt brick index"; return false; }
+            previous = index;
+            uint8_t kind = 0;
+            r.Get( kind );
+            if ( kind == 0 )
+            {
+                uint16_t value = 0;
+                r.Get( value );
+                if ( !r.ok || value > regions.size() ) { error = "corrupt brick"; return false; }
+                v.fill( value );
+            }
+            else if ( kind == 1 )
+            {
+                uint16_t runs = 0;
+                r.Get( runs );
+                int at = 0;
+                for ( uint16_t k = 0; k < runs && r.ok; k++ )
+                {
+                    uint16_t value = 0, length = 0;
+                    r.Get( value ); r.Get( length );
+                    if ( at + length > kBrickVoxels || value > regions.size() ) { error = "corrupt brick"; return false; }
+                    std::fill( v.begin() + at, v.begin() + at + length, value );
+                    at += length;
+                }
+                if ( !r.ok || at != kBrickVoxels ) { error = "corrupt brick length"; return false; }
+            }
+            else { error = "corrupt brick kind"; return false; }
+            const int i = int( index % bx ), j = int( ( index / bx ) % by ), k = int( index / ( int64_t( bx ) * by ) );
+            PutBrick( i, j, k, v.data() );
+        }
+        if ( !r.ok ) { error = "truncated"; return false; }
+        return true;
+    }
+
+    // The beta4 payload (kFormatVersion 2): a dense brick table, then each brick run-length coded.
+    bool SoundMap::DeserializeV2( const std::vector<uint8_t>& in, std::string& error )
+    {
+        Reader r{ in };
         uint32_t version = 0;
         r.Get( version );
         if ( !r.ok || version != kFormatVersion ) { error = "old format"; return false; }
+        stats = BakeStats{};
+        record = BakeRecord{};
+        record.geometryVersion = 4;   // beta4 wrote this layout (the cache key let only kBakeVersion 4 through)
+        materials.clear();
         r.Get( mapChecksum );
         r.Get( voxel );
         r.GetVec( origin );
         r.Get( nx ); r.Get( ny ); r.Get( nz );
-        if ( !r.ok || voxel <= 0.0f || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 34 ) ) { error = "corrupt grid"; return false; }
+        if ( !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 34 ) ) { error = "corrupt grid"; return false; }
 
         uint32_t n = 0;
         r.Get( n );
@@ -217,8 +618,6 @@ namespace pbs::soundmap
             p.a = a; p.b = b; p.door = door;
             if ( a < 0 || b < 0 || size_t( a ) >= regions.size() || size_t( b ) >= regions.size() ) { error = "corrupt portal regions"; return false; }
         }
-        // Every region's portal indices and space are in range: the propagator indexes portals[]
-        // with them directly, so a damaged or hostile file must not reach past the arrays (round 11).
         for ( const Region& g : regions )
         {
             if ( g.space < -1 || int64_t( g.space ) >= int64_t( regions.size() ) ) { error = "corrupt region space"; return false; }
@@ -240,18 +639,16 @@ namespace pbs::soundmap
             if ( p.door < -1 || int64_t( p.door ) >= int64_t( doors.size() ) ) { error = "corrupt portal door"; return false; }
         r.Get( stats.voxelSize ); r.Get( stats.airVoxels ); r.Get( stats.solidVoxels ); r.Get( stats.basins ); r.Get( stats.seconds );
 
-        bx = ( nx + kBrick - 1 ) / kBrick;
-        by = ( ny + kBrick - 1 ) / kBrick;
-        bz = ( nz + kBrick - 1 ) / kBrick;
+        Allocate( voxel, origin, nx, ny, nz );
         uint32_t tableSize = 0;
         r.Get( tableSize );
         if ( !r.ok || uint64_t( tableSize ) != uint64_t( bx ) * by * bz ) { error = "corrupt brick table"; return false; }
-        m_brickIndex.resize( tableSize );
-        for ( int32_t& b : m_brickIndex ) r.Get( b );
+        std::vector<int32_t> table( tableSize );
+        for ( int32_t& b : table ) r.Get( b );
         uint32_t count = 0;
         r.Get( count );
         if ( !r.ok || count > tableSize ) { error = "corrupt bricks"; return false; }
-        m_bricks.assign( size_t( count ) * kBrickVoxels, 0 );
+        std::vector<uint16_t> bricks( size_t( count ) * kBrickVoxels, 0 );
         for ( uint32_t b = 0; b < count; b++ )
         {
             uint16_t runs = 0;
@@ -262,14 +659,165 @@ namespace pbs::soundmap
                 uint16_t value = 0, length = 0;
                 r.Get( value ); r.Get( length );
                 if ( at + length > kBrickVoxels || value > regions.size() ) { error = "corrupt brick"; return false; }
-                std::fill( m_bricks.begin() + size_t( b ) * kBrickVoxels + at, m_bricks.begin() + size_t( b ) * kBrickVoxels + at + length, value );
+                std::fill( bricks.begin() + size_t( b ) * kBrickVoxels + at, bricks.begin() + size_t( b ) * kBrickVoxels + at + length, value );
                 at += length;
             }
             if ( at != kBrickVoxels ) { error = "corrupt brick length"; return false; }
         }
-        for ( int32_t b : m_brickIndex )
-            if ( b >= int32_t( count ) ) { error = "corrupt brick index"; return false; }
         if ( !r.ok ) { error = "truncated"; return false; }
+        for ( uint32_t t = 0; t < tableSize; t++ )
+        {
+            const int32_t b = table[ t ];
+            if ( b < 0 ) continue;
+            if ( b >= int32_t( count ) ) { error = "corrupt brick index"; return false; }
+            PutBrick( int( t % uint32_t( bx ) ), int( ( t / uint32_t( bx ) ) % uint32_t( by ) ), int( t / ( uint32_t( bx ) * uint32_t( by ) ) ), bricks.data() + size_t( b ) * kBrickVoxels );
+        }
+        return true;
+    }
+
+    //
+    // Compressed files.
+    //
+    void SoundMap::Pack( std::vector<uint8_t>& out ) const
+    {
+        std::vector<uint8_t> raw;
+        Serialize( raw );
+        out.clear();
+        COMPRESSOR_HANDLE h = nullptr;
+        if ( CreateCompressor( COMPRESS_ALGORITHM_LZMS, nullptr, &h ) )
+        {
+            SIZE_T needed = 0;
+            Compress( h, raw.data(), raw.size(), nullptr, 0, &needed );
+            if ( needed > 0 )
+            {
+                out.resize( 16 + needed );
+                SIZE_T written = 0;
+                if ( Compress( h, raw.data(), raw.size(), out.data() + 16, needed, &written ) )
+                {
+                    const uint32_t magic = kPackMagic, algorithm = COMPRESS_ALGORITHM_LZMS;
+                    const uint64_t rawSize = raw.size();
+                    std::memcpy( out.data(), &magic, 4 );
+                    std::memcpy( out.data() + 4, &algorithm, 4 );
+                    std::memcpy( out.data() + 8, &rawSize, 8 );
+                    out.resize( 16 + written );
+                }
+                else out.clear();
+            }
+            CloseCompressor( h );
+        }
+        if ( out.empty() ) out.swap( raw );   // couldn't compress: stored as it is (Unpack takes both)
+    }
+
+    bool SoundMap::Unpack( const std::vector<uint8_t>& in, std::string& error, uint64_t maxBytes )
+    {
+        uint32_t magic = 0;
+        if ( in.size() >= 4 ) std::memcpy( &magic, in.data(), 4 );
+        if ( magic != kPackMagic ) return Deserialize( in, error );
+        if ( in.size() < 16 ) { error = "corrupt (packed header)"; return false; }
+        uint32_t algorithm = 0;
+        uint64_t rawSize = 0;
+        std::memcpy( &algorithm, in.data() + 4, 4 );
+        std::memcpy( &rawSize, in.data() + 8, 8 );
+        if ( algorithm != COMPRESS_ALGORITHM_LZMS && algorithm != COMPRESS_ALGORITHM_XPRESS_HUFF ) { error = "corrupt (unknown packing)"; return false; }
+        if ( rawSize == 0 || rawSize > maxBytes ) { error = "corrupt (unpacked size)"; return false; }
+        std::vector<uint8_t> raw( static_cast<size_t>( rawSize ) );
+        DECOMPRESSOR_HANDLE h = nullptr;
+        if ( !CreateDecompressor( algorithm, nullptr, &h ) ) { error = "can't unpack (Windows error " + std::to_string( GetLastError() ) + ")"; return false; }
+        SIZE_T got = 0;
+        const bool ok = Decompress( h, in.data() + 16, in.size() - 16, raw.data(), raw.size(), &got ) && got == raw.size();
+        CloseDecompressor( h );
+        if ( !ok ) { error = "corrupt (unpack)"; return false; }
+        return Deserialize( raw, error );
+    }
+
+    //
+    // Reverb from the walls the file keeps.
+    //
+    bool SoundMap::RecomputeAcoustics( const std::vector<BakedMaterial>& now )
+    {
+        if ( materials.empty() || regions.empty() ) return false;
+        std::vector<std::array<float, 3>> was( materials.size() ), is( materials.size() );
+        bool changed = false;
+        for ( size_t m = 0; m < materials.size(); m++ )
+        {
+            for ( int b = 0; b < 3; b++ ) was[ m ][ size_t( b ) ] = is[ m ][ size_t( b ) ] = materials[ m ].absorption[ b ];
+            if ( materials[ m ].name.empty() ) continue;   // "unknown": no name to find it by
+            for ( const BakedMaterial& n : now )
+                if ( n.name == materials[ m ].name )
+                {
+                    for ( int b = 0; b < 3; b++ )
+                    {
+                        const float a = std::isfinite( n.absorption[ b ] ) ? std::clamp( n.absorption[ b ], 0.0f, 1.0f ) : was[ m ][ size_t( b ) ];
+                        if ( std::fabs( a - was[ m ][ size_t( b ) ] ) > 1e-6f ) changed = true;
+                        is[ m ][ size_t( b ) ] = a;
+                    }
+                    break;
+                }
+        }
+        if ( !changed ) return false;
+
+        // Per space, as the bake sums them (bake.cpp, step 7): air, walls, absorbed faces, sky, openings.
+        const size_t n = regions.size();
+        auto spaceOf = [ & ]( size_t r ) { return regions[ r ].space >= 0 && size_t( regions[ r ].space ) < n ? size_t( regions[ r ].space ) : r; };
+        std::vector<double> air( n, 0.0 ), absWas( n * 3, 0.0 ), absIs( n * 3, 0.0 );
+        std::vector<uint64_t> walls( n, 0 ), sky( n, 0 ), open( n, 0 );
+        const double vm = double( voxel ) * kMetresPerUnit;
+        for ( size_t r = 0; r < n; r++ )
+        {
+            const Region& g = regions[ r ];
+            const size_t sp = spaceOf( r );
+            air[ sp ] += double( g.voxels ) * vm * vm * vm;
+            sky[ sp ] += g.skyFaces;
+            open[ sp ] += g.openFaces;
+            for ( const auto& [ m, faces ] : g.wallFaces )
+            {
+                walls[ sp ] += faces;
+                for ( int b = 0; b < 3; b++ )
+                {
+                    absWas[ sp * 3 + size_t( b ) ] += double( faces ) * was[ m ][ size_t( b ) ];
+                    absIs[ sp * 3 + size_t( b ) ] += double( faces ) * is[ m ][ size_t( b ) ];
+                }
+            }
+        }
+        // Eyring, with the bake's air absorption and its outdoor scaling.
+        const double airM[ 3 ] = { 0.0003, 0.0011, 0.0076 };
+        auto eyring = [ & ]( size_t sp, int band, double absorbed, bool outdoor, float skyFraction )
+        {
+            const double air0 = std::max( 1e-6, air[ sp ] );
+            const double volume = air0 + double( walls[ sp ] ) * vm * vm * 0.5 * vm;
+            const double grow = std::pow( volume / air0, 2.0 / 3.0 );
+            const double faceM2 = vm * vm * grow;
+            const double surface = double( walls[ sp ] ) * faceM2;
+            const double openings = double( sky[ sp ] + open[ sp ] ) * faceM2;
+            const double total = surface + openings;
+            const double alpha = total > 0.0 ? ( absorbed * faceM2 + openings ) / total : 1.0;
+            const double a = std::clamp( alpha, 1e-4, 0.9999 );
+            const double sabins = -total * std::log( 1.0 - a ) + 4.0 * airM[ band ] * volume;
+            double rt = sabins > 0.0 ? std::min( 20.0, 0.161 * volume / sabins ) : 0.0;
+            if ( outdoor ) rt *= ( 1.0 - skyFraction ) * ( 1.0 - skyFraction );
+            return rt;
+        };
+        for ( size_t r = 0; r < n; r++ )
+        {
+            Region& g = regions[ r ];
+            const size_t sp = spaceOf( r );
+            uint64_t own = 0;
+            double ownAbs[ 3 ] = {};
+            for ( const auto& [ m, faces ] : g.wallFaces )
+            {
+                own += faces;
+                for ( int b = 0; b < 3; b++ ) ownAbs[ b ] += double( faces ) * is[ m ][ size_t( b ) ];
+            }
+            for ( int b = 0; b < 3; b++ )
+            {
+                const double before = eyring( sp, b, absWas[ sp * 3 + size_t( b ) ], g.outdoor, g.skyFraction );
+                const double after = eyring( sp, b, absIs[ sp * 3 + size_t( b ) ], g.outdoor, g.skyFraction );
+                if ( before > 1e-6 ) g.reverbTime[ b ] = float( std::min( 20.0, double( g.reverbTime[ b ] ) * after / before ) );
+                if ( own ) g.absorption[ b ] = float( ownAbs[ b ] / double( own ) );
+            }
+        }
+        for ( size_t m = 0; m < materials.size(); m++ )
+            for ( int b = 0; b < 3; b++ ) materials[ m ].absorption[ b ] = is[ m ][ size_t( b ) ];
         return true;
     }
 }

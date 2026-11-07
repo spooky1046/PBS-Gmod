@@ -261,8 +261,11 @@ namespace pbs
             }
             // The map file's version (for saved sound maps), before the raw bytes go.
             g_map.mapHash = 0x5042534D41503031ull;   // "PBSMAP01"
+            // Only the lumps PBS needs: the optional ones (areaportals, round 12) are left out, so a
+            // map's bakes from before stay its own.
             for ( size_t i = 0; i < g_map.lumps.size(); i++ )
-                if ( !g_map.lumps[ i ].bytes.empty() ) g_map.mapHash = cache::Hash( g_map.lumps[ i ].bytes.data(), g_map.lumps[ i ].bytes.size(), g_map.mapHash ^ uint64_t( i ) );
+                if ( !g_map.lumps[ i ].bytes.empty() && std::find( std::begin( geo::kOptionalLumps ), std::end( geo::kOptionalLumps ), int( i ) ) == std::end( geo::kOptionalLumps ) )
+                    g_map.mapHash = cache::Hash( g_map.lumps[ i ].bytes.data(), g_map.lumps[ i ].bytes.size(), g_map.mapHash ^ uint64_t( i ) );
             for ( auto& l : g_map.lumps ) l = geo::LumpData{};   // parsed: the raw bytes aren't needed
             g_map.bsp = std::move( bsp );
             g_map.props.clear();
@@ -988,6 +991,7 @@ namespace pbs
             return seeds;
         };
         source.skyCameras = []() { return g_map.bsp ? g_map.bsp->skyCameras : std::vector<Vec3>{}; };
+        source.areaPortals = []() { return g_map.bsp ? g_map.bsp->areaPortals : std::vector<geo::AreaPortal>{}; };
         source.onChange = []( std::shared_ptr<const soundmap::SoundMap> map ) { if ( g_map.engine ) g_map.engine->SetSoundMap( std::move( map ) ); };
         source.setDoor = []( int door, float open ) { if ( g_map.engine ) g_map.engine->SetDoorOpen( door, open ); };
         SetSoundMapSource( source );

@@ -1,5 +1,8 @@
 #include "bsp.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,6 +78,22 @@ namespace pbs::geo
                 return v;
             };
 
+            // Round 12: whom the map's outputs turn on and off ("target,input,param,delay,times",
+            // fields split by commas or, in newer maps, ESC), lower case; a name may end in '*'.
+            std::vector<std::string> toggles;
+            auto lower = []( std::string s ) { for ( char& c : s ) c = char( std::tolower( static_cast<unsigned char>( c ) ) ); return s; };
+            auto output = [ & ]( const std::string& v )
+            {
+                const char sep = v.find( '\x1b' ) != std::string::npos ? '\x1b' : ',';
+                std::vector<std::string> f;
+                size_t from = 0;
+                for ( size_t at; ( at = v.find( sep, from ) ) != std::string::npos && f.size() < 8; from = at + 1 ) f.push_back( v.substr( from, at - from ) );
+                f.push_back( v.substr( from ) );
+                if ( f.size() < 4 || f[ 0 ].empty() ) return;
+                const std::string input = lower( f[ 1 ] );
+                if ( input == "enable" || input == "disable" || input == "toggle" ) toggles.push_back( lower( f[ 0 ] ) );
+            };
+
             while ( p < end )
             {
                 while ( p < end && *p != '{' ) p++;
@@ -82,6 +101,8 @@ namespace pbs::geo
                 p++;
                 BrushEntity e;
                 bool brush = false;
+                int portalNumber = -1;
+                std::string target;
                 std::string key, value;
                 for ( ;; )
                 {
@@ -94,15 +115,37 @@ namespace pbs::geo
                     else if ( key == "origin" ) e.origin = parseVec( value );
                     else if ( key == "angles" ) e.angles = parseVec( value );
                     else if ( key == "solidity" ) e.solidity = std::atoi( value.c_str() );
+                    else if ( key == "portalnumber" ) portalNumber = std::atoi( value.c_str() );
+                    else if ( key == "target" ) target = value;
                     else if ( key == "model" && value.size() > 1 && value[ 0 ] == '*' )
                     {
                         e.model = std::atoi( value.c_str() + 1 );
                         brush = true;
                     }
+                    else if ( lower( key ) == "startdisabled" ) e.toggled = std::atoi( value.c_str() ) != 0;
+                    else output( value );
                 }
                 if ( e.classname == "sky_camera" ) bsp.skyCameras.push_back( e.origin );
                 else if ( IsSpawnClass( e.classname ) ) bsp.spawnPoints.push_back( e.origin );
+                else if ( ( e.classname == "func_areaportal" || e.classname == "func_areaportalwindow" ) && portalNumber > 0 )
+                {
+                    AreaPortal a;
+                    a.key = portalNumber;
+                    a.window = e.classname == "func_areaportalwindow";
+                    a.target = target;
+                    bsp.areaPortals.push_back( std::move( a ) );
+                }
                 if ( brush && e.model > 0 ) out.push_back( std::move( e ) );
+            }
+            if ( toggles.empty() ) return;
+            std::sort( toggles.begin(), toggles.end() );
+            toggles.erase( std::unique( toggles.begin(), toggles.end() ), toggles.end() );
+            for ( BrushEntity& e : out )
+            {
+                if ( e.toggled || e.targetname.empty() ) continue;
+                const std::string name = lower( e.targetname );
+                for ( const std::string& t : toggles )
+                    if ( t == name || ( t.back() == '*' && name.compare( 0, t.size() - 1, t, 0, t.size() - 1 ) == 0 ) ) { e.toggled = true; break; }
             }
         }
 
@@ -166,6 +209,73 @@ namespace pbs::geo
                 }
                 return;
             }
+        }
+    }
+
+    namespace
+    {
+        bool SameName( const std::string& a, const std::string& b )
+        {
+            if ( a.size() != b.size() ) return false;
+            for ( size_t i = 0; i < a.size(); i++ )
+                if ( std::tolower( static_cast<unsigned char>( a[ i ] ) ) != std::tolower( static_cast<unsigned char>( b[ i ] ) ) ) return false;
+            return true;
+        }
+
+        // The outlines of the areaportal entities (ParseEntities listed them): lump 21 holds each
+        // portal once per side (dareaportal_t: portal key, other area, first clip vertex, vertex
+        // count, plane; 12 bytes, Source SDK 2013 bspfile.h), lump 41 the vertices. Optional: a
+        // compressed or damaged lump leaves the map without them (they only refine the bake).
+        void ParseAreaPortals( const LumpData& portalsLump, const LumpData& vertsLump, Bsp& out )
+        {
+            if ( out.areaPortals.empty() ) return;
+            if ( portalsLump.uncompressedSize != 0 || vertsLump.uncompressedSize != 0 || portalsLump.bytes.size() % 12 != 0 || vertsLump.bytes.size() % 12 != 0 )
+            {
+                if ( !portalsLump.bytes.empty() ) out.warnings.push_back( "areaportal lumps compressed or damaged: areaportals left out" );
+                out.areaPortals.clear();
+                return;
+            }
+            const Reader r = At( portalsLump ), v = At( vertsLump );
+            const size_t records = portalsLump.bytes.size() / 12, verts = vertsLump.bytes.size() / 12;
+            std::vector<AreaPortal> kept;
+            for ( AreaPortal& a : out.areaPortals )
+            {
+                for ( size_t k = 0; k < records; k++ )
+                {
+                    if ( int( r.Get<uint16_t>( k * 12 ) ) != a.key ) continue;
+                    const size_t first = r.Get<uint16_t>( k * 12 + 4 ), n = r.Get<uint16_t>( k * 12 + 6 );
+                    const int32_t plane = r.Get<int32_t>( k * 12 + 8 );
+                    if ( n < 3 || first + n > verts ) break;
+                    for ( size_t i = 0; i < n; i++ ) a.polygon.push_back( v.GetVec( ( first + i ) * 12 ) );
+                    // Its plane's normal (Newell's method on the outline; the plane lump as a check).
+                    Vec3 nrm;
+                    for ( size_t i = 0; i < n; i++ )
+                    {
+                        const Vec3 p = a.polygon[ i ], q = a.polygon[ ( i + 1 ) % n ];
+                        nrm.x += ( p.y - q.y ) * ( p.z + q.z );
+                        nrm.y += ( p.z - q.z ) * ( p.x + q.x );
+                        nrm.z += ( p.x - q.x ) * ( p.y + q.y );
+                    }
+                    const float len = std::sqrt( Dot( nrm, nrm ) );
+                    if ( len < 1e-3f )
+                    {
+                        if ( plane >= 0 && size_t( plane ) < out.planes.size() ) nrm = out.planes[ size_t( plane ) ].normal;
+                        else { a.polygon.clear(); break; }
+                    }
+                    else nrm = nrm * ( 1.0f / len );
+                    a.normal = nrm;
+                    break;
+                }
+                if ( a.polygon.size() < 3 ) continue;
+                // A func_areaportal opens and shuts with the door it names (every brush entity of
+                // that name: double doors share one). A window's target is only a fade brush.
+                if ( !a.window && !a.target.empty() )
+                    for ( const BrushEntity& e : out.brushEntities )
+                        if ( e.model > 0 && size_t( e.model ) < out.models.size() && SameName( e.targetname, a.target ) )
+                            a.targetBoxes.push_back( { out.models[ size_t( e.model ) ].mins + e.origin, out.models[ size_t( e.model ) ].maxs + e.origin } );
+                kept.push_back( std::move( a ) );
+            }
+            out.areaPortals = std::move( kept );
         }
     }
 
@@ -398,6 +508,7 @@ namespace pbs::geo
 
         ParseEntities( lumps[ LUMP_ENTITIES ], out.brushEntities, out );
         ParseStaticProps( lumps[ LUMP_GAME_LUMP ], out );
+        ParseAreaPortals( lumps[ LUMP_AREAPORTALS ], lumps[ LUMP_CLIPPORTALVERTS ], out );
         return true;
     }
 
@@ -424,6 +535,17 @@ namespace pbs::geo
                 error = "lump " + std::to_string( idx ) + " is outside the file";
                 return false;
             }
+            l.bytes.assign( file.begin() + ofs, file.begin() + ofs + len );
+        }
+        for ( int idx : kOptionalLumps )
+        {
+            const size_t h = 8 + size_t( idx ) * 16;
+            LumpData& l = lumps[ size_t( idx ) ];
+            const int32_t ofs = r.Get<int32_t>( h ), len = r.Get<int32_t>( h + 4 );
+            if ( ofs < 0 || len <= 0 || !r.Has( size_t( ofs ), size_t( len ) ) ) continue;
+            l.fileOffset = ofs;
+            l.version = r.Get<int32_t>( h + 8 );
+            l.uncompressedSize = r.Get<int32_t>( h + 12 );
             l.bytes.assign( file.begin() + ofs, file.begin() + ofs + len );
         }
         return ParseBsp( version, lumps, out, error );

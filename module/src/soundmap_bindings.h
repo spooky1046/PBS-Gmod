@@ -25,6 +25,7 @@ namespace pbs
         std::function<uint64_t( const geo::World& )> checksum;
         std::function<std::vector<Vec3>()> mapSeeds;                 // places people can be, from the map file (spawn points, static props, brush entities)
         std::function<std::vector<Vec3>()> skyCameras;               // the 3D skybox's camera(s), from the map file
+        std::function<std::vector<geo::AreaPortal>()> areaPortals;   // the map's own areaportals (round 12, A3), from the map file
         // The sound map in use changed (null: none): hand it to the engine. Game thread.
         std::function<void( std::shared_ptr<const soundmap::SoundMap> )> onChange;
         // A door of the sound map opened or shut (its index there, 0 shut .. 1 open). Game thread.

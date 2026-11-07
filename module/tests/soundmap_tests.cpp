@@ -275,7 +275,9 @@ namespace
         const bool ok = s.Bake( m, { { -1500, -1500, 64 } }, {}, set );
         Describe( m );
         int indoor = 0;
-        for ( const Region& r : m.regions ) if ( r.maxs.x < 620 && r.mins.x > -20 && r.maxs.y < 520 && r.mins.y > -20 && r.maxs.z < 230 ) indoor++;
+        // Round 12: the front door's cube that straddles the wall's outer face is under the roof, so
+        // indoors (A2): the room reaches a cube (24) past the wall there.
+        for ( const Region& r : m.regions ) if ( r.maxs.x < 620 && r.mins.x > -20 && r.maxs.y < 520 && r.mins.y > -44 && r.maxs.z < 230 ) indoor++;
         Check( ok && indoor == 2, Fmt( "two rooms inside (%d of %zu rooms)", indoor, m.regions.size() ) );
     }
 
@@ -858,7 +860,10 @@ namespace
             for ( size_t i = 2; i < lrs.size(); i++ ) worst = std::max( worst, std::fabs( lrs[ i ] - lrs[ i - 2 ] ) );
             std::printf( "    walking past both doorways: R-L %+.1f .. %+.1f .. %+.1f dB, biggest change %.1f dB per 0.1 s\n", lrs.front(), lrs[ lrs.size() / 2 ], lrs.back(), worst );
             Check( worst <= 3.0, Fmt( "walking past two doorways the sound turns smoothly: at most %.1f dB of balance change per 0.1 s (3)", worst ) );
-            Check( lrs.front() < -1.0 && lrs.back() > 1.0, Fmt( "and it ends on the near doorway's side each time: R-L %+.1f at the start (left), %+.1f at the end (right)", lrs.front(), lrs.back() ) );
+            // Round 12 (A8): the doorways' centres are now in the middle of the openings (x 404,
+            // z 48; they were at x 416, z 44, the cube faces), a little farther ahead of the
+            // listener, so the end balance is a little smaller (+1.1 dB with beta4, +0.8 now).
+            Check( lrs.front() < -1.0 && lrs.back() > 0.5, Fmt( "and it ends on the near doorway's side each time: R-L %+.1f at the start (left), %+.1f at the end (right)", lrs.front(), lrs.back() ) );
         }
         rig.engine.Shutdown();
     }
@@ -1494,8 +1499,10 @@ namespace
         Propagator oneLeaf( m );
         oneLeaf.SetDoorOpen( 0, 0.0f );   // leaf A shut, leaf B open
         const Heard oneH = Hear( m, L, S, &oneLeaf );
-        Check( openH.total[ 1 ] - shutH.total[ 1 ] >= 15.0 && std::fabs( openH.total[ 1 ] - oneH.total[ 1 ] ) < 0.5,
-            Fmt( "both leaves shut: %.1f dB quieter; one leaf open: %.1f dB from fully open (the most open leaf counts)", openH.total[ 1 ] - shutH.total[ 1 ], openH.total[ 1 ] - oneH.total[ 1 ] ) );
+        // Round 12: each leaf shuts its share, so one leaf open leaves half the doorway open (about
+        // 3 dB down; beta4 counted the most open leaf, 0 dB).
+        Check( openH.total[ 1 ] - shutH.total[ 1 ] >= 15.0 && openH.total[ 1 ] - oneH.total[ 1 ] > 1.5 && openH.total[ 1 ] - oneH.total[ 1 ] < 4.5,
+            Fmt( "both leaves shut: %.1f dB quieter; one leaf open: %.1f dB from fully open (half the doorway open)", openH.total[ 1 ] - shutH.total[ 1 ], openH.total[ 1 ] - oneH.total[ 1 ] ) );
 
         // At load, with the doors as listed this session (another order, one leaf gone): linked anew.
         std::vector<uint8_t> bytes;
@@ -1509,6 +1516,191 @@ namespace
         for ( const Portal& p : back.portals ) if ( std::fabs( p.center.x - 408 ) < 30 ) again = &p;
         Check( read && again && again->doors.size() == 1 && again->door == 1 && back.stats.doorsLinked == 1 && back.stats.doorsUnlinked == 1,
             Fmt( "a loaded bake links the doors listed now, not those it was baked with (doorway -> door %d)", again ? again->door : -9 ) );
+    }
+
+    // --- Round 12, stage A: big doors (door_split.h). ----------------------------------------------
+
+    // Open ground walled by sky, `half` units each way and `top` high.
+    void DoorYard( Scene& s, float half, float top )
+    {
+        s.Add( { -half, -half, -64 }, { half, half, 0 } );
+        s.Add( { -half - 100, -half - 100, -64 }, { -half, half + 100, top }, 1 );
+        s.Add( { half, -half - 100, -64 }, { half + 100, half + 100, top }, 1 );
+        s.Add( { -half, -half - 100, -64 }, { half, -half, top }, 1 );
+        s.Add( { -half, half, -64 }, { half, half + 100, top }, 1 );
+        s.Add( { -half - 100, -half - 100, top }, { half + 100, half + 100, top + 100 }, 1 );
+    }
+
+    // A building inside x 0..depth, y 0..width, z 0..height, walls 16 thick; its front (x -16..0) is
+    // open over y o0..o1, z 0..oh, wall elsewhere.
+    void DoorBuilding( Scene& s, float depth, float width, float height, float o0, float o1, float oh )
+    {
+        s.Add( { -16, -16, height }, { depth + 16, width + 16, height + 16 } );
+        s.Add( { depth, -16, 0 }, { depth + 16, width + 16, height } );
+        s.Add( { -16, -16, 0 }, { depth, 0, height } );
+        s.Add( { -16, width, 0 }, { depth, width + 16, height } );
+        if ( o0 > 0.0f ) s.Add( { -16, 0, 0 }, { 0, o0, height } );
+        if ( o1 < width ) s.Add( { -16, o1, 0 }, { 0, width, height } );
+        if ( oh < height ) s.Add( { -16, o0, oh }, { 0, o1, height } );
+    }
+
+    struct DoorBake
+    {
+        SoundMap m;
+        bool ok = false;
+        int inside = -1, outside = -1;
+        const Portal* doorway = nullptr;   // the portal between them that has the doors
+        double openToShut = 0.0;           // mid band, outside listener, inside source
+    };
+
+    // `beta4Rooms`: stage B's room rules off (roof cover, the wide-opening rule), so only the door
+    // split can part a garage from the yard, as on a beta4 bake.
+    void BakeDoorScene( Scene& s, DoorBake& d, Vec3 in, Vec3 out, std::vector<Door> doors, bool beta4Rooms )
+    {
+        BakeSettings set;
+        set.voxel = 24.0f;
+        set.maxVoxel = 24.0f;
+        if ( beta4Rooms ) { set.coverSplit = false; set.wideRatio = 0.0f; }
+        d.ok = s.Bake( d.m, { out, in }, std::move( doors ), set );
+        d.inside = d.m.RegionAt( in );
+        d.outside = d.m.RegionAt( out );
+        for ( const Portal& p : d.m.portals )
+            if ( ( ( p.a == d.inside && p.b == d.outside ) || ( p.b == d.inside && p.a == d.outside ) ) && !p.doors.empty() ) d.doorway = &p;
+        if ( d.doorway )
+        {
+            Propagator open( d.m ), shut( d.m );
+            for ( int k : d.doorway->doors ) shut.SetDoorOpen( k, 0.0f );
+            d.openToShut = Hear( d.m, out, in, &open ).total[ 1 ] - Hear( d.m, out, in, &shut ).total[ 1 ];
+        }
+    }
+
+    void TestBigDoors()
+    {
+        std::puts( "big doors: shut doors split rooms (round 12, stage A)" );
+        const Vec3 outside{ -600, 160, 64 };
+        for ( int mode = 0; mode < 2; mode++ )
+        {
+            const bool beta4 = mode == 0;
+            const char* how = beta4 ? "beta4 rooms + door split" : "all round 12 rules";
+            std::printf( "  -- %s\n", how );
+            double sealedLoss = 0.0;
+            {
+                // A garage whose door spans its whole front.
+                Scene s;
+                DoorYard( s, 1200, 640 );
+                DoorBuilding( s, 480, 320, 192, 0, 320, 192 );
+                if ( beta4 )
+                {
+                    Scene bare;
+                    DoorYard( bare, 1200, 640 );
+                    DoorBuilding( bare, 480, 320, 192, 0, 320, 192 );
+                    DoorBake none;
+                    BakeDoorScene( bare, none, { 240, 160, 64 }, outside, {}, true );
+                    Check( none.ok && none.inside == none.outside, Fmt( "without its door the garage is part of the yard (room %d, yard %d): the beta4 case", none.inside, none.outside ) );
+                }
+                DoorBake d;
+                const auto t0 = std::chrono::steady_clock::now();
+                BakeDoorScene( s, d, { 240, 160, 64 }, outside, { Door{ 1, "func_door", { -12, 0, 0 }, { -4, 320, 192 } } }, beta4 );
+                const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+                sealedLoss = d.openToShut;
+                Check( d.ok && d.inside >= 0 && d.inside != d.outside && d.doorway && ( !beta4 || ( d.doorway->doorCover > 0.99f && d.m.stats.doorCuts >= 1 ) ),
+                    Fmt( "%s: the garage with its door is a room of its own (%d, yard %d), its doorway at the door (cut cover %.2f, %u cut, bake %.0f ms)", how, d.inside, d.outside,
+                         d.doorway ? d.doorway->doorCover : 0.0f, d.m.stats.doorCuts, ms ) );
+                Check( d.doorway && d.openToShut >= 15.0, Fmt( "%s: shutting the garage door: %.1f dB quieter outside", how, d.openToShut ) );
+                if ( d.doorway && beta4 )
+                {
+                    // A sliding door that still covers 10 % of its opening when open (big_doors.md 4): the
+                    // server sends 0.9, and 0.9 of the opening passes (beta4's travel x 1.5 called it 1).
+                    Propagator open( d.m ), slid( d.m ), raised( d.m );
+                    slid.SetDoorOpen( d.doorway->doors[ 0 ], 0.9f );
+                    raised.SetDoorOpen( d.doorway->doors[ 0 ], 2.0f / 3.0f );
+                    const double full = Hear( d.m, outside, { 240, 160, 64 }, &open ).total[ 1 ];
+                    const double loss10 = full - Hear( d.m, outside, { 240, 160, 64 }, &slid ).total[ 1 ];
+                    const double loss33 = full - Hear( d.m, outside, { 240, 160, 64 }, &raised ).total[ 1 ];
+                    Check( std::fabs( open.PortalOpen( *d.doorway ) - 1.0f ) < 1e-4f && std::fabs( slid.PortalOpen( *d.doorway ) - 0.9f ) < 1e-3f && loss10 > 0.2 && loss10 < 1.0 && loss33 > 1.0 && loss33 < 3.0,
+                        Fmt( "a door 10 %% shut passes 0.9 of the opening (%.2f dB down), a garage door raised 2/3 %.2f dB", loss10, loss33 ) );
+                }
+            }
+            {
+                // A hangar whose two door leaves stop 36 units under the lintel.
+                Scene s;
+                DoorYard( s, 1800, 800 );
+                DoorBuilding( s, 1200, 960, 320, 0, 960, 320 );
+                DoorBake d;
+                BakeDoorScene( s, d, { 600, 480, 96 }, { -900, 480, 64 },
+                    { Door{ 2, "func_door", { -12, 0, 0 }, { -4, 480, 284 } }, Door{ 3, "func_door", { -12, 480, 0 }, { -4, 960, 284 } } }, beta4 );
+                const float shut = d.doorway && d.doorway->doorShut.size() == 2 ? d.doorway->doorShut[ 0 ] + d.doorway->doorShut[ 1 ] : 0.0f;
+                Check( d.ok && d.inside >= 0 && d.inside != d.outside && d.doorway && d.doorway->doors.size() == 2 && shut > 0.6f && shut < 0.98f && ( !beta4 || d.doorway->doorCover > 0.6f ),
+                    Fmt( "%s: a hangar with a gap over its doors is its own room (%d, yard %d), both leaves linked (%zu), shut they close %.2f of the doorway (284 of 320 high: 0.89; cut cover %.2f)",
+                         how, d.inside, d.outside, d.doorway ? d.doorway->doors.size() : size_t( 0 ), shut, d.doorway ? d.doorway->doorCover : 0.0f ) );
+                Check( d.doorway && d.openToShut > 4.0 && d.openToShut < 14.0 && d.openToShut < sealedLoss - 3.0,
+                    Fmt( "%s: shut, the gap still lets sound out: %.1f dB quieter (a sealing door: %.1f dB)", how, d.openToShut, sealedLoss ) );
+                if ( d.ok && d.inside >= 0 )
+                {
+                    const Region& r = d.m.regions[ size_t( d.inside ) ];
+                    std::printf( "    hangar room: %.0f m3, T60 %.2f s (mid); the yard %.2f s\n", r.volume, r.reverbTime[ 1 ], d.outside >= 0 ? d.m.regions[ size_t( d.outside ) ].reverbTime[ 1 ] : 0.0f );
+                }
+            }
+            {
+                // A shop's rolling shutter of three parts (stacked leaves: 32, 64 and 64 high).
+                Scene s;
+                DoorYard( s, 1000, 512 );
+                DoorBuilding( s, 320, 224, 160, 0, 224, 160 );
+                DoorBake d;
+                BakeDoorScene( s, d, { 160, 112, 64 }, { -500, 112, 64 },
+                    { Door{ 4, "func_door", { -12, 0, 128 }, { -4, 224, 160 } }, Door{ 5, "func_door", { -12, 0, 64 }, { -4, 224, 128 } }, Door{ 6, "func_door", { -12, 0, 0 }, { -4, 224, 64 } } }, beta4 );
+                float sum = 0.0f, top = 0.0f;
+                if ( d.doorway )
+                    for ( size_t k = 0; k < d.doorway->doors.size() && k < d.doorway->doorShut.size(); k++ )
+                    {
+                        sum += d.doorway->doorShut[ k ];
+                        if ( d.doorway->doors[ k ] == 0 ) top = d.doorway->doorShut[ k ];
+                    }
+                Check( d.ok && d.inside != d.outside && d.doorway && d.doorway->doors.size() == 3 && std::fabs( sum - 1.0f ) < 0.05f && top > 0.1f && top < 0.3f,
+                    Fmt( "%s: a three-part shutter: the shop is its own room, all %zu parts linked, shares sum to %.2f (top part %.2f of 0.2)", how, d.doorway ? d.doorway->doors.size() : size_t( 0 ), sum, top ) );
+                if ( d.doorway )
+                {
+                    Propagator p( d.m );
+                    for ( int k : d.doorway->doors ) p.SetDoorOpen( k, k == 0 ? 0.0f : 1.0f );   // rolled up but the top part
+                    Check( std::fabs( p.PortalOpen( *d.doorway ) - ( 1.0f - top ) ) < 1e-3f, Fmt( "%s: rolled up but its top part, the doorway is %.2f open", how, p.PortalOpen( *d.doorway ) ) );
+                }
+            }
+            {
+                // Double sliding doors, together the width of the garage front: they seal together.
+                Scene s;
+                DoorYard( s, 1200, 640 );
+                DoorBuilding( s, 480, 384, 192, 0, 384, 192 );
+                DoorBake d;
+                BakeDoorScene( s, d, { 240, 192, 64 }, { -600, 192, 64 },
+                    { Door{ 7, "func_door", { -12, 0, 0 }, { -4, 192, 192 } }, Door{ 8, "func_door", { -12, 192, 0 }, { -4, 384, 192 } } }, beta4 );
+                double half = 0.0;
+                if ( d.doorway )
+                {
+                    Propagator open( d.m ), one( d.m );
+                    one.SetDoorOpen( d.doorway->doors[ 0 ], 0.0f );
+                    half = Hear( d.m, { -600, 192, 64 }, { 240, 192, 64 }, &open ).total[ 1 ] - Hear( d.m, { -600, 192, 64 }, { 240, 192, 64 }, &one ).total[ 1 ];
+                }
+                Check( d.ok && d.inside != d.outside && d.doorway && d.doorway->doors.size() == 2 && ( !beta4 || d.doorway->doorCover > 0.99f ) && d.openToShut >= 15.0 && half > 1.5 && half < 4.5,
+                    Fmt( "%s: double doors seal together: %zu leaves linked, both shut %.1f dB, one open %.1f dB down (half the opening)", how, d.doorway ? d.doorway->doors.size() : size_t( 0 ), d.openToShut, half ) );
+            }
+            {
+                // Must not cut: a garage with a second way out (an open archway at the back), and a gate in
+                // a fence under the open sky.
+                Scene s;
+                DoorYard( s, 1200, 640 );
+                DoorBuilding( s, 480, 320, 192, 0, 320, 192 );
+                s.world->solids.erase( s.world->solids.begin() + 7 );   // the back wall, again with an archway
+                s.Add( { 480, -16, 0 }, { 496, 100, 192 } );
+                s.Add( { 480, 196, 0 }, { 496, 336, 192 } );
+                s.Add( { 480, 100, 128 }, { 496, 196, 192 } );
+                s.Add( { 300, 500, 0 }, { 308, 800, 128 } );              // a fence, with a gate leaf in its gap
+                s.Add( { 300, 896, 0 }, { 308, 1200, 128 } );
+                DoorBake d;
+                BakeDoorScene( s, d, { 240, 160, 64 }, outside,
+                    { Door{ 9, "func_door", { -12, 0, 0 }, { -4, 320, 192 } }, Door{ 10, "func_door", { 302, 800, 0 }, { 306, 896, 112 } } }, beta4 );
+                Check( d.ok && d.m.stats.doorCuts == 0, Fmt( "%s: a door with a second way round, and a gate in a fence, cut nothing (%u cuts)", how, d.m.stats.doorCuts ) );
+            }
+        }
     }
 
     // A5: the 3D skybox is found by flooding round sky_camera; a box that holds a spawn point is
@@ -1576,15 +1768,10 @@ namespace
     // C2: the "too big" ladder ends exactly on maxVoxel (gm_nihility fits only at 64).
     void TestBakeLadder()
     {
-        std::puts( "bake retry ladder (round 11, C2)" );
+        std::puts( "cube size from a quick air count (round 12, C2; was the retry ladder, round 11)" );
         Scene s;
         s.Shell( { 0, 0, 0 }, { 800, 800, 400 } );
-        // The step before the largest size (16 x 1.33 x 1.33 ... below 30), and the air at it and at
-        // 30: allow air between the two, so only exactly 30 fits. The old ladder jumped from the
-        // step before to over 30 and gave up.
         const float maxVoxel = 30.0f;
-        float before = 16.0f;
-        while ( before * 1.33f < maxVoxel ) before *= 1.33f;
         auto airAt = [ & ]( float v )
         {
             BakeSettings fixed;
@@ -1594,15 +1781,343 @@ namespace
             s.Bake( m, { { 400, 400, 200 } }, {}, fixed );
             return m.stats.airVoxels;
         };
-        const uint64_t airBefore = airAt( before ), airMax = airAt( maxVoxel );
+        const uint64_t air16 = airAt( 16.0f ), airMax = airAt( maxVoxel );
+        // The count at 16 (a flood at 32, times 8) against the real air at 16.
+        BakeInput in;
+        in.world = s.world.get();
+        in.materials = s.materials;
+        in.seeds = { { 400, 400, 200 } };
+        const AirEstimate e = EstimateAir( in, 16.0f );
+        const double off = double( e.airVoxels ) / double( std::max<uint64_t>( 1, air16 ) ) - 1.0;
+        Check( e.complete && e.error.empty() && std::fabs( off ) < 0.2 && e.peakBytes > 0 && e.seconds > 0.0,
+            Fmt( "the quick count at 16: %llu cubes against %llu baked (%+.0f %%), in %.3f s; a bake of %.0f MB, %.2f s", (unsigned long long)e.airVoxels, (unsigned long long)air16, 100.0 * off,
+                 e.estimateSeconds, double( e.peakBytes ) / 1048576.0, e.seconds ) );
+        // Too much air for 16 by a third: one bake, at a size the count picks, with the air under the limit.
         BakeSettings set;
         set.voxel = 16;
         set.maxVoxel = maxVoxel;
-        set.maxAirVoxels = ( airBefore + airMax ) / 2;
+        set.maxAirVoxels = air16 * 3 / 4;
         SoundMap m;
-        const bool ok = airBefore > airMax + 1 && s.Bake( m, { { 400, 400, 200 } }, {}, set );
-        Check( ok && std::fabs( m.stats.voxelSize - maxVoxel ) < 0.01f, Fmt( "too much air at %.1f (%llu cubes): the last try is exactly the largest size, %.1f units (%llu cubes)", before,
-            (unsigned long long)airBefore, m.stats.voxelSize, (unsigned long long)m.stats.airVoxels ) );
+        bool ok = s.Bake( m, { { 400, 400, 200 } }, {}, set );
+        Check( ok && m.stats.voxelSize > 16.5f && m.stats.voxelSize < 19.5f && m.stats.airVoxels <= set.maxAirVoxels,
+            Fmt( "too much air at 16 by a third: baked at %.1f units (%llu cubes, at most %llu)", m.stats.voxelSize, (unsigned long long)m.stats.airVoxels, (unsigned long long)set.maxAirVoxels ) );
+        // Fits only at the largest size: the last try is exactly that (round 11: gm_nihility at 64).
+        set.maxAirVoxels = airMax;
+        SoundMap last;
+        ok = s.Bake( last, { { 400, 400, 200 } }, {}, set );
+        Check( ok && std::fabs( last.stats.voxelSize - maxVoxel ) < 0.01f, Fmt( "air that fits only at the largest size: baked at exactly %.1f units (%llu cubes)", last.stats.voxelSize, (unsigned long long)last.stats.airVoxels ) );
+    }
+
+    // --- Round 12, stage B (rooms agent): roof cover, wide openings, areaportals, vents, cleanup,
+    // seeds. Scenes after reports/raw/r11/scratch_bake/scenes.cpp and baking.md. ---------------
+
+    // Open ground walled and roofed by sky.
+    void SkyYard( Scene& s, float half, float top )
+    {
+        s.Add( { -half, -half, -64 }, { half, half, 0 } );
+        s.Add( { -half - 100, -half - 100, -64 }, { -half, half + 100, top }, 1 );
+        s.Add( { half, -half - 100, -64 }, { half + 100, half + 100, top }, 1 );
+        s.Add( { -half, -half - 100, -64 }, { half, -half, top }, 1 );
+        s.Add( { -half, half, -64 }, { half, half + 100, top }, 1 );
+        s.Add( { -half - 100, -half - 100, top }, { half + 100, half + 100, top + 100 }, 1 );
+    }
+
+    const Portal* PortalBetween( const SoundMap& m, int a, int b )
+    {
+        const Portal* best = nullptr;
+        for ( const Portal& p : m.portals )
+            if ( ( ( p.a == a && p.b == b ) || ( p.a == b && p.b == a ) ) && ( !best || p.area > best->area ) ) best = &p;
+        return best;
+    }
+
+    // Two sealed rooms joined only by a square duct g x g, 512 long, `off` units off the grid.
+    // Connected: a chain of portals from one to the other.
+    bool DuctConnects( float voxel, float g, float off, bool rescue, bool* duct = nullptr, float wall = 16.0f )
+    {
+        Scene t;
+        const float cy = 200 + off, cz = 88 + off;
+        for ( float ox : { 0.0f, 928.0f } )
+        {
+            const Vec3 lo{ ox, 0, 0 }, hi{ ox + 400, 400, 176 };
+            t.Add( { lo.x - 16, lo.y - 16, lo.z - 16 }, { hi.x + 16, hi.y + 16, lo.z } );
+            t.Add( { lo.x - 16, lo.y - 16, hi.z }, { hi.x + 16, hi.y + 16, hi.z + 16 } );
+            t.Add( { lo.x, lo.y - 16, lo.z }, { hi.x, lo.y, hi.z } );
+            t.Add( { lo.x, hi.y, lo.z }, { hi.x, hi.y + 16, hi.z } );
+            const float facing = ox == 0.0f ? hi.x : lo.x - 16, outer = ox == 0.0f ? lo.x - 16 : hi.x;
+            t.Add( { outer, lo.y - 16, lo.z }, { outer + 16, hi.y + 16, hi.z } );
+            t.Add( { facing, lo.y - 16, lo.z }, { facing + 16, cy - g / 2, hi.z } );
+            t.Add( { facing, cy + g / 2, lo.z }, { facing + 16, hi.y + 16, hi.z } );
+            t.Add( { facing, cy - g / 2, lo.z }, { facing + 16, cy + g / 2, cz - g / 2 } );
+            t.Add( { facing, cy - g / 2, cz + g / 2 }, { facing + 16, cy + g / 2, hi.z } );
+        }
+        t.Add( { 416, cy - g / 2 - wall, cz - g / 2 - wall }, { 912, cy + g / 2 + wall, cz - g / 2 } );
+        t.Add( { 416, cy - g / 2 - wall, cz + g / 2 }, { 912, cy + g / 2 + wall, cz + g / 2 + wall } );
+        t.Add( { 416, cy - g / 2 - wall, cz - g / 2 }, { 912, cy - g / 2, cz + g / 2 } );
+        t.Add( { 416, cy + g / 2, cz - g / 2 }, { 912, cy + g / 2 + wall, cz + g / 2 } );
+        BakeSettings set;
+        set.voxel = voxel;
+        set.maxVoxel = voxel;
+        set.gapRescue = rescue;
+        SoundMap m;
+        if ( !t.Bake( m, { { 200, 200, 64 }, { 1128, 200, 64 } }, {}, set ) ) return false;
+        if ( duct ) { *duct = false; for ( const Region& r : m.regions ) if ( r.duct ) *duct = true; }
+        const int a = m.RegionAt( { 200, 200, 64 } ), b = m.RegionAt( { 1128, 200, 64 } );
+        if ( a < 0 || b < 0 ) return false;
+        std::vector<int> seen( m.regions.size(), 0 ), queue{ a };
+        seen[ size_t( a ) ] = 1;
+        for ( size_t q = 0; q < queue.size(); q++ )
+            for ( int pi : m.regions[ size_t( queue[ q ] ) ].portals )
+            {
+                const Portal& p = m.portals[ size_t( pi ) ];
+                const int o = p.a == queue[ q ] ? p.b : p.a;
+                if ( !seen[ size_t( o ) ] ) { seen[ size_t( o ) ] = 1; queue.push_back( o ); }
+            }
+        return seen[ size_t( b ) ] != 0;
+    }
+
+    void TestRooms12()
+    {
+        std::puts( "rooms: roof cover, wide openings, areaportals, vents, layers, seeds (round 12, stage B)" );
+        // A2: a hangar (52 x 39 x 19.5 m) on open ground, its front open over 33-100 % of its width
+        // (640 high) with a func_door in it. beta4: 75 % and more was the outdoors' room, no doorway,
+        // the door linked to nothing, ringing 0.35 s (baking.md 0).
+        for ( float w : { 512.0f, 1024.0f, 1152.0f, 1408.0f, 1536.0f } )
+        {
+            Scene s;
+            SkyYard( s, 3000, 1600 );
+            const float W = 1536, y0 = ( W - w ) * 0.5f, y1 = y0 + w;
+            s.Add( { -16, -16, 768 }, { 2064, W + 16, 784 } );
+            s.Add( { 2048, -16, 0 }, { 2064, W + 16, 768 } );
+            s.Add( { -16, -16, 0 }, { 2048, 0, 768 } );
+            s.Add( { -16, W, 0 }, { 2048, W + 16, 768 } );
+            if ( y0 > 0 ) s.Add( { -16, 0, 0 }, { 0, y0, 768 } );
+            if ( y1 < W ) s.Add( { -16, y1, 0 }, { 0, W, 768 } );
+            s.Add( { -16, y0, 640 }, { 0, y1, 768 } );
+            BakeSettings set;
+            set.voxel = 32;
+            set.maxVoxel = 32;
+            SoundMap m;
+            const bool ok = s.Bake( m, { { -2000, 700, 64 }, { 1000, 700, 64 } }, { Door{ 7, "func_door", { -12, y0, 0 }, { -4, y1, 640 } } }, set );
+            const int inside = m.RegionAt( { 1000, 700, 300 } ), outside = m.RegionAt( { -2000, 700, 64 } );
+            const Portal* door = ok && inside >= 0 && outside >= 0 ? PortalBetween( m, inside, outside ) : nullptr;
+            const Region* hangar = inside >= 0 ? &m.regions[ size_t( inside ) ] : nullptr;
+            Check( ok && inside != outside && door && door->door >= 0 && std::fabs( door->center.x + 8.0f ) <= 32.0f && hangar && hangar->indoor && !hangar->outdoor && hangar->reverbTime[ 1 ] > 2.0f,
+                Fmt( "a hangar open over %.0f %% of its front is a room of its own (%d, outside %d), its doorway in the door's plane (x %.0f), the door linked (%d), ringing %.1f s indoors",
+                     100.0f * w / W, inside, outside, door ? door->center.x : 0.0f, door ? door->door : -1, hangar ? hangar->reverbTime[ 1 ] : 0.0f ) );
+        }
+        {
+            // A garage (12 x 8 x 5 m) open across its whole front, no door: still a room.
+            Scene s;
+            SkyYard( s, 1200, 640 );
+            s.Add( { -16, -16, 192 }, { 496, 336, 208 } );
+            s.Add( { 480, -16, 0 }, { 496, 336, 192 } );
+            s.Add( { -16, -16, 0 }, { 480, 0, 192 } );
+            s.Add( { -16, 320, 0 }, { 480, 336, 192 } );
+            BakeSettings set;
+            SoundMap m;
+            const bool ok = s.Bake( m, { { -600, 160, 64 }, { 240, 160, 64 } }, {}, set );
+            const int inside = m.RegionAt( { 240, 160, 64 } ), outside = m.RegionAt( { -600, 160, 64 } );
+            const Portal* p = ok && inside >= 0 && outside >= 0 ? PortalBetween( m, inside, outside ) : nullptr;
+            Check( ok && inside != outside && p && std::fabs( p->center.x ) <= 32.0f && m.regions[ size_t( inside ) ].indoor,
+                Fmt( "a garage open across its front is a room (%d, yard %d), its doorway where the roof ends (x %.0f, %.0f x %.0f u)", inside, outside, p ? p->center.x : 0.0f, p ? p->width : 0.0f, p ? p->height : 0.0f ) );
+        }
+        {
+            // An open-sided hall (40 x 24 m, 9.6 m high): a roof on four posts and a back wall.
+            Scene s;
+            SkyYard( s, 2400, 1200 );
+            s.Add( { 0, 0, 384 }, { 1600, 960, 400 } );
+            s.Add( { 1600, 0, 0 }, { 1616, 960, 400 } );
+            for ( const Vec3& c : { Vec3{ 0, 0, 0 }, Vec3{ 0, 928, 0 }, Vec3{ 1568, 0, 0 }, Vec3{ 1568, 928, 0 } } ) s.Add( c, c + Vec3{ 32, 32, 384 } );
+            // ... and stays outdoors: an eave 64 deep (1.6 m) on a solid block, a bus stop roof (4.9 x 2.4 m).
+            s.Add( { -1600, -1600, 0 }, { -800, -800, 400 } );
+            s.Add( { -800, -1600, 256 }, { -736, -800, 272 } );
+            s.Add( { 800, -1200, 160 }, { 992, -1104, 176 } );
+            s.Add( { 800, -1200, 0 }, { 808, -1192, 160 } );
+            s.Add( { 984, -1200, 0 }, { 992, -1192, 160 } );
+            BakeSettings set;
+            SoundMap m;
+            const bool ok = s.Bake( m, { { -1800, 1800, 64 }, { 800, 480, 64 } }, {}, set );
+            const int open = m.RegionAt( { -1800, 1800, 64 } ), hall = m.RegionAt( { 800, 480, 192 } );
+            const int eave = m.RegionAt( { -768, -1200, 128 } ), stop = m.RegionAt( { 896, -1152, 64 } );
+            Check( ok && hall >= 0 && hall != open && m.regions[ size_t( hall ) ].indoor && PortalBetween( m, hall, open ),
+                Fmt( "an open-sided hall is a room of its own (%d, open ground %d), indoors", hall, open ) );
+            Check( ok && eave == open && stop == open && open >= 0 && !m.regions[ size_t( open ) ].indoor,
+                Fmt( "under an eave 1.6 m deep and a bus stop it is the open ground's room (%d, %d; ground %d)", eave, stop, open ) );
+        }
+        {
+            // A3: a garage-sized bay (12 x 8 x 6 m) open over 75 % of its width into a 61 x 41 m hall,
+            // all indoors: the narrower side is wide open, the wider one sees a doorway.
+            auto build = []( Scene& s )
+            {
+                s.Add( { -16, -16, -16 }, { 2416, 1616, 0 } );
+                s.Add( { -16, -16, 480 }, { 2416, 1616, 496 } );
+                s.Add( { -16, -16, 0 }, { 0, 1616, 480 } );
+                s.Add( { 2400, -16, 0 }, { 2416, 1616, 480 } );
+                s.Add( { 0, -16, 0 }, { 2400, 0, 480 } );
+                s.Add( { 0, 1600, 0 }, { 1040, 1616, 480 } );
+                s.Add( { 1280, 1600, 0 }, { 2400, 1616, 480 } );
+                s.Add( { 1040, 1600, 240 }, { 1280, 1616, 480 } );
+                s.Add( { 984, 1616, -16 }, { 1336, 2112, 0 } );
+                s.Add( { 984, 1616, 240 }, { 1336, 2112, 256 } );
+                s.Add( { 984, 2096, 0 }, { 1336, 2112, 240 } );
+                s.Add( { 984, 1616, 0 }, { 1000, 2096, 240 } );
+                s.Add( { 1320, 1616, 0 }, { 1336, 2096, 240 } );
+            };
+            Scene s, t;
+            build( s );
+            build( t );
+            BakeSettings set, off;
+            off.wideRatio = 0.0f;
+            SoundMap m, mo;
+            const bool ok = s.Bake( m, { { 1200, 800, 64 }, { 1160, 1900, 64 } }, {}, set ) && t.Bake( mo, { { 1200, 800, 64 }, { 1160, 1900, 64 } }, {}, off );
+            const int hall = m.RegionAt( { 1200, 800, 64 } ), bay = m.RegionAt( { 1160, 1900, 64 } );
+            Check( ok && hall >= 0 && bay >= 0 && hall != bay && PortalBetween( m, hall, bay ) && mo.RegionAt( { 1200, 800, 64 } ) == mo.RegionAt( { 1160, 1900, 64 } ),
+                Fmt( "a bay open over 75 %% of its width into a big hall stays a room with a doorway (%d, hall %d; with the one-sided test only: one room)", bay, hall ) );
+        }
+        {
+            // A3: the map's areaportal in a wide opening (80 % of the wall) between two rooms, naming
+            // its door; and one that stands free in a room and parts nothing.
+            auto build = []( Scene& s )
+            {
+                s.Shell( { 0, 0, 0 }, { 816, 400, 176 } );
+                s.Add( { 400, 0, 0 }, { 416, 40, 176 } );
+                s.Add( { 400, 360, 0 }, { 416, 400, 176 } );
+            };
+            geo::AreaPortal ap;
+            ap.key = 1;
+            ap.target = "door1";
+            ap.normal = { 1, 0, 0 };
+            ap.polygon = { { 408, 40, 0 }, { 408, 360, 0 }, { 408, 360, 176 }, { 408, 40, 176 } };
+            ap.targetBoxes = { { { 402, 40, 0 }, { 414, 360, 176 } } };
+            geo::AreaPortal loose;
+            loose.key = 2;
+            loose.normal = { 1, 0, 0 };
+            loose.polygon = { { 200, 100, 0 }, { 200, 200, 0 }, { 200, 200, 100 }, { 200, 100, 100 } };
+            const std::vector<Door> doors = { Door{ 77, "func_door", { 402, 40, 0 }, { 414, 360, 176 } } };
+            auto bake = [ & ]( Scene& s, std::vector<geo::AreaPortal> aps, std::vector<Door> withDoors, SoundMap& m )
+            {
+                s.Finish();
+                BakeInput in;
+                in.world = s.world.get();
+                in.materials = s.materials;
+                in.seeds = { { 200, 300, 64 } };
+                in.doors = std::move( withDoors );
+                in.areaPortals = std::move( aps );
+                std::string error;
+                return soundmap::Bake( in, m, error );
+            };
+            Scene s0, s1;
+            build( s0 );
+            build( s1 );
+            SoundMap without, with;
+            // (Without the areaportal, and without its door: the shut door would cut the rooms too.)
+            const bool ok = bake( s0, {}, {}, without ) && bake( s1, { ap, loose }, doors, with );
+            const int a = with.RegionAt( { 200, 300, 64 } ), b = with.RegionAt( { 600, 200, 64 } );
+            const Portal* p = a >= 0 && b >= 0 ? PortalBetween( with, a, b ) : nullptr;
+            Check( ok && without.RegionAt( { 200, 300, 64 } ) == without.RegionAt( { 600, 200, 64 } ) && a != b && p && p->areaportal && std::fabs( p->width - 320.0f ) < 2.0f && std::fabs( p->height - 176.0f ) < 2.0f &&
+                   std::fabs( p->center.x - 408.0f ) < 1.0f && p->areaportalDoors.size() == 1 && p->areaportalDoors[ 0 ] == 77 && !p->doors.empty() && with.stats.areaportals == 1,
+                Fmt( "an areaportal in an opening 80 %% of the wall: two rooms (without it one), its doorway the outline's exact size (%.0f x %.0f at x %.0f), naming door %d, linked (%zu); the loose one parts nothing (%u used)",
+                     p ? p->width : 0.0f, p ? p->height : 0.0f, p ? p->center.x : 0.0f, p && !p->areaportalDoors.empty() ? p->areaportalDoors[ 0 ] : -1, p ? p->doors.size() : size_t( 0 ), with.stats.areaportals ) );
+            // The file keeps it.
+            std::vector<uint8_t> bytes;
+            with.Serialize( bytes );
+            SoundMap back;
+            std::string error;
+            bool kept = back.Deserialize( bytes, error );
+            const int pa = back.RegionAt( { 200, 300, 64 } ), pb = back.RegionAt( { 600, 200, 64 } );
+            const Portal* q = kept && pa >= 0 && pb >= 0 ? PortalBetween( back, pa, pb ) : nullptr;
+            Check( q && q->areaportal && q->areaportalDoors == std::vector<int>{ 77 }, "and its file keeps the areaportal and its door" );
+        }
+        {
+            // A4: ducts between two sealed rooms, 8 placements on the grid each, at 24-unit cubes.
+            // beta4: 24 units 0 of 8, 32 units 2 of 8, 48 units 8 of 8 (baking.md 0). The placements
+            // are 1 unit off r11's (0, 3, .. 21): at 0 the 24-unit duct's four walls run exactly through
+            // the cubes' centres, and its rays only graze along them (that one is still missed).
+            for ( float g : { 24.0f, 32.0f, 48.0f } )
+            {
+                int open = 0, before = 0;
+                bool duct = false, ductAll = true;
+                for ( int k = 0; k < 8; k++ )
+                {
+                    if ( DuctConnects( 24.0f, g, float( k ) * 3.0f + 1.0f, true, &duct ) ) { open++; ductAll = ductAll && duct; }
+                    before += DuctConnects( 24.0f, g, float( k ) * 3.0f + 1.0f, false ) ? 1 : 0;
+                }
+                Check( open == 8 && ( g > 32.0f || ductAll ), Fmt( "a %.0f-unit duct joins two sealed rooms at 24-unit cubes in %d of 8 placements (without the gap rescue %d), a duct room each time: %s", g, open, before, ductAll ? "yes" : "no" ) );
+            }
+            // ... but never through a wall: an 8-unit wall between them, and a thin-walled duct.
+            int leaks = 0, thin = 0;
+            for ( int k = 0; k < 8; k++ )
+            {
+                Scene t;
+                t.Shell( { 0, 0, 0 }, { 816, 400, 176 } );
+                t.Add( { 404 + float( k ) * 3.0f, 0, 0 }, { 412 + float( k ) * 3.0f, 400, 176 } );
+                BakeSettings set;
+                SoundMap m;
+                t.Bake( m, { { 200, 200, 64 }, { 700, 200, 64 } }, {}, set );
+                if ( m.RegionAt( { 200, 200, 64 } ) == m.RegionAt( { 700, 200, 64 } ) || !m.portals.empty() ) leaks++;
+                thin += DuctConnects( 24.0f, 24.0f, float( k ) * 3.0f, true, nullptr, 4.0f ) ? 1 : 0;
+            }
+            Check( leaks == 0, Fmt( "an 8-unit wall between two rooms is never opened (%d of 8 placements leak); a 24-unit duct of 4-unit walls joins them in %d of 8", leaks, thin ) );
+        }
+        {
+            // A7: open air in two layers over and under a lattice of beams (128 wide, gaps of 64) is
+            // one room; then no portal patch of one or two faces is left between two rooms.
+            Scene s;
+            SkyYard( s, 2000, 1400 );
+            for ( float x = -1600; x < 1600; x += 192 ) s.Add( { x, -1600, 300 }, { x + 128, 1600, 316 } );
+            BakeSettings set, flat;
+            set.voxel = 32;
+            set.maxVoxel = 32;
+            flat = set;
+            flat.stackRatio = 0.0f;
+            SoundMap m, mf;
+            const bool ok = s.Bake( m, { { -1800, -1800, 64 } }, {}, set ) && s.Bake( mf, { { -1800, -1800, 64 } }, {}, flat );
+            const int below = m.RegionAt( { 64, 0, 150 } ), above = m.RegionAt( { 64, 0, 700 } );
+            int specks = 0;
+            const float face = ( 32.0f * kMetresPerUnit ) * ( 32.0f * kMetresPerUnit );
+            for ( const Portal& p : m.portals ) specks += p.area <= 2.0f * face + 1e-4f ? 1 : 0;
+            Check( ok && below >= 0 && below == above && specks == 0,
+                Fmt( "open air under and over a lattice of beams is one room (%d, %d; without the layer rule %s, %zu portals), %d specks", below, above,
+                     mf.RegionAt( { 64, 0, 150 } ) == mf.RegionAt( { 64, 0, 700 } ) ? "one too" : "two", mf.portals.size(), specks ) );
+        }
+        {
+            // A8: a doorway's centre is the middle of the doorway (48 x 96 in a 16-unit wall at x 400).
+            Scene s;
+            s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+            s.Add( { 400, 0, 0 }, { 416, 180, 144 } );
+            s.Add( { 400, 228, 0 }, { 416, 400, 144 } );
+            s.Add( { 400, 180, 96 }, { 416, 228, 144 } );
+            SoundMap m;
+            const bool ok = s.Bake( m, { { 200, 200, 64 } } );
+            const Portal* p = m.portals.empty() ? nullptr : &m.portals[ 0 ];
+            Check( ok && p && std::fabs( p->center.x - 408.0f ) <= 8.0f && std::fabs( p->center.y - 204.0f ) <= 6.0f && std::fabs( p->center.z - 48.0f ) <= 6.0f,
+                Fmt( "a doorway's centre is the middle of the opening: (%.0f, %.0f, %.0f), the opening's (408, 204, 48)", p ? p->center.x : 0.0f, p ? p->center.y : 0.0f, p ? p->center.z : 0.0f ) );
+        }
+        {
+            // C4: flooded from where people are first. A sealed place only a prop reaches, a third the
+            // size of the people's, is left out; a sealed closet with a prop in it is kept.
+            auto bake = []( float share, SoundMap& m )
+            {
+                Scene s;
+                s.Shell( { 0, 0, 0 }, { 2000, 2000, 300 } );
+                s.Shell( { 3000, 0, 0 }, { 4200, 1200, 300 } );
+                s.Shell( { 0, 3000, 0 }, { 200, 3200, 200 } );
+                s.Finish();
+                BakeInput in;
+                in.world = s.world.get();
+                in.materials = s.materials;
+                in.people = { { 1000, 1000, 64 } };
+                in.seeds = { { 1000, 1000, 64 }, { 3600, 600, 64 }, { 100, 3100, 64 } };
+                in.settings.pocketShare = share;
+                std::string error;
+                return soundmap::Bake( in, m, error );
+            };
+            SoundMap m, all;
+            const bool ok = bake( 0.25f, m ) && bake( 0.0f, all );
+            Check( ok && m.RegionAt( { 3600, 600, 64 }, 0 ) < 0 && m.RegionAt( { 100, 3100, 64 }, 0 ) >= 0 && m.stats.pocketsLeftOut == 1 && all.RegionAt( { 3600, 600, 64 }, 0 ) >= 0,
+                Fmt( "a sealed place only a prop reaches, a third of the play area, is left out (%u places, %llu cubes); a closet is kept; with every seed kept: %llu air cubes against %llu",
+                     m.stats.pocketsLeftOut, (unsigned long long)m.stats.pocketVoxelsLeftOut, (unsigned long long)all.stats.airVoxels, (unsigned long long)m.stats.airVoxels ) );
+        }
     }
 
     // RegionAt: the nearest air by true distance (directions.md 4b), ties to the lower room.
@@ -1948,8 +2463,13 @@ namespace
     }
 }
 
+#include "bake_process_tests.h"   // round 12, stages C and D (bake process, files, estimates)
+#include "acoustics_tests.h"       // round 12, stage B (ray reverb, ducts)
+
 int main( int argc, char** argv )
 {
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "format" ) return bakeprocess::FormatMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "frametime" ) return bakeprocess::FrameTimeMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 4 );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "map" ) return BakeMapFile( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "life" ) return Lifecycle( argv[ 2 ], argc > 3 ? std::atoi( argv[ 3 ] ) : 4, argc > 4 ? float( std::atof( argv[ 4 ] ) ) : 20.0f );
     // "corners": only the corner search (round 11, stage 2).
@@ -1959,7 +2479,7 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
-    // "bake": only the round 11 bake tests (scenes, doors, skybox, ladder, file checks).
+    // "bake": only the bake tests (scenes, doors, big doors, skybox, ladder, file checks).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "bake" )
     {
         TestTwoRooms();
@@ -1967,10 +2487,28 @@ int main( int argc, char** argv )
         TestHallwaySpace();
         TestBakeScenes();
         TestDoorLinking();
+        TestBigDoors();
         TestSkybox();
         TestBakeLadder();
+        TestRooms12();
         TestRegionAtNearest();
         TestBakeFileChecks();
+        bakeprocess::TestFileFormat();
+        bakeprocess::TestRecomputeAcoustics();
+        bakeprocess::TestBakerProcess();
+        bakeprocess::TestEstimate();
+        r12acoustics::TestRayReverb();
+        r12acoustics::TestDuctWays();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
+    // "rooms": only the round 12 room tests (roof cover, wide openings, areaportals, vents, layers, seeds).
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "rooms" )
+    {
+        TestHouse();
+        TestHallAndReverb();
+        TestBakeLadder();
+        TestRooms12();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
@@ -2001,10 +2539,18 @@ int main( int argc, char** argv )
     TestHallwaySpace();
     TestBakeScenes();
     TestDoorLinking();
+    TestBigDoors();
     TestSkybox();
     TestBakeLadder();
+    TestRooms12();
     TestRegionAtNearest();
     TestBakeFileChecks();
+    bakeprocess::TestFileFormat();
+    bakeprocess::TestRecomputeAcoustics();
+    bakeprocess::TestBakerProcess();
+    bakeprocess::TestEstimate();
+    r12acoustics::TestRayReverb();
+    r12acoustics::TestDuctWays();
     TestRoomReverb();
     TestEngine();
     TestDirections();

@@ -90,3 +90,6 @@ end
 if ( SERVER ) then
 	for _, name in ipairs( { N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS, N.STATE } ) do util.AddNetworkString( name ) end
 end
+
+-- Sharing bakes (round 12, sv_bakeshare.lua): the host's setting, shown in every player's settings.
+CreateConVar( "pbs_bake_share_send", "0", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Send your sound map bakes to players who join and have none (they check them against the map).", 0, 1 )
