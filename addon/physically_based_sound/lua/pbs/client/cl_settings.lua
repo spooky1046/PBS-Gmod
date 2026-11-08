@@ -426,7 +426,8 @@ function Settings.Open( search )
 			-- How the last bake went (round 12, D3): one line, then the details.
 			LiveLabel( p, function()
 				local SM = PBS.SoundMap
-				local verdict, lines = SM and SM.Report()
+				if ( !SM ) then return "" end
+				local verdict, lines = SM.Report()   -- ("SM and SM.Report()" would keep only the first value)
 				if ( !verdict ) then return "" end
 				return "Quality: " .. verdict .. "\n" .. table.concat( lines, "\n" )
 			end )

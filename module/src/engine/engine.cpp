@@ -1121,12 +1121,14 @@ namespace pbs
                 // another while playing (a finer bake, the host's: round 12, D2), the tails ringing
                 // now move to the retiring buses and fade out over kRetireSeconds instead of
                 // stopping dead (retiring buses never look up their old room).
+                // Your own room's tail goes first (it is the loudest), then the others in order.
                 int moved = 0;
                 if ( m_regions && c.regions && m_roomBuses )
+                    for ( int pass = 0; pass < 2; pass++ )
                     for ( int k = 0; k < kRoomBuses && moved < kRetireBuses; k++ )
                     {
                         RoomBus& b = m_roomBuses[ size_t( k ) ];
-                        if ( b.region < 0 || b.reverb.Silent() ) continue;
+                        if ( b.region < 0 || b.reverb.Silent() || ( pass == 0 ) != ( b.region == m_blockRegion ) ) continue;
                         RoomBus& ret = m_roomBuses[ size_t( kRoomBuses + moved ) ];
                         std::swap( ret.reverb, b.reverb );
                         ret.region = b.region;
@@ -1879,7 +1881,7 @@ namespace pbs
         const int wayEnd = na;
         // The next room's reverb, from its opening: steers a little (weight 0.5), at the level its
         // bus plays it (the same sum as the send and RenderRoomBuses).
-        if ( audible && hasProp && v.prop.neighborRegion >= 0 && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion && m_roomLevel > 0.0f && v.params.reverbSend > 0.0f )
+        if ( audible && hasProp && v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion && m_roomLevel > 0.0f && v.params.reverbSend > 0.0f )
         {
             const Vec3 to = v.prop.entryCenter - m_listener.position;
             const float len = std::sqrt( Dot( to, to ) );

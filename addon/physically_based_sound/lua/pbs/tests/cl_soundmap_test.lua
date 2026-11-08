@@ -122,9 +122,15 @@ local function Run()
 	-- Doors: open and shut one of the sound map's doors through the game. Its state reaches the
 	-- module, and the sound through its doorway follows (round 10: after a saved map was loaded,
 	-- doors had stopped blocking). Measured across the doorway, 64 units each side.
+	-- { "wideDoor": true } (round 12): the widest linked door of any class instead (garage and
+	-- hangar doors, shutters).
 	local linked, pick = SM.doorLinks or {}, nil
 	for _, p in ipairs( portals ) do
-		if ( p.door and p.doorClass == "prop_door_rotating" and linked[ p.door ] ) then pick = p break end
+		if ( config.wideDoor ) then
+			if ( p.door and linked[ p.door ] and p.doorClass != "prop_door_rotating" and ( !pick or ( p.width or 0 ) > ( pick.width or 0 ) ) ) then pick = p end
+		elseif ( p.door and p.doorClass == "prop_door_rotating" and linked[ p.door ] ) then
+			pick = p break
+		end
 	end
 	if ( pick ) then
 		local id = pick.door
@@ -142,9 +148,9 @@ local function Run()
 		Fire( "Close" )
 		Wait( 4 )
 		local shutState, shutLoss = SM.doorStates[ id ], Through()
-		Write( { kind = "door", id = id, linked = table.Count( linked ), opened = openState, shut = shutState, sentShut = SM.doorSent[ linked[ id ] ], openWayDb = openLoss, shutWayDb = shutLoss } )
+		Write( { kind = "door", id = id, class = pick.doorClass, width = pick.width and math.Round( pick.width ), height = pick.height and math.Round( pick.height ), linked = table.Count( linked ), opened = openState, shut = shutState, sentShut = SM.doorSent[ linked[ id ] ], openWayDb = openLoss, shutWayDb = shutLoss } )
 	else
-		Write( { kind = "door", error = "no linked prop_door_rotating", linked = table.Count( linked ) } )
+		Write( { kind = "door", error = config.wideDoor and "no linked wide door" or "no linked prop_door_rotating", linked = table.Count( linked ) } )
 	end
 
 	-- Deafness: hurt by a big blast; how much you hear over time (2-4 s silent, back by ~20 s).
