@@ -104,6 +104,13 @@ namespace pbs::soundmap
         // retrying (round 12, C2); if the count was off, a few small steps, the last exactly maxVoxel.
         uint64_t maxAirVoxels = 40000000;
         float maxVoxel = 64.0f;
+        // Ultra (round 13, soundmap/adaptive.h): adaptive cube sizes. `voxel` is then the cube size
+        // wanted in the zones (indoors, round walls and doorways, vents; 8 where it is cheap), the open
+        // air is baked as Accurate bakes the map (accurateVoxel asked, coarser where maxAirVoxels needs
+        // it: never coarser than Accurate's), and the two are stitched where zones end.
+        bool adaptive = false;
+        float zoneMarginUnits = 96.0f;       // a zone: covered air grown by this much
+        float accurateVoxel = 16.0f;         // Accurate's cube size asked (cl_soundmap.lua LEVELS[ 2 ])
     };
 
     struct BakeInput
@@ -134,6 +141,11 @@ namespace pbs::soundmap
 
     bool Bake( const BakeInput& in, SoundMap& out, std::string& error );
 
+    // The cube size Bake takes for `in` (round 12, C2): settings.voxel, coarser where the air passes
+    // the budget (maxAirVoxels), from quick counts of the air; the bake then steps coarser if the count
+    // was a little off. Ultra's open air (round 13) is baked at the size this gives Accurate.
+    float PickBakeVoxel( const BakeInput& in, double& estimateSeconds );
+
     // A quick count of the air a bake at `voxel` would flood (round 12, C2): the same flood (seeds,
     // skybox, column cap, pockets) at twice the cube size, an eighth of the work, scaled by 8.
     // With maxCoarseVoxels > 0 the count stops there (complete false: more than that times 8).
@@ -148,6 +160,9 @@ namespace pbs::soundmap
         double estimateSeconds = 0.0;        // what this count took
         bool complete = true;
         std::string error;                   // non-empty: no air (no seeds in the open, cancelled)
+        // With zones (Ultra, round 13): the share of airVoxels in Ultra's zones (covered air grown by
+        // zoneMarginUnits), counted the same way.
+        uint64_t zoneAirVoxels = 0;
     };
-    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels = 0 );
+    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels = 0, bool zones = false );
 }

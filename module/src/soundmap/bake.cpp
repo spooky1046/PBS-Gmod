@@ -1,5 +1,6 @@
 #include "bake.h"
 
+#include "adaptive.h"
 #include "door_split.h"
 #include "room_rays.h"
 #include "../engine/coords.h"
@@ -89,7 +90,7 @@ namespace pbs::soundmap
         class Grid
         {
         public:
-            Grid( const BakeInput& in, float voxelSize ) : m_in( in ), m_world( *in.world ), voxel( voxelSize )
+            Grid( const BakeInput& in, float voxelSize, const BakePassOptions* pass = nullptr ) : m_in( in ), m_world( *in.world ), voxel( voxelSize )
             {
                 // Bounds: everything solid (sky included), padded.
                 Vec3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
@@ -107,6 +108,8 @@ namespace pbs::soundmap
                 nx = int( std::ceil( ( hi.x - lo.x + 2 * pad ) / voxel ) );
                 ny = int( std::ceil( ( hi.y - lo.y + 2 * pad ) / voxel ) );
                 nz = int( std::ceil( ( hi.z - lo.z + 2 * pad ) / voxel ) );
+                // Ultra's fine pass (round 13): the coarse pass's grid, k times the cubes.
+                if ( pass && pass->fixedGrid ) { origin = pass->origin; nx = pass->nx; ny = pass->ny; nz = pass->nz; }
                 bx = ( nx + kBrick - 1 ) / kBrick;
                 by = ( ny + kBrick - 1 ) / kBrick;
                 bz = ( nz + kBrick - 1 ) / kBrick;
@@ -240,6 +243,7 @@ namespace pbs::soundmap
 
             int CapZ( int x, int y ) const { return m_cap[ size_t( x ) + size_t( nx ) * size_t( y ) ]; }
             const geo::World& World() const { return m_world; }
+            bool SolidSky( int i ) const { return i >= 0 && size_t( i ) < m_solidSky.size() && m_solidSky[ size_t( i ) ]; }
 
             Vec3 Center( int x, int y, int z ) const { return { origin.x + ( x + 0.5f ) * voxel, origin.y + ( y + 0.5f ) * voxel, origin.z + ( z + 0.5f ) * voxel }; }
 
@@ -421,10 +425,50 @@ namespace pbs::soundmap
         // g; `air` gets the packed ids of its cubes. False with `error`: "too big: ..." past maxAir,
         // "cancelled", "no air around the spawn points".
         bool FloodAir( const BakeInput& in, Grid& g, bool rescue, uint64_t maxAir, std::vector<uint32_t>& air, BakeStats& stats, std::string& error,
-                       const std::function<bool()>& cancelled, const std::function<void( float )>& report )
+                       const std::function<bool()>& cancelled, const std::function<void( float )>& report, const BakePassOptions* pass = nullptr )
         {
             const BakeSettings& set = in.settings;
             const float v = g.voxel;
+            // Ultra's fine pass (round 13, adaptive.h): air only in the zone, or outside it under a roof
+            // (a ray straight up meets a solid that isn't sky; one ray per zone cell, kept) where the
+            // coarse pass found no air.
+            const ZoneMask* zone = pass ? pass->zone : nullptr;
+            ZoneMask roofTested, roofed;
+            uint64_t extended = 0;
+            if ( zone )
+            {
+                roofTested.Allocate( zone->scale, zone->nx, zone->ny, zone->nz );
+                roofed.Allocate( zone->scale, zone->nx, zone->ny, zone->nz );
+            }
+            // A cube out of the zone the fine pass may still take: under a roof, not the coarse grid's air,
+            // and the extension not used up. The flood and the gap rescue's walks both go by it, so a
+            // vent from a building runs on past the zone's border to the room it leads to (review
+            // 2026-11-23: the walk stopped there, and the room behind was lost).
+            auto extendable = [ & ]( int x, int y, int z ) -> bool
+            {
+                if ( extended >= pass->extendMax || ( pass->coarseAir && pass->coarseAir->Fine( x, y, z ) ) ) return false;   // the coarse grid's air
+                const int cx = x / zone->scale, cy = y / zone->scale, cz = z / zone->scale;
+                if ( !roofTested.Cell( cx, cy, cz ) )
+                {
+                    roofTested.Set( cx, cy, cz );
+                    const Vec3 c = g.Center( x, y, z );
+                    int solid = -1;
+                    const float t = g.World().FirstHit( c, { c.x, c.y, g.origin.z + float( g.nz ) * v }, &solid );
+                    // A roof is a brush, not the terrain (solid -1): a displacement floats over the
+                    // ground brush it was made on, and the fine cubes find the gap between them that
+                    // the coarse ones closed (toska: 16 units over the whole map), a film under the
+                    // open air that ran on out of the zones in 210 slivers of rooms (round 13).
+                    if ( t < 1.0f && solid >= 0 && !g.SolidSky( solid ) ) roofed.Set( cx, cy, cz );
+                }
+                return roofed.Cell( cx, cy, cz );
+            };
+            auto inZone = [ & ]( int x, int y, int z ) -> bool
+            {
+                if ( zone->Fine( x, y, z ) ) return true;
+                if ( !extendable( x, y, z ) ) return false;
+                extended++;
+                return true;
+            };
             // The 3D skybox, as voxel ranges, left out (and out of the column cap).
             struct Box { int lo[ 3 ], hi[ 3 ]; };
             std::vector<Box> skyboxes;
@@ -471,6 +515,7 @@ namespace pbs::soundmap
                 uint8_t& s = b->state[ size_t( Local( x, y, z ) ) ];
                 if ( s != kUnknown ) return false;
                 if ( cap < 0 || z > cap || ( !skyboxes.empty() && inSkybox( x, y, z ) ) ) { s = kOpen; return false; }
+                if ( zone && !inZone( x, y, z ) ) { s = kOpen; return false; }   // out of Ultra's zones: open sky (round 13)
                 s = kAir;
                 g.MakeAirBrick( *b );
                 air.push_back( Grid::Pack( g.BrickIndex( x, y, z ), Local( x, y, z ) ) );
@@ -514,6 +559,8 @@ namespace pbs::soundmap
                 const int l = Local( x, y, z );
                 const uint8_t st = b->state[ size_t( l ) ];
                 if ( st == kExcluded ) return 3;
+                // Out of Ultra's zones (round 13): no walks there, but where the fine pass may extend.
+                if ( zone && !zone->Fine( x, y, z ) && !extendable( x, y, z ) ) return st == kAir ? 2 : 0;
                 if ( st == kAir || st == kUnknown || st == kOpen ) return 2;
                 if ( st != kSolid || IsCore( *b, l ) ) return 0;
                 if ( !doorway.empty() && doorway.count( cubeKey( x, y, z ) ) ) return 0;
@@ -630,6 +677,7 @@ namespace pbs::soundmap
                     g.MakeAirBrick( *b );
                     b->flags[ size_t( l ) ] = uint16_t( kFlagRescued | ( faces << kFlagFaceShift ) );
                     air.push_back( Grid::Pack( g.BrickIndex( q.x, q.y, q.z ), l ) );
+                    if ( zone && !zone->Fine( q.x, q.y, q.z ) ) extended++;   // Ultra: walked out of the zone (round 13)
                 }
                 stats.rescuedVoxels += walk.size();
             };
@@ -730,9 +778,12 @@ namespace pbs::soundmap
             // people's air, but less than all of it, is left out: no one can get there. A smaller
             // pocket is kept (a closet a player may stand in), and so is a bigger one (the people
             // may be in a sealed spawn room, and the map lies beyond).
-            const bool people = !in.people.empty() && set.pocketShare > 0.0f;
+            // Ultra's fine pass (round 13): the coarse pass's air in the zones comes first, as people do.
+            const bool zoneSeeded = pass && !pass->zoneSeeds.empty();
+            const bool people = ( !in.people.empty() || zoneSeeded ) && set.pocketShare > 0.0f;
+            if ( zoneSeeded ) for ( const auto& c : pass->zoneSeeds ) tryAir( c[ 0 ], c[ 1 ], c[ 2 ] );
             if ( people ) for ( const Vec3& p : in.people ) place( p );
-            if ( air.empty() )
+            if ( air.empty() || !people )
             {
                 for ( const Vec3& s : in.seeds ) place( s );
                 if ( air.empty() ) { error = "no air around the spawn points"; return false; }
@@ -765,12 +816,13 @@ namespace pbs::soundmap
             }
             while ( rescue && openDeferred() )
                 if ( const int st = grow( 0, 0 ) ) return fail( st );
+            if ( pass && pass->extended ) *pass->extended = extended;
             return true;
         }
 
         // One attempt at a given voxel size. Returns false with error "too big" when the air
         // has more voxels than allowed (the caller retries larger).
-        bool BakeAt( const BakeInput& in, float voxelSize, SoundMap& out, std::string& error )
+        bool BakeAt( const BakeInput& in, float voxelSize, SoundMap& out, std::string& error, const BakePassOptions* passOptions = nullptr )
         {
             const auto start = std::chrono::steady_clock::now();
             const BakeSettings& set = in.settings;
@@ -779,8 +831,9 @@ namespace pbs::soundmap
             BakeStats stats;
             stats.voxelSize = voxelSize;
 
-            Grid g( in, voxelSize );
+            Grid g( in, voxelSize, passOptions );
             if ( uint64_t( g.bx ) * g.by * g.bz > 50000000ull ) { error = "too big"; return false; }
+            if ( passOptions && passOptions->covered ) passOptions->covered->Allocate( 1, g.nx, g.ny, g.nz );
             const float v = g.voxel;
             const float vm = v * kMetresPerUnit;   // voxel edge in metres
 
@@ -791,7 +844,7 @@ namespace pbs::soundmap
             progress( "air", 0.0f );
             std::vector<uint32_t> air;
             air.reserve( 1 << 20 );
-            if ( !FloodAir( in, g, set.gapRescue, set.maxAirVoxels, air, stats, error, cancelled, [ & ]( float p ) { progress( "air", 0.25f * p ); } ) ) return false;
+            if ( !FloodAir( in, g, set.gapRescue, set.maxAirVoxels, air, stats, error, cancelled, [ & ]( float p ) { progress( "air", 0.25f * p ); }, passOptions ) ) return false;
             stats.airVoxels = air.size();
             stats.phaseSeconds[ 0 ] = Since( t0 );
 
@@ -845,6 +898,7 @@ namespace pbs::soundmap
                         if ( l < 0 ) break;
                         b->flags[ size_t( l ) ] |= kFlagCovered;
                         covered.push_back( Grid::Pack( g.BrickIndex( x, y, zz ), l ) );
+                        if ( passOptions && passOptions->covered ) passOptions->covered->Set( x, y, zz );   // Ultra's zones (round 13)
                     }
                 }
                 // Steps in from open air (in the label word for now): a cube k steps in has its
@@ -2397,10 +2451,10 @@ namespace pbs::soundmap
             }
             // 7b. Reverb times measured with rays through the map, per space (room_rays.h); the
             // Eyring times above stay where a space can't be measured.
-            if ( in.reverbRays > 0 )
+            if ( in.reverbRays > 0 && ( !passOptions || passOptions->rays ) )
             {
                 t0 = std::chrono::steady_clock::now();
-                progress( "reverb rays", 0.9f );
+                progress( "rays", 0.9f );   // one word: the baker status line is space-separated
                 RoomRaySettings rs;
                 rs.rays = in.reverbRays;
                 if ( !MeasureRoomReverb( *in.world, in.materials, out, rs, nullptr, nullptr, in.cancel ) ) { error = "cancelled"; return false; }
@@ -2421,7 +2475,7 @@ namespace pbs::soundmap
             t0 = std::chrono::steady_clock::now();
             progress( "doors", 0.95f );
             out.doors = in.doors;
-            out.LinkDoors();
+            if ( !passOptions || passOptions->doors ) out.LinkDoors();
             out.stats.phaseSeconds[ 7 ] = Since( t0 );
             out.stats.seconds = Since( start );
             progress( "done", 1.0f );
@@ -2442,7 +2496,14 @@ namespace pbs::soundmap
         constexpr double kCoarseToFine = 0.95;   // small test rooms undercount (-12 %), big open maps over
     }
 
-    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels )
+    bool BakePass( const BakeInput& in, float voxel, const BakePassOptions& options, SoundMap& out, std::string& error )
+    {
+        if ( !in.world ) { error = "no world"; return false; }
+        out = SoundMap{};
+        return BakeAt( in, voxel, out, error, &options );
+    }
+
+    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels, bool zones )
     {
         const auto start = std::chrono::steady_clock::now();
         AirEstimate e;
@@ -2463,6 +2524,60 @@ namespace pbs::soundmap
                 else e.error = error;
             }
             e.airVoxels = uint64_t( double( air.size() ) * 8.0 * kCoarseToFine );
+            // Ultra's zones (round 13, adaptive.h): the covered air (a solid right above its run of
+            // air), grown by the zone margin, as the bake makes them from its coarse pass.
+            if ( zones && e.complete && e.error.empty() && !air.empty() )
+            {
+                ZoneMask covered;
+                covered.Allocate( 1, g.nx, g.ny, g.nz );
+                auto state = [ & ]( int x, int y, int z ) -> uint8_t
+                {
+                    if ( !g.In( x, y, z ) ) return kOpen;
+                    const Brick* b = g.Find( x, y, z );
+                    return b ? b->state[ size_t( Local( x, y, z ) ) ] : kUnknown;
+                };
+                for ( uint32_t id : air )
+                {
+                    int x, y, z;
+                    g.Unpack( id, x, y, z );
+                    if ( state( x, y, z + 1 ) != kSolid ) continue;
+                    for ( int zz = z; zz >= 0 && state( x, y, zz ) == kAir; zz-- ) covered.Set( x, y, zz );
+                }
+                const ZoneMask coveredOnly = covered;
+                const int margin = int( std::ceil( in.settings.zoneMarginUnits / g.voxel ) );
+                auto zoneAir = [ & ]( ZoneMask& mask )
+                {
+                    mask.Dilate( margin );
+                    uint64_t inZones = 0;
+                    for ( uint32_t id : air )
+                    {
+                        int x, y, z;
+                        g.Unpack( id, x, y, z );
+                        inZones += mask.Cell( x, y, z ) ? 1 : 0;
+                    }
+                    return inZones;
+                };
+                uint64_t inZones = zoneAir( covered );
+                // As the bake (adaptive.cpp BakeAdaptive): the open air at Accurate's size (from this
+                // count), the zones' size at it, and, when they fit only without them, their giant parts
+                // left coarse (adaptive.h PickZoneSizes).
+                const uint64_t budget = std::max<uint64_t>( 1000000, in.settings.maxAirVoxels );
+                const float accurate = std::max( 16.0f, in.settings.accurateVoxel );
+                const double r = double( voxel ) / double( accurate );
+                const float coarse = OpenAirVoxel( accurate, budget, double( e.airVoxels ) * r * r * r, std::max( 16.0f, in.settings.maxVoxel ) );
+                std::vector<CoveredPart> parts;
+                bool partsMade = false;
+                auto coveredParts = [ & ]() -> const std::vector<CoveredPart>& { if ( !partsMade ) { parts = CoveredParts( coveredOnly ); partsMade = true; } return parts; };
+                std::vector<char> dropped;
+                PickZoneSizes( coarse, kUltraFineVoxel, budget, double( inZones ) * kCoarseToFine, g.voxel, coveredOnly.Count(), coveredParts, dropped );
+                if ( !dropped.empty() )
+                {
+                    ZoneMask kept = coveredOnly;
+                    for ( size_t i = 0; i < parts.size() && i < dropped.size(); i++ ) if ( dropped[ i ] ) ClearPart( kept, parts[ i ] );
+                    inZones = zoneAir( kept );
+                }
+                e.zoneAirVoxels = uint64_t( double( inZones ) * 8.0 * kCoarseToFine );
+            }
         }
         e.peakBytes = uint64_t( double( e.airVoxels ) * kBytesPerAir );
         e.seconds = double( e.airVoxels ) * kSecondsPerAir;
@@ -2470,14 +2585,13 @@ namespace pbs::soundmap
         return e;
     }
 
-    bool Bake( const BakeInput& in, SoundMap& out, std::string& error )
+    float PickBakeVoxel( const BakeInput& in, double& estimateSeconds )
     {
-        if ( !in.world ) { error = "no world"; return false; }
         const float maxVoxel = std::max( 4.0f, in.settings.maxVoxel );
         float voxel = std::clamp( in.settings.voxel, 4.0f, maxVoxel );
         // The cube size from a quick count of the air (round 12, C2), instead of whole bakes that
         // ran out of room one after another (gm_boreas lost a third of its bake to them).
-        double estimateSeconds = 0.0;
+        estimateSeconds = 0.0;
         const uint64_t maxAir = std::max<uint64_t>( 1, in.settings.maxAirVoxels );
         const float asked = voxel;
         for ( int tries = 0; tries < 5 && voxel < maxVoxel - 0.01f; tries++ )
@@ -2493,6 +2607,16 @@ namespace pbs::soundmap
                 voxel = std::clamp( voxel * float( std::cbrt( double( e.airVoxels ) / fits ) ), asked, maxVoxel );
             break;
         }
+        return voxel;
+    }
+
+    bool Bake( const BakeInput& in, SoundMap& out, std::string& error )
+    {
+        if ( !in.world ) { error = "no world"; return false; }
+        if ( in.settings.adaptive ) return BakeAdaptive( in, out, error );   // Ultra (round 13, adaptive.h)
+        const float maxVoxel = std::max( 4.0f, in.settings.maxVoxel );
+        double estimateSeconds = 0.0;
+        float voxel = PickBakeVoxel( in, estimateSeconds );
         for ( ;; )
         {
             out = SoundMap{};

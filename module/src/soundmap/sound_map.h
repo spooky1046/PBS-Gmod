@@ -17,6 +17,8 @@
 #include "../engine/types.h"
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,10 @@ namespace pbs::soundmap
     // leave it at its default, and nothing needs a new layout number or a re-bake.
     constexpr uint32_t kPayloadMagic = 0x4D534250;  // "PBSM"
     constexpr uint32_t kPayloadLayout = 1;
+    // An Ultra file (round 13) is written as layout 2 so an older PBS refuses it ("made by a newer
+    // PBS") instead of reading the fine grid and missing the coarse level that answers outside the
+    // zones. Every other bake stays layout 1.
+    constexpr uint32_t kPayloadLayoutUltra = 2;
 
     // Quality levels (round 12, stage C): what a bake was asked for.
     enum Quality : int32_t { kQualityUnknown = -1, kQualityFast = 0, kQualityNormal = 1, kQualityAccurate = 2, kQualityUltra = 3 };
@@ -157,6 +163,10 @@ namespace pbs::soundmap
         double phaseSeconds[ 8 ] = {};              // air, distance, rooms, merge, split, portals, acoustics, doors
         uint64_t peakBytes = 0;                     // the bake's own estimate (bake.cpp)
         uint64_t processPeakBytes = 0;              // measured: the baker process's peak memory (0: baked in the game)
+        // Ultra (round 13, soundmap/adaptive.h): the open air's cube size (0: one size, voxelSize), and
+        // the air cubes of each pass (airVoxels is their sum: what the bake cost). Stored.
+        float coarseVoxelSize = 0.0f;
+        uint64_t fineAirVoxels = 0, coarseAirVoxels = 0;
     };
 
     class SoundMap
@@ -175,11 +185,18 @@ namespace pbs::soundmap
         BakeRecord record;                          // what it was made with (round 12)
         std::vector<BakedMaterial> materials;       // Region::wallFaces index these (empty in a beta4 file)
         std::vector<DoorCut> doorCuts;              // bake only (door_split.h), for LinkDoors; not stored
+        // Ultra (round 13, adaptive cube sizes; soundmap/adaptive.h): the bake's zones (indoors, round
+        // walls and doorways, vents) hold `voxel`-sized cubes; elsewhere, in the open air, a coarse
+        // grid of coarseScale-times-larger cubes with the same origin answers. 0: one grid (every
+        // other bake). VoxelRegion and RegionAt hide it: callers always ask in `voxel` cubes. Stored.
+        int coarseScale = 0;
+        static constexpr uint16_t kCoarseHere = 0xFFFF;   // a cube of a zone brick that the coarse grid answers for
 
         bool Empty() const { return regions.empty(); }
 
         // The region a point is in (-1: none). A point inside a wall or prop looks around it up
-        // to `search` voxels for the nearest air.
+        // to `search` voxels for the nearest air (Ultra: then, where the coarse grid answers, up to
+        // `search` of its cubes, as a bake at that size would).
         int RegionAt( Vec3 p, int search = 2 ) const;
         // Region id of a voxel (0: not air; else region index + 1).
         uint16_t VoxelRegion( int x, int y, int z ) const;
@@ -191,6 +208,25 @@ namespace pbs::soundmap
         // are dropped (round 12, B5: gm_construct at 16 units, 114 MB to about a third). Lookups give
         // the same answers before and after; Deserialize and the bake call it.
         void Compact();
+        // Ultra's coarse level (round 13). AttachCoarse takes a grid of coarseScale * voxel cubes with
+        // this one's origin (its VoxelRegion values are this map's region ids, no regions of its own).
+        // MarkZoneBrick: that brick of this grid is the zones' (its cubes answer, kCoarseHere where
+        // the coarse grid does); a brick not marked is the coarse grid's whole. Allocate clears both.
+        void AttachCoarse( std::shared_ptr<SoundMap> coarse, int scale );
+        void MarkZoneBrick( int bxi, int byi, int bzi );
+        bool ZoneBrick( int bxi, int byi, int bzi ) const;
+        const SoundMap* Coarse() const { return m_coarse.get(); }
+        // Every air cube stored in this grid, f( x, y, z, region id ): this level only (not the coarse
+        // grid's cubes, not kCoarseHere). For the bake's stitch and tests.
+        void ForEachAir( const std::function<void( int x, int y, int z, uint16_t id )>& f ) const;
+        // Renumbers every cube: id -> to[ id ] (0 and kCoarseHere stay; ids past `to` become 0).
+        void RemapRegions( const std::vector<uint16_t>& to );
+        // A whole brick of cubes at once (kBrickVoxels values, x fastest), read or written.
+        void GetBrick( int bxi, int byi, int bzi, uint16_t* voxels ) const;
+        void SetBrick( int bxi, int byi, int bzi, const uint16_t* voxels );
+        int BricksX() const { return bx; }
+        int BricksY() const { return by; }
+        int BricksZ() const { return bz; }
 
         // Link each portal to the door leaves whose closed-pose box covers enough of its plane
         // (several leaves to one portal; the primary is the one that covers most), and give each
@@ -235,5 +271,14 @@ namespace pbs::soundmap
         int32_t EntryAt( int bxi, int byi, int bzi ) const;
         void PutBrick( int bxi, int byi, int bzi, const uint16_t* voxels );   // reading files
         bool DeserializeV2( const std::vector<uint8_t>& in, std::string& error );
+
+        // Ultra's coarse level (round 13): the grid (shared by copies: it never changes once made) and
+        // a bit per brick of this grid: the zones'.
+        std::shared_ptr<SoundMap> m_coarse;
+        std::vector<uint64_t> m_zone;
+        uint16_t VoxelRegionZoned( int x, int y, int z ) const;
+        bool CoarseAnswers( int x, int y, int z ) const;   // this cube is the coarse grid's (out of the zones)
+        void AppendCoarse( std::vector<uint8_t>& out ) const;
+        bool ReadCoarse( const uint8_t* data, size_t size, size_t& at, int scale, std::string& error );
     };
 }

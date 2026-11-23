@@ -28,7 +28,7 @@ namespace pbs::soundmap
     // out differently (old bakes keep working until a new one replaces them), kAcousticsVersion when
     // the reverb maths change in a way RecomputeAcoustics follows, kDoorsVersion when door linking
     // changes (linked at every load anyway).
-    inline constexpr uint32_t kBakeVersion = 5;        // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb)
+    inline constexpr uint32_t kBakeVersion = 6;        // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb; 6: func_brush "Solidity" key read, Ultra adaptive cubes)
     inline constexpr uint32_t kAcousticsVersion = 1;
     inline constexpr uint32_t kDoorsVersion = 1;
     // The cache file's settings field for sound maps: fixed at 4 (what beta4 wrote), so every bake
@@ -58,6 +58,7 @@ namespace pbs::soundmap
         uint64_t peakBytes = 0;         // the baker's peak memory so far
         float voxel = 0.0f;
         uint64_t airVoxels = 0;         // estimate jobs: the air counted
+        uint64_t zoneAirVoxels = 0;     // ... of it in Ultra's zones (round 13, adaptive.h)
         std::string message;
     };
     bool WriteBakeStatus( const std::wstring& path, const BakeProcessStatus& status );
@@ -99,6 +100,7 @@ namespace pbs::soundmap
     // gm_construct between 32 and 16, baking.md).
     double AirAt( double countedAir, float countedVoxel, float voxel );
     // The air count of an estimate job: the bake's quick air estimate (bake.h EstimateAir) when the
-    // rooms work provides (a flood at twice the cube size), coarser for big maps. Sets voxelCounted.
-    bool EstimateAirCount( const BakeInput& in, uint64_t& air, float& voxelCounted, std::string& error );
+    // rooms work provides (a flood at twice the cube size), coarser for big maps. Sets voxelCounted;
+    // with zoneAir, also how much of that air lies in Ultra's zones (round 13, adaptive.h).
+    bool EstimateAirCount( const BakeInput& in, uint64_t& air, float& voxelCounted, std::string& error, uint64_t* zoneAir = nullptr );
 }

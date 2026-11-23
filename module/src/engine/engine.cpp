@@ -854,16 +854,17 @@ namespace pbs
         PushCommand( c );
     }
 
-    void Engine::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map )
+    void Engine::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built )
     {
         if ( !m_initialised || map == m_soundMap ) return;
         m_propagator.reset();   // it reads the old map
         m_soundMap = std::move( map );
+        if ( built && ( !m_soundMap || &built->Map() != m_soundMap.get() ) ) built.reset();
         Command c;
         c.type = CommandType::SoundMap;
         if ( m_soundMap )
         {
-            m_propagator = std::make_unique<soundmap::Propagator>( *m_soundMap );
+            m_propagator = built ? std::make_unique<soundmap::Propagator>( *built ) : std::make_unique<soundmap::Propagator>( *m_soundMap );
             auto table = std::make_unique<std::vector<RegionAcoustic>>( m_soundMap->regions.size() );
             std::unordered_map<int, int> spaceBus;
             for ( size_t r = 0; r < table->size(); r++ )
@@ -882,7 +883,7 @@ namespace pbs
             c.regionCount = int( table->size() );
             m_regionTables.push_back( std::move( table ) );
         }
-        if ( m_occlusion ) m_occlusion->SetSoundMap( m_soundMap );
+        if ( m_occlusion ) m_occlusion->SetSoundMap( m_soundMap, std::move( built ) );
         if ( m_reflections ) m_reflections->SetSoundMapMode( m_soundMap != nullptr );
         PushCommand( c );
     }

@@ -19,10 +19,21 @@ end
 local co, wake = nil, 0
 local function Wait( s ) wake = SysTime() + s coroutine.yield() end
 
-local frames, last
+-- Frame times, and (round 13) the slowest frames with when they came and the bake's step then, to
+-- tell a hitch of the hand-over at the end from one of the game's own.
+local frames, last, worst, frameStart
 hook.Add( "Think", "pbs_soundmap_frames", function()
 	local now = SysTime()
-	if ( frames and last ) then frames[ #frames + 1 ] = now - last end
+	if ( frames and last ) then
+		local dt = now - last
+		frames[ #frames + 1 ] = dt
+		if ( worst and dt > 0.05 ) then
+			local phase, _, step = PBS.SoundMap.Status()
+			worst[ #worst + 1 ] = { ms = math.Round( dt * 1000, 1 ), at = math.Round( now - frameStart, 2 ), phase = phase, step = step }
+			table.sort( worst, function( a, b ) return a.ms > b.ms end )
+			worst[ 6 ] = nil
+		end
+	end
 	last = now
 end )
 local function Summary( f )
@@ -30,7 +41,7 @@ local function Summary( f )
 	local sum = 0
 	for _, x in ipairs( f ) do sum = sum + x end
 	local function pct( p ) return #f > 0 and math.Round( f[ math.max( 1, math.ceil( #f * p ) ) ] * 1000, 1 ) or -1 end
-	return { frames = #f, meanMs = #f > 0 and math.Round( sum / #f * 1000, 2 ) or -1, p95Ms = pct( 0.95 ), worstMs = pct( 1 ) }
+	return { frames = #f, meanMs = #f > 0 and math.Round( sum / #f * 1000, 2 ) or -1, p95Ms = pct( 0.95 ), worstMs = pct( 1 ), slowest = worst }
 end
 
 local function Teleport( pos, ang )
@@ -42,15 +53,26 @@ local function Run()
 	Wait( 2 )
 	local SM = PBS.SoundMap
 	if ( config.load ) then
-		local ok, err = SM.Load()
-		Write( { kind = "load", ok = ok, error = err } )
+		-- On the module's worker (round 13): the frames meanwhile, and until the rooms are all in.
+		local result
+		frames, worst, frameStart = {}, {}, SysTime()
+		local started, why = SM.Load( function( ok, err, stale ) result = { ok = ok, error = err, stale = stale } end )
+		local t0 = SysTime()
+		while ( started and !result and SysTime() - t0 < 30 ) do Wait( 0.05 ) end
+		while ( SM.fetch and SysTime() - t0 < 30 ) do Wait( 0.05 ) end
+		Wait( 0.5 )
+		local during = Summary( frames )
+		frames, worst = nil, nil
+		result = result or { ok = false, error = started and "no answer in 30 s" or why }
+		Write( { kind = "load", ok = result.ok, error = result.error, stale = result.stale, seconds = math.Round( SysTime() - t0, 2 ), framesDuringLoad = during,
+			handoverMs = SM.info and SM.info.handoverMs } )
 	else
 		-- The game's frames for 8 s before the bake, to compare with those during it.
-		frames = {}
+		frames, worst, frameStart = {}, {}, SysTime()
 		Wait( 8 )
 		local before = Summary( frames )
 		Write( { kind = "before", framesBeforeBake = before } )
-		frames = {}
+		frames, worst, frameStart = {}, {}, SysTime()
 		local t0 = SysTime()
 		local ok, err = SM.Bake()
 		if ( !ok ) then Write( { kind = "error", error = "bake didn't start: " .. tostring( err ) } ) return end
@@ -62,12 +84,17 @@ local function Run()
 			Wait( 0.25 )
 		end
 		local phase, _, _, err = SM.Status()
+		-- And the hand-over: until the rooms and portals are all in (they come over a few frames).
+		local t1 = SysTime()
+		Wait( 0.1 )
+		while ( SM.fetch and SysTime() - t1 < 10 ) do Wait( 0.05 ) end
 		local during = Summary( frames )
-		frames = nil
-		Write( { kind = "bake", phase = phase, error = err, wallSeconds = math.Round( SysTime() - t0, 1 ), steps = steps, framesDuringBake = during } )
+		frames, worst = nil, nil
+		Write( { kind = "bake", phase = phase, error = err, wallSeconds = math.Round( SysTime() - t0, 1 ), steps = steps, framesDuringBake = during,
+			handoverMs = SM.info and SM.info.handoverMs } )
 	end
 	Wait( 0.5 )
-	SM.Refresh()
+	SM.Refresh( true )
 	local info = SM.info or {}
 	local regions, portals = SM.regions or {}, SM.portals or {}
 	-- Rooms by size.

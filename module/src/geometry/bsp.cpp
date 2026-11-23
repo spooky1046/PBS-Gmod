@@ -114,7 +114,7 @@ namespace pbs::geo
                     else if ( key == "targetname" ) e.targetname = value;
                     else if ( key == "origin" ) e.origin = parseVec( value );
                     else if ( key == "angles" ) e.angles = parseVec( value );
-                    else if ( key == "solidity" ) e.solidity = std::atoi( value.c_str() );
+                    else if ( lower( key ) == "solidity" ) e.solidity = std::atoi( value.c_str() );   // Hammer writes "Solidity"
                     else if ( key == "portalnumber" ) portalNumber = std::atoi( value.c_str() );
                     else if ( key == "target" ) target = value;
                     else if ( key == "model" && value.size() > 1 && value[ 0 ] == '*' )

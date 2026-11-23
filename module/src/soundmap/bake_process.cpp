@@ -397,8 +397,11 @@ namespace pbs::soundmap
         char line[ 768 ];
         std::string message = s.message;
         for ( char& c : message ) if ( c == '\n' || c == '\r' ) c = ' ';
-        const int n = std::snprintf( line, sizeof( line ), "%s %.4f %llu %.3f %llu %s", s.step.empty() ? "starting" : s.step.c_str(), s.progress,
-                                     (unsigned long long)s.peakBytes, s.voxel, (unsigned long long)s.airVoxels, message.c_str() );
+        // A step of several words ("reverb rays", Ultra's "rooms: air") travels with '_' for its spaces.
+        std::string step = s.step.empty() ? "starting" : s.step;
+        for ( char& c : step ) if ( c == ' ' ) c = '_';
+        const int n = std::snprintf( line, sizeof( line ), "%s %.4f %llu %.3f %llu %llu %s", step.c_str(), s.progress,
+                                     (unsigned long long)s.peakBytes, s.voxel, (unsigned long long)s.airVoxels, (unsigned long long)s.zoneAirVoxels, message.c_str() );
         return n > 0 && WriteFileAtomic( path, line, size_t( std::min( n, int( sizeof( line ) - 1 ) ) ) );
     }
 
@@ -408,12 +411,14 @@ namespace pbs::soundmap
         if ( !ReadFileAll( path, bytes ) || bytes.empty() || bytes.size() > 4096 ) return false;
         const std::string text( bytes.begin(), bytes.end() );
         char step[ 64 ] = {};
-        unsigned long long peak = 0, air = 0;
+        unsigned long long peak = 0, air = 0, zone = 0;
         int consumed = 0;
-        if ( std::sscanf( text.c_str(), "%63s %f %llu %f %llu %n", step, &s.progress, &peak, &s.voxel, &air, &consumed ) < 5 ) return false;
+        if ( std::sscanf( text.c_str(), "%63s %f %llu %f %llu %llu %n", step, &s.progress, &peak, &s.voxel, &air, &zone, &consumed ) < 6 ) return false;
         s.step = step;
+        for ( char& c : s.step ) if ( c == '_' ) c = ' ';
         s.peakBytes = peak;
         s.airVoxels = air;
+        s.zoneAirVoxels = zone;
         s.message = consumed > 0 && size_t( consumed ) <= text.size() ? text.substr( size_t( consumed ) ) : "";
         return true;
     }
@@ -457,10 +462,11 @@ namespace pbs::soundmap
         if ( job.estimate )
         {
             report( "estimate", 0.0f, true );
-            uint64_t air = 0;
+            uint64_t air = 0, zoneAir = 0;
             float voxel = 0.0f;
-            if ( !EstimateAirCount( job.input, air, voxel, error ) ) return false;
+            if ( !EstimateAirCount( job.input, air, voxel, error, &zoneAir ) ) return false;
             st.airVoxels = air;
+            st.zoneAirVoxels = zoneAir;
             st.voxel = voxel;
             report( "done", 1.0f, true );
             return true;
@@ -560,17 +566,18 @@ namespace pbs::soundmap
         return countedAir * r * r * r;
     }
 
-    bool EstimateAirCount( const BakeInput& in, uint64_t& air, float& voxelCounted, std::string& error )
+    bool EstimateAirCount( const BakeInput& in, uint64_t& air, float& voxelCounted, std::string& error, uint64_t* zoneAir )
     {
         // The bake's own quick count (bake.h EstimateAir: its flood at twice the cube size), for
         // 16-unit cubes (a flood at 32: about 5 M cubes on gm_construct), coarser while the flood
         // would pass 6 M cubes (about 200 MB).
         for ( float voxel = 16.0f; voxel <= 256.0f; voxel *= 2.0f )
         {
-            const AirEstimate e = EstimateAir( in, voxel, 6000000 );
+            const AirEstimate e = EstimateAir( in, voxel, 6000000, zoneAir != nullptr );
             if ( !e.error.empty() ) { error = e.error; return false; }
             if ( !e.complete ) continue;
             air = e.airVoxels;
+            if ( zoneAir ) *zoneAir = e.zoneAirVoxels;   // Ultra's zones (round 13)
             voxelCounted = voxel;
             return true;
         }

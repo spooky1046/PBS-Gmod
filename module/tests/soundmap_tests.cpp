@@ -2465,12 +2465,37 @@ namespace
 
 #include "bake_process_tests.h"   // round 12, stages C and D (bake process, files, estimates)
 #include "acoustics_tests.h"       // round 12, stage B (ray reverb, ducts)
+#include "handover_tests.h"        // round 13 (the game thread when a bake or a file becomes the map in use)
+#include "ultra_tests.h"           // round 13 (Ultra: adaptive cube sizes)
 
 int main( int argc, char** argv )
 {
     if ( argc > 2 && std::string( argv[ 1 ] ) == "format" ) return bakeprocess::FormatMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "frametime" ) return bakeprocess::FrameTimeMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 4 );
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "handover" ) return handover::HandoverMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 16.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 2000 );
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "contention" ) return handover::ContentionMode( argc > 2 ? std::atof( argv[ 2 ] ) : 10.0 );
+    // "handover": only the hand-over test (round 13).
+    if ( argc == 2 && std::string( argv[ 1 ] ) == "handover" )
+    {
+        handover::TestHandover();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     if ( argc > 2 && std::string( argv[ 1 ] ) == "map" ) return BakeMapFile( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
+    if ( argc > 3 && std::string( argv[ 1 ] ) == "ultra" ) return ultra::UltraMapMode( argv[ 2 ], argv[ 3 ], argc > 4 && std::string( argv[ 4 ] ) == "list" );
+    // "ultra": only the Ultra test (round 13).
+    if ( argc == 2 && std::string( argv[ 1 ] ) == "ultra" )
+    {
+        ultra::TestUltraField();
+        ultra::TestUltraSeams();
+        ultra::TestUltraFile();
+        ultra::TestUltraSizes();
+        ultra::TestUltraGround();
+        ultra::TestUltraVent();
+        ultra::TestUltraTerrain();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     if ( argc > 2 && std::string( argv[ 1 ] ) == "life" ) return Lifecycle( argv[ 2 ], argc > 3 ? std::atoi( argv[ 3 ] ) : 4, argc > 4 ? float( std::atof( argv[ 4 ] ) ) : 20.0f );
     // "corners": only the corner search (round 11, stage 2).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "corners" )
@@ -2499,6 +2524,13 @@ int main( int argc, char** argv )
         bakeprocess::TestEstimate();
         r12acoustics::TestRayReverb();
         r12acoustics::TestDuctWays();
+        ultra::TestUltraField();
+        ultra::TestUltraSeams();
+        ultra::TestUltraFile();
+        ultra::TestUltraSizes();
+        ultra::TestUltraGround();
+        ultra::TestUltraVent();
+        ultra::TestUltraTerrain();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
@@ -2551,6 +2583,14 @@ int main( int argc, char** argv )
     bakeprocess::TestEstimate();
     r12acoustics::TestRayReverb();
     r12acoustics::TestDuctWays();
+    ultra::TestUltraField();
+    ultra::TestUltraSeams();
+    ultra::TestUltraFile();
+    ultra::TestUltraSizes();
+    ultra::TestUltraGround();
+    ultra::TestUltraVent();
+    ultra::TestUltraTerrain();
+    handover::TestHandover();
     TestRoomReverb();
     TestEngine();
     TestDirections();

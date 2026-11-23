@@ -17,6 +17,13 @@ namespace pbs::soundmap
     namespace
     {
         constexpr uint32_t kPackMagic = 0x5A534250;   // "PBSZ": a compressed payload follows
+        // The most a loaded grid may take: real bakes are tens to a few hundred MB, so more means a
+        // damaged or hostile file (a shared bake), refused before it takes the game's memory.
+        constexpr uint64_t kMaxLoadedGridBytes = uint64_t( 2 ) << 30;
+        // The most cubes a grid has along one side: a 65,536-unit map at 4-unit cubes, past any real
+        // bake (gm_boreas at Ultra's 12: 2,704). A side near INT_MAX would wrap the brick and coarse
+        // counts (nx + kBrick - 1) and throw out of Allocate, on the load's worker (review 2026-11-23).
+        constexpr int kMaxGridSide = 1 << 16;
 
         // Little-endian binary writer/reader for the payload.
         struct Writer
@@ -124,6 +131,9 @@ namespace pbs::soundmap
         m_top.assign( size_t( sx ) * sy * sz, -1 );
         m_mid.clear();
         m_bricks.clear();
+        coarseScale = 0;
+        m_coarse.reset();
+        m_zone.clear();
     }
 
     int32_t SoundMap::EntryAt( int bxi, int byi, int bzi ) const
@@ -148,6 +158,7 @@ namespace pbs::soundmap
     uint16_t SoundMap::VoxelRegion( int x, int y, int z ) const
     {
         if ( x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ) return 0;
+        if ( m_coarse ) return VoxelRegionZoned( x, y, z );   // Ultra (round 13)
         const int32_t e = EntryAt( x / kBrick, y / kBrick, z / kBrick );
         if ( e < 0 ) return uint16_t( -( e + 1 ) );   // one room for the whole brick (-1: no air)
         return m_bricks[ size_t( e ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ];
@@ -221,6 +232,7 @@ namespace pbs::soundmap
         }
         m_mid.resize( keptBlocks * kBlock );
         m_mid.shrink_to_fit();
+        if ( m_coarse ) m_coarse->Compact();   // Ultra's coarse level (round 13)
     }
 
     int SoundMap::RegionAt( Vec3 p, int search ) const
@@ -244,7 +256,34 @@ namespace pbs::soundmap
                     const float d2 = float( dx * dx + dy * dy + dz * dz );
                     if ( d2 < bestD2 || ( d2 == bestD2 && int( id ) - 1 < best ) ) { bestD2 = d2; best = int( id ) - 1; }
                 }
+        // Ultra (round 13): where the coarse grid answers (the open air out of the zones), as far round
+        // as a bake at the coarse size looks, `search` coarse cubes. A point in a coarse cube the bake
+        // counted as solid (the ground under open air) is a coarse cube from the air above it, more
+        // than `search` fine cubes when it lies low in that cube (review 2026-11-23).
+        if ( best < 0 && m_coarse && CoarseAnswers( x, y, z ) )
+        {
+            const int k = coarseScale;
+            for ( int dz = -search; dz <= search; dz++ )
+                for ( int dy = -search; dy <= search; dy++ )
+                    for ( int dx = -search; dx <= search; dx++ )
+                    {
+                        const uint16_t id = VoxelRegion( x + dx * k, y + dy * k, z + dz * k );
+                        if ( !id ) continue;
+                        const float d2 = float( dx * dx + dy * dy + dz * dz );
+                        if ( d2 < bestD2 || ( d2 == bestD2 && int( id ) - 1 < best ) ) { bestD2 = d2; best = int( id ) - 1; }
+                    }
+        }
         return best;
+    }
+
+    bool SoundMap::CoarseAnswers( int x, int y, int z ) const
+    {
+        if ( !m_coarse || x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ) return false;
+        const int bxi = x / kBrick, byi = y / kBrick, bzi = z / kBrick;
+        if ( !ZoneBrick( bxi, byi, bzi ) ) return true;
+        const int32_t e = EntryAt( bxi, byi, bzi );
+        const uint16_t id = e < 0 ? uint16_t( -( e + 1 ) ) : m_bricks[ size_t( e ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ];
+        return id == kCoarseHere;
     }
 
     uint64_t SoundMap::MemoryBytes() const
@@ -252,7 +291,217 @@ namespace pbs::soundmap
         uint64_t bytes = m_top.size() * sizeof( int32_t ) + m_mid.size() * sizeof( int32_t ) + m_bricks.size() * sizeof( uint16_t );
         bytes += regions.size() * sizeof( Region ) + portals.size() * sizeof( Portal ) + doors.size() * sizeof( Door );
         for ( const Region& r : regions ) bytes += r.portals.size() * sizeof( int ) + r.wallFaces.size() * sizeof( r.wallFaces[ 0 ] );
+        bytes += m_zone.size() * sizeof( uint64_t ) + ( m_coarse ? m_coarse->MemoryBytes() : 0 );   // Ultra (round 13)
         return bytes;
+    }
+
+    //
+    // Ultra's coarse level (round 13, soundmap/adaptive.h): zones of fine cubes, the open air coarse.
+    //
+    namespace
+    {
+        constexpr uint32_t kCoarseMagic = 0x43534250;   // "PBSC"
+        constexpr int kCoarseMaxScale = 16;
+    }
+
+    uint16_t SoundMap::VoxelRegionZoned( int x, int y, int z ) const
+    {
+        const int bxi = x / kBrick, byi = y / kBrick, bzi = z / kBrick;
+        if ( ZoneBrick( bxi, byi, bzi ) )
+        {
+            const int32_t e = EntryAt( bxi, byi, bzi );
+            const uint16_t id = e < 0 ? uint16_t( -( e + 1 ) ) : m_bricks[ size_t( e ) * kBrickVoxels + size_t( x % kBrick ) + kBrick * ( size_t( y % kBrick ) + kBrick * size_t( z % kBrick ) ) ];
+            if ( id != kCoarseHere ) return id;
+        }
+        return m_coarse->VoxelRegion( x / coarseScale, y / coarseScale, z / coarseScale );
+    }
+
+    void SoundMap::AttachCoarse( std::shared_ptr<SoundMap> coarse, int scale )
+    {
+        if ( !coarse || scale < 2 || scale > kCoarseMaxScale ) { m_coarse.reset(); m_zone.clear(); coarseScale = 0; return; }
+        m_coarse = std::move( coarse );
+        coarseScale = scale;
+        m_zone.assign( ( size_t( bx ) * by * bz + 63 ) / 64, 0 );
+    }
+
+    void SoundMap::MarkZoneBrick( int bxi, int byi, int bzi )
+    {
+        if ( m_zone.empty() || bxi < 0 || byi < 0 || bzi < 0 || bxi >= bx || byi >= by || bzi >= bz ) return;
+        const size_t i = size_t( bxi ) + size_t( bx ) * ( size_t( byi ) + size_t( by ) * size_t( bzi ) );
+        m_zone[ i >> 6 ] |= uint64_t( 1 ) << ( i & 63 );
+    }
+
+    bool SoundMap::ZoneBrick( int bxi, int byi, int bzi ) const
+    {
+        if ( m_zone.empty() ) return !m_coarse;   // one grid: every brick is its own
+        const size_t i = size_t( bxi ) + size_t( bx ) * ( size_t( byi ) + size_t( by ) * size_t( bzi ) );
+        return ( ( m_zone[ i >> 6 ] >> ( i & 63 ) ) & 1 ) != 0;
+    }
+
+    void SoundMap::ForEachAir( const std::function<void( int, int, int, uint16_t )>& f ) const
+    {
+        for ( int sk = 0; sk < sz; sk++ )
+            for ( int sj = 0; sj < sy; sj++ )
+                for ( int si = 0; si < sx; si++ )
+                {
+                    const int32_t t = m_top[ size_t( si ) + size_t( sx ) * ( size_t( sj ) + size_t( sy ) * size_t( sk ) ) ];
+                    if ( t < 0 ) continue;
+                    for ( int k = 0; k < kSuper; k++ )
+                        for ( int j = 0; j < kSuper; j++ )
+                            for ( int i = 0; i < kSuper; i++ )
+                            {
+                                const int bxi = si * kSuper + i, byi = sj * kSuper + j, bzi = sk * kSuper + k;
+                                if ( bxi >= bx || byi >= by || bzi >= bz ) continue;
+                                const int32_t e = m_mid[ size_t( t ) + size_t( i ) + kSuper * ( size_t( j ) + kSuper * size_t( k ) ) ];
+                                if ( e == -1 ) continue;
+                                const uint16_t all = e < 0 ? uint16_t( -( e + 1 ) ) : 0;
+                                if ( e < 0 && ( all == 0 || all == kCoarseHere ) ) continue;
+                                for ( int l = 0; l < kBrickVoxels; l++ )
+                                {
+                                    const uint16_t id = e < 0 ? all : m_bricks[ size_t( e ) * kBrickVoxels + size_t( l ) ];
+                                    if ( id == 0 || id == kCoarseHere ) continue;
+                                    const int x = bxi * kBrick + ( l & ( kBrick - 1 ) ), y = byi * kBrick + ( ( l / kBrick ) & ( kBrick - 1 ) ), z = bzi * kBrick + l / ( kBrick * kBrick );
+                                    if ( x < nx && y < ny && z < nz ) f( x, y, z, id );
+                                }
+                            }
+                }
+    }
+
+    void SoundMap::RemapRegions( const std::vector<uint16_t>& to )
+    {
+        auto map = [ & ]( uint16_t id ) -> uint16_t { return id == 0 || id == kCoarseHere ? id : ( id < to.size() ? to[ id ] : uint16_t( 0 ) ); };
+        for ( int32_t& e : m_mid )
+            if ( e < -1 ) e = -( int32_t( map( uint16_t( -( e + 1 ) ) ) ) + 1 );
+        for ( uint16_t& v : m_bricks ) v = map( v );
+    }
+
+    void SoundMap::GetBrick( int bxi, int byi, int bzi, uint16_t* v ) const
+    {
+        const int32_t e = bxi < 0 || byi < 0 || bzi < 0 || bxi >= bx || byi >= by || bzi >= bz ? -1 : EntryAt( bxi, byi, bzi );
+        if ( e < 0 ) { std::fill( v, v + kBrickVoxels, uint16_t( -( e + 1 ) ) ); return; }
+        std::memcpy( v, m_bricks.data() + size_t( e ) * kBrickVoxels, kBrickVoxels * sizeof( uint16_t ) );
+    }
+
+    void SoundMap::SetBrick( int bxi, int byi, int bzi, const uint16_t* v )
+    {
+        if ( bxi < 0 || byi < 0 || bzi < 0 || bxi >= bx || byi >= by || bzi >= bz ) return;
+        bool zero = true;
+        for ( int i = 0; i < kBrickVoxels && zero; i++ ) zero = v[ i ] == 0;
+        if ( zero )
+        {
+            if ( int32_t* e = Entry( bxi, byi, bzi, false ) ) *e = -1;   // a stored brick left behind goes at the next Compact
+            return;
+        }
+        PutBrick( bxi, byi, bzi, v );
+    }
+
+    // After the fine bricks: the zone bits, then the coarse grid's bricks, coded as the fine ones.
+    void SoundMap::AppendCoarse( std::vector<uint8_t>& out ) const
+    {
+        Writer w{ out };
+        const SoundMap& c = *m_coarse;
+        w.Put( kCoarseMagic );
+        w.Put( int32_t( coarseScale ) );
+        w.Put( c.nx ); w.Put( c.ny ); w.Put( c.nz );
+        w.Put( uint32_t( m_zone.size() ) );
+        for ( uint64_t word : m_zone ) w.Put( word );
+        const size_t countAt = out.size();
+        w.Put( uint32_t( 0 ) );
+        uint32_t count = 0;
+        int64_t previous = -1;
+        std::vector<std::pair<uint16_t, uint16_t>> runs;
+        for ( int k = 0; k < c.bz; k++ )
+            for ( int j = 0; j < c.by; j++ )
+                for ( int i = 0; i < c.bx; i++ )
+                {
+                    const int32_t e = c.EntryAt( i, j, k );
+                    if ( e == -1 ) continue;
+                    const int64_t index = int64_t( i ) + int64_t( c.bx ) * ( int64_t( j ) + int64_t( c.by ) * k );
+                    w.PutVarint( uint64_t( index - previous - 1 ) );
+                    previous = index;
+                    count++;
+                    if ( e < 0 ) { w.Put( uint8_t( 0 ) ); w.Put( uint16_t( -( e + 1 ) ) ); continue; }
+                    const uint16_t* v = c.m_bricks.data() + size_t( e ) * kBrickVoxels;
+                    runs.clear();
+                    for ( int a = 0; a < kBrickVoxels; )
+                    {
+                        int b = a;
+                        while ( b < kBrickVoxels && v[ b ] == v[ a ] ) b++;
+                        runs.push_back( { v[ a ], uint16_t( b - a ) } );
+                        a = b;
+                    }
+                    w.Put( uint8_t( 1 ) );
+                    w.Put( uint16_t( runs.size() ) );
+                    for ( const auto& [ value, length ] : runs ) { w.Put( value ); w.Put( length ); }
+                }
+        std::memcpy( out.data() + countAt, &count, sizeof( count ) );
+    }
+
+    bool SoundMap::ReadCoarse( const uint8_t* data, size_t size, size_t& at, int scale, std::string& error )
+    {
+        Reader r( data, size );
+        r.at = at;
+        uint32_t magic = 0, words = 0;
+        int32_t s = 0, cx = 0, cy = 0, cz = 0;
+        r.Get( magic ); r.Get( s ); r.Get( cx ); r.Get( cy ); r.Get( cz );
+        // In 64 bits, and at least a cube a side: a side near INT_MAX must not wrap into a size that
+        // passes (the header refuses those too).
+        if ( !r.ok || magic != kCoarseMagic || s != scale || scale < 2 || scale > kCoarseMaxScale || cx < 1 || cy < 1 || cz < 1
+             || int64_t( cx ) != ( int64_t( nx ) + scale - 1 ) / scale || int64_t( cy ) != ( int64_t( ny ) + scale - 1 ) / scale
+             || int64_t( cz ) != ( int64_t( nz ) + scale - 1 ) / scale ) { error = "corrupt coarse grid"; return false; }
+        r.Get( words );
+        if ( !r.ok || uint64_t( words ) != ( uint64_t( bx ) * by * bz + 63 ) / 64 ) { error = "corrupt zones"; return false; }
+        auto coarse = std::make_shared<SoundMap>();
+        coarse->Allocate( voxel * float( scale ), origin, cx, cy, cz );
+        std::vector<uint64_t> zone( words );
+        for ( uint64_t& word : zone ) r.Get( word );
+        const uint64_t total = uint64_t( coarse->bx ) * coarse->by * coarse->bz;
+        uint32_t count = 0;
+        r.Get( count );
+        if ( !r.ok || count > total ) { error = "corrupt coarse bricks"; return false; }
+        int64_t previous = -1;
+        std::array<uint16_t, kBrickVoxels> v{};
+        for ( uint32_t b = 0; b < count; b++ )
+        {
+            const uint64_t gap = r.GetVarint();
+            if ( !r.ok || gap >= total ) { error = "corrupt coarse brick index"; return false; }
+            const int64_t index = previous + 1 + int64_t( gap );
+            if ( index < 0 || uint64_t( index ) >= total ) { error = "corrupt coarse brick index"; return false; }
+            previous = index;
+            uint8_t kind = 0;
+            r.Get( kind );
+            if ( kind == 0 )
+            {
+                uint16_t value = 0;
+                r.Get( value );
+                if ( !r.ok || value > regions.size() ) { error = "corrupt coarse brick"; return false; }
+                v.fill( value );
+            }
+            else if ( kind == 1 )
+            {
+                uint16_t runs = 0;
+                r.Get( runs );
+                int filled = 0;
+                for ( uint16_t k = 0; k < runs && r.ok; k++ )
+                {
+                    uint16_t value = 0, length = 0;
+                    r.Get( value ); r.Get( length );
+                    if ( filled + length > kBrickVoxels || value > regions.size() ) { error = "corrupt coarse brick"; return false; }
+                    std::fill( v.begin() + filled, v.begin() + filled + length, value );
+                    filled += length;
+                }
+                if ( !r.ok || filled != kBrickVoxels ) { error = "corrupt coarse brick length"; return false; }
+            }
+            else { error = "corrupt coarse brick kind"; return false; }
+            const int i = int( index % coarse->bx ), j = int( ( index / coarse->bx ) % coarse->by ), k = int( index / ( int64_t( coarse->bx ) * coarse->by ) );
+            coarse->PutBrick( i, j, k, v.data() );
+            if ( ( b & 1023 ) == 1023 && MemoryBytes() + coarse->MemoryBytes() > kMaxLoadedGridBytes ) { error = "grid too big"; return false; }
+        }
+        if ( !r.ok ) { error = "truncated coarse grid"; return false; }
+        AttachCoarse( std::move( coarse ), scale );
+        m_zone = std::move( zone );
+        at = r.at;
+        return true;
     }
 
     //
@@ -263,7 +512,7 @@ namespace pbs::soundmap
         out.clear();
         Writer w{ out };
         w.Put( kPayloadMagic );
-        w.Put( kPayloadLayout );
+        w.Put( m_coarse ? kPayloadLayoutUltra : kPayloadLayout );
         {
             Record rec( w );   // header
             w.Put( record.geometryVersion ); w.Put( record.acousticsVersion ); w.Put( record.doorsVersion );
@@ -272,6 +521,7 @@ namespace pbs::soundmap
             w.Put( voxel );
             w.PutVec( origin );
             w.Put( nx ); w.Put( ny ); w.Put( nz );
+            w.Put( int32_t( m_coarse ? coarseScale : 0 ) );   // Ultra (round 13): its section follows the bricks
         }
         {
             Record rec( w );   // stats
@@ -282,6 +532,7 @@ namespace pbs::soundmap
             w.Put( stats.doorCuts );
             w.Put( stats.rescuedVoxels ); w.Put( stats.pocketVoxelsLeftOut ); w.Put( stats.pocketsLeftOut );
             w.Put( stats.areaportals ); w.Put( stats.ducts ); w.Put( stats.indoorRooms );
+            w.Put( stats.coarseVoxelSize ); w.Put( stats.fineAirVoxels ); w.Put( stats.coarseAirVoxels );   // round 13
         }
         w.Put( uint32_t( materials.size() ) );
         for ( const BakedMaterial& m : materials )
@@ -367,6 +618,7 @@ namespace pbs::soundmap
                 }
         (void)total;
         std::memcpy( out.data() + countAt, &count, sizeof( count ) );
+        if ( m_coarse ) AppendCoarse( out );   // Ultra (round 13)
     }
 
     bool SoundMap::Deserialize( const std::vector<uint8_t>& in, std::string& error )
@@ -378,9 +630,10 @@ namespace pbs::soundmap
         if ( magic == kFormatVersion ) return DeserializeV2( in, error );   // a beta4 file
         if ( magic != kPayloadMagic ) { error = "old format"; return false; }
         r.Get( layout );
-        if ( !r.ok || layout != kPayloadLayout ) { error = "made by a newer PBS"; return false; }
+        if ( !r.ok || ( layout != kPayloadLayout && layout != kPayloadLayoutUltra ) ) { error = "made by a newer PBS"; return false; }
         stats = BakeStats{};
         record = BakeRecord{};
+        int32_t scale = 0;   // Ultra's coarse level (round 13)
         {
             Reader h = r.Next();
             h.Get( record.geometryVersion ); h.Get( record.acousticsVersion ); h.Get( record.doorsVersion );
@@ -389,7 +642,11 @@ namespace pbs::soundmap
             h.Get( voxel );
             h.GetVec( origin );
             h.Get( nx ); h.Get( ny ); h.Get( nz );
-            if ( !h.ok || !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 34 ) )
+            if ( h.More() ) h.Get( scale );
+            // At most what a bake makes (bake.cpp: 50 M bricks of 512 cubes; Ultra's fine grid spans the
+            // whole map: gm_boreas at 12 units, 2,704 a side, 2.0e10).
+            if ( !h.ok || !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 35 )
+                 || nx > kMaxGridSide || ny > kMaxGridSide || nz > kMaxGridSide || scale < 0 || scale > 16 )
             {
                 error = "corrupt grid";
                 return false;
@@ -407,6 +664,7 @@ namespace pbs::soundmap
                 s.Get( stats.rescuedVoxels ); s.Get( stats.pocketVoxelsLeftOut ); s.Get( stats.pocketsLeftOut );
                 s.Get( stats.areaportals ); s.Get( stats.ducts ); s.Get( stats.indoorRooms );
             }
+            if ( s.More() ) { s.Get( stats.coarseVoxelSize ); s.Get( stats.fineAirVoxels ); s.Get( stats.coarseAirVoxels ); }   // round 13
             if ( !s.ok || !r.ok ) { error = "corrupt stats"; return false; }
         }
 
@@ -536,11 +794,13 @@ namespace pbs::soundmap
             previous = index;
             uint8_t kind = 0;
             r.Get( kind );
+            // A zone brick's cube the coarse grid answers for (Ultra, round 13).
+            auto bad = [ & ]( uint16_t value ) { return value > regions.size() && !( scale > 0 && value == kCoarseHere ); };
             if ( kind == 0 )
             {
                 uint16_t value = 0;
                 r.Get( value );
-                if ( !r.ok || value > regions.size() ) { error = "corrupt brick"; return false; }
+                if ( !r.ok || bad( value ) ) { error = "corrupt brick"; return false; }
                 v.fill( value );
             }
             else if ( kind == 1 )
@@ -552,7 +812,7 @@ namespace pbs::soundmap
                 {
                     uint16_t value = 0, length = 0;
                     r.Get( value ); r.Get( length );
-                    if ( at + length > kBrickVoxels || value > regions.size() ) { error = "corrupt brick"; return false; }
+                    if ( at + length > kBrickVoxels || bad( value ) ) { error = "corrupt brick"; return false; }
                     std::fill( v.begin() + at, v.begin() + at + length, value );
                     at += length;
                 }
@@ -561,8 +821,17 @@ namespace pbs::soundmap
             else { error = "corrupt brick kind"; return false; }
             const int i = int( index % bx ), j = int( ( index / bx ) % by ), k = int( index / ( int64_t( bx ) * by ) );
             PutBrick( i, j, k, v.data() );
+            // A few bytes of a hostile file (a shared bake) could otherwise grow the grid to tens of
+            // GB: each brick far from the others takes a whole superbrick (review 2026-11-08).
+            if ( ( b & 1023 ) == 1023 && MemoryBytes() > kMaxLoadedGridBytes ) { error = "grid too big"; return false; }
         }
         if ( !r.ok ) { error = "truncated"; return false; }
+        if ( scale > 0 )   // Ultra's coarse level (round 13)
+        {
+            size_t at = r.at;
+            if ( !ReadCoarse( r.data, r.size, at, scale, error ) ) return false;
+        }
+        if ( MemoryBytes() > kMaxLoadedGridBytes ) { error = "grid too big"; return false; }
         return true;
     }
 
@@ -581,7 +850,8 @@ namespace pbs::soundmap
         r.Get( voxel );
         r.GetVec( origin );
         r.Get( nx ); r.Get( ny ); r.Get( nz );
-        if ( !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 34 ) ) { error = "corrupt grid"; return false; }
+        if ( !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 34 )
+             || nx > kMaxGridSide || ny > kMaxGridSide || nz > kMaxGridSide ) { error = "corrupt grid"; return false; }
 
         uint32_t n = 0;
         r.Get( n );
@@ -647,7 +917,7 @@ namespace pbs::soundmap
         for ( int32_t& b : table ) r.Get( b );
         uint32_t count = 0;
         r.Get( count );
-        if ( !r.ok || count > tableSize ) { error = "corrupt bricks"; return false; }
+        if ( !r.ok || count > tableSize || uint64_t( count ) * kBrickVoxels * sizeof( uint16_t ) > kMaxLoadedGridBytes ) { error = "corrupt bricks"; return false; }
         std::vector<uint16_t> bricks( size_t( count ) * kBrickVoxels, 0 );
         for ( uint32_t b = 0; b < count; b++ )
         {

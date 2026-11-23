@@ -119,6 +119,7 @@ namespace pbs::soundmap
         m_ductOf.assign( m_map.regions.size(), -1 );
         const float v = m_map.voxel;
         if ( v <= 0.0f ) return;
+        std::vector<Duct> ducts;
         constexpr int kSteps[ 26 ][ 4 ] = {   // dx, dy, dz, chamfer weight (thirds of a voxel)
             { 1, 0, 0, 3 }, { -1, 0, 0, 3 }, { 0, 1, 0, 3 }, { 0, -1, 0, 3 }, { 0, 0, 1, 3 }, { 0, 0, -1, 3 },
             { 1, 1, 0, 4 }, { 1, -1, 0, 4 }, { -1, 1, 0, 4 }, { -1, -1, 0, 4 }, { 1, 0, 1, 4 }, { 1, 0, -1, 4 },
@@ -193,9 +194,10 @@ namespace pbs::soundmap
             for ( size_t i = 0; i < np; i++ )
                 for ( size_t j = 0; j < np; j++ )
                     if ( i != j ) d.between[ i * np + j ] = DuctWalk( d, d.anchor[ i ], m_map.portals[ size_t( d.portals[ i ] ) ].center, j );
-            m_ductOf[ r ] = int( m_ducts.size() );
-            m_ducts.push_back( std::move( d ) );
+            m_ductOf[ r ] = int( ducts.size() );
+            ducts.push_back( std::move( d ) );
         }
+        m_ducts = std::make_shared<const std::vector<Duct>>( std::move( ducts ) );
     }
 
     int Propagator::DuctVoxel( const Duct& d, Vec3 p ) const

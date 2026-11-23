@@ -413,6 +413,21 @@ PBS.Hook( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
 	end
 end )
 
+-- A toggled wall (func_brush, func_wall_toggle) switched off stops being sent to clients: it goes
+-- dormant instead of being removed, and its occluder would keep muffling a doorway the server
+-- says is open (review 2026-11-08). It goes with the transmission and comes back with it.
+local TOGGLED = { func_brush = true, func_wall_toggle = true }
+PBS.Hook( "NotifyShouldTransmit", "pbs_map_objects", function( ent, should )
+	if ( !IsValid( ent ) or !TOGGLED[ ent:GetClass() ] ) then return end
+	local index = ent:EntIndex()
+	if ( !should and Map.objects[ index ] ) then
+		Map.objects[ index ] = nil
+		if ( PBS.module and PBS.module.ObjectRemove ) then PBS.module.ObjectRemove( index ) end
+	elseif ( should ) then
+		timer.Simple( 0, function() Track( ent ) end )
+	end
+end )
+
 -- Moving objects are looked at 20 times a second each (spread over the frames) and sent when
 -- they moved by more than half a unit or turned by more than half a degree. Asleep physics
 -- objects are skipped (each look makes a little Lua garbage: a position and an angle).

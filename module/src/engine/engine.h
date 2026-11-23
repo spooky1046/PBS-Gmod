@@ -208,8 +208,9 @@ namespace pbs
         // the openings between (its ways through the rooms, heard from where they enter yours),
         // every room you can hear rings with its own reverb (yours all round you, the next rooms
         // from their openings), and Steam Audio's reverb and pathing stop; the far echo stays.
-        // Game thread.
-        void SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map );
+        // Game thread. `built`: its Propagator made off the game thread (soundmap/handover.h; round 13),
+        // copied here and by the occlusion worker; without it (or for another map) one is built here.
+        void SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built = nullptr );
         bool HasSoundMap() const { return m_soundMap != nullptr; }
         // A door of the sound map (its index there), 0 shut .. 1 open. Game thread.
         void SetDoorOpen( int door, float open );

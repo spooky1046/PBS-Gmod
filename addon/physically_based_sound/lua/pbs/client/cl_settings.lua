@@ -84,7 +84,7 @@ local OPTIONS = {
 	{ tab = "effects", section = "Bullets", cvar = "pbs_compat_m9k_nearmiss", kind = "check", label = "Replace M9K's own bullet whizz", advanced = true, cost = "none" },
 
 	-- Map and bake (with the status panel built below).
-	{ tab = "map", section = "Sound map", cvar = "pbs_bake_quality", kind = "choice", label = "Bake quality", choices = { { "Fast (32-unit cubes)", 0 }, { "Normal (24, finds vents)", 1 }, { "Accurate (16, reverb measured with rays)", 2 }, { "Ultra (preview: 12-unit cubes where they fit)", 3 } },
+	{ tab = "map", section = "Sound map", cvar = "pbs_bake_quality", kind = "choice", label = "Bake quality", choices = { { "Fast (32-unit cubes)", 0 }, { "Normal (24, finds vents)", 1 }, { "Accurate (16, reverb measured with rays)", 2 }, { "Ultra (12 or 8 in and round buildings, coarse in the open air)", 3 } },
 		help = "Finer cubes find narrower doorways and vents. Each level's time and memory for this map are shown above.", cost = "none", costText = "a longer bake, once per map" },
 	{ tab = "map", section = "Sound map", cvar = "pbs_bake_auto", kind = "check", label = "Bake automatically", help = "Maps without a sound map are baked in the background 15-20 s after you spawn, without asking (not with under 2 GB of memory free).", cost = "low", costText = "a bake in the background, once per map" },
 	{ tab = "map", section = "Sound map", cvar = "pbs_bake_prompt", kind = "check", label = "Otherwise, offer to bake on maps without a sound map", cost = "none" },
@@ -408,8 +408,8 @@ function Settings.Open( search )
 				local text = game.GetMap() .. ": "
 				if ( phase == "ready" or ( phase != "baking" and SM.info ) ) then
 					local i = SM.info or {}
-					text = text .. string.format( "sound map ready, %d rooms (%d outdoors), %d doorways (%d with doors), %.0f-unit cubes, baked in %.1f s", i.regions or 0, i.outdoorRegions or 0,
-						i.portals or 0, i.portalsWithDoors or 0, i.voxel or 0, i.seconds or 0 )
+					text = text .. string.format( "sound map ready, %d rooms (%d outdoors), %d doorways (%d with doors), %s-unit cubes, baked in %.1f s", i.regions or 0, i.outdoorRegions or 0,
+						i.portals or 0, i.portalsWithDoors or 0, ( i.coarseVoxel or 0 ) > 0 and string.format( "%.0f/%.0f", i.voxel or 0, i.coarseVoxel ) or string.format( "%.0f", i.voxel or 0 ), i.seconds or 0 )
 				elseif ( phase == "baking" ) then
 					local level = SM.baking and SM.LEVELS[ SM.baking.level ]
 					text = text .. string.format( "baking the sound map%s, %d%% (%s)%s", level and ( " (" .. level.name .. ")" ) or "", math.floor( ( progress or 0 ) * 100 ), step or "",

@@ -200,7 +200,11 @@ namespace pbs
     void SetMapEngine( Engine* engine )
     {
         g_map.engine = engine;
-        if ( engine ) engine->SetSoundMap( CurrentSoundMap() );
+        if ( engine )
+        {
+            const soundmap::ReadyMap ready = CurrentReadySoundMap();
+            engine->SetSoundMap( ready.map, ready.propagator );
+        }
     }
 
     void ShutdownMaps()
@@ -992,7 +996,10 @@ namespace pbs
         };
         source.skyCameras = []() { return g_map.bsp ? g_map.bsp->skyCameras : std::vector<Vec3>{}; };
         source.areaPortals = []() { return g_map.bsp ? g_map.bsp->areaPortals : std::vector<geo::AreaPortal>{}; };
-        source.onChange = []( std::shared_ptr<const soundmap::SoundMap> map ) { if ( g_map.engine ) g_map.engine->SetSoundMap( std::move( map ) ); };
+        source.onChange = []( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built )
+        {
+            if ( g_map.engine ) g_map.engine->SetSoundMap( std::move( map ), std::move( built ) );
+        };
         source.setDoor = []( int door, float open ) { if ( g_map.engine ) g_map.engine->SetDoorOpen( door, open ); };
         SetSoundMapSource( source );
         RegisterSoundMapFunctions( LUA );

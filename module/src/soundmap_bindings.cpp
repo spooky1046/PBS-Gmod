@@ -2,21 +2,27 @@
 // worker when the baker is missing), save and load it (data/pbs/soundmaps/<map>.dat, checked
 // against the map), estimate a bake, take one shared by the host, and query rooms and portals.
 //
-//   pbs.SoundMapBake( { voxel = 24, quality = 1, gapRescue = true, rays = 0, maxAir = 40e6, seeds = { x, y, z, ... },
+//   pbs.SoundMapBake( { voxel = 24, quality = 1, gapRescue = true, rays = 0, maxAir = 40e6, adaptive = false, seeds = { x, y, z, ... },
 //                       people = { x, y, z, ... }, doors = { { id, class, x0, y0, z0, x1, y1, z1 }, ... }, process = true } ) -> ok, error
 //       While it runs the map in use (if any) stays; the new one replaces it when ready.
 //   pbs.SoundMapStatus() -> phase ("none", "baking", "ready", "failed", "cancelled"), progress 0..1, step, error,
 //                           hasMap, generation (changes whenever the map in use changes), bake memory (bytes, so far)
 //   pbs.SoundMapCancel()
-//   pbs.SoundMapLoad( { doors = { ... } }? ) -> ok, error, stale, quality   (the saved bake of the current map; doors linked now;
-//                           stale: made by an older bake, still usable until a new one replaces it)
-//   pbs.SoundMapShared( bytes, { doors = { ... } }? ) -> ok, error   (a bake sent by the host: checked like a file, then saved as ours)
-//   pbs.SoundMapEstimate( { seeds, people } ) -> ok, error; pbs.SoundMapEstimateResult() -> nil (running) | { air, voxel, seconds, error }
+//   pbs.SoundMapLoad( { doors = { ... } }? ) -> ok, error   (starts loading the saved bake of the current map on a worker;
+//                           doors linked now; ok false: it couldn't start, e.g. a load is running)
+//   pbs.SoundMapShared( bytes, { doors = { ... } }? ) -> ok, error   (starts taking a bake sent by the host, on the same
+//                           worker: checked like a file, then saved as ours)
+//   pbs.SoundMapLoadResult() -> nil (running) | false (none) | { ok, error, stale, quality, shared }   (how the last load went;
+//                           stale: made by an older bake, still usable until a new one replaces it). Round 13: a load
+//                           used to run on the game thread (about 185 ms on gm_mallparking_plus and gm_boreas).
+//   pbs.SoundMapEstimate( { seeds, people, maxAir } ) -> ok, error; pbs.SoundMapEstimateResult() -> nil (running) | { air, zoneAir, voxel, seconds, error }
 //   pbs.SoundMapMemory() -> free bytes, total bytes (physical memory)
 //   pbs.SoundMapInfo() -> { regions, spaces, portals, doors, doorsLinked, doorsUnlinked, voxel, voxelAsked, quality, stale, airVoxels,
 //                           seconds, bytes, bakePeakBytes, processPeakBytes, sealedRooms, largestRoom, outdoorShare, phaseSeconds = {...} } | nil
-//   pbs.SoundMapRegions() -> { { mins = {3}, maxs = {3}, centroid = {3}, volume, rt60 = {3}, outdoor, sky, peak, space, portals = {...} }, ... }
-//   pbs.SoundMapPortals() -> { { a, b, center = {3}, normal = {3}, u = {3}, v = {3}, width, height, area, door, leaves, joint }, ... }
+//   pbs.SoundMapRegions( first?, count?, generation?, into? ) -> { { mins = {3}, maxs = {3}, centroid = {3}, volume, rt60 = {3}, outdoor, sky, peak, space, portals = {...} }, ... }, total
+//   pbs.SoundMapPortals( first?, count?, generation?, into? ) -> { { a, b, center = {3}, normal = {3}, u = {3}, v = {3}, width, height, area, door, leaves, joint }, ... }, total
+//       All of them, or (round 13) only first .. first + count - 1, at their own indices, into the table `into` if given
+//       (a big map's tables are fetched a part a frame); nil when the map in use is no longer that of `generation`.
 //   pbs.SoundMapRegionAt( x, y, z ) -> region (1-based) | nil
 //   pbs.SoundMapClear()
 
@@ -25,11 +31,13 @@
 #include "cache/cache_file.h"
 #include "soundmap/bake.h"
 #include "soundmap/bake_process.h"
+#include "soundmap/handover.h"
 
 #include <windows.h>
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -49,9 +57,19 @@ namespace pbs
             std::atomic<int> phase{ 0 };   // 0 none, 1 baking, 2 ready, 3 failed, 4 cancelled
             std::atomic<int> generation{ 0 };
             std::atomic<uint64_t> bakeBytes{ 0 };
-            std::mutex mutex;              // map, step, error
+            std::mutex mutex;              // map, propagator, step, error, the load's result
             std::shared_ptr<const soundmap::SoundMap> map;
+            std::shared_ptr<const soundmap::Propagator> propagator;   // map's, built where it was loaded (round 13)
             std::string step, error;
+            double handoverMs = 0.0;       // game thread: how long the engine took the last map over
+
+            // A load or a host's bake being taken (round 13: its own worker, not the game thread).
+            std::thread loadThread;
+            std::atomic<bool> loadRunning{ false };
+            int loadState = 0;             // 0 none, 2 done (guarded by mutex; running is loadRunning)
+            bool loadOk = false, loadStale = false, loadShared = false;
+            int loadQuality = -1;
+            std::string loadError;
 
             // The estimate (its own worker).
             std::thread estimateThread;
@@ -59,6 +77,7 @@ namespace pbs
             std::atomic<bool> estimateRunning{ false };
             bool estimateDone = false;
             uint64_t estimateAir = 0;
+            uint64_t estimateZoneAir = 0;  // of it in Ultra's zones (round 13)
             float estimateVoxel = 0.0f;
             double estimateSeconds = 0.0;
             std::string estimateError;
@@ -74,6 +93,7 @@ namespace pbs
             g_sm.estimateCancel = true;
             if ( g_sm.thread.joinable() ) g_sm.thread.join();
             if ( g_sm.estimateThread.joinable() ) g_sm.estimateThread.join();
+            if ( g_sm.loadThread.joinable() ) g_sm.loadThread.join();   // a load is short (well under a second)
             g_sm.cancel = false;
             g_sm.estimateCancel = false;
         }
@@ -214,43 +234,67 @@ namespace pbs
             return g_sm.map;
         }
 
-        // A new map in use (from any thread): the engine gets it at the next Sync.
-        void Adopt( std::shared_ptr<const soundmap::SoundMap> map )
+        soundmap::ReadyMap CurrentReady()
         {
             std::lock_guard<std::mutex> lock( g_sm.mutex );
-            g_sm.map = std::move( map );
+            return { g_sm.map, g_sm.propagator };
+        }
+
+        // A new map in use (from any thread), made ready where it was loaded (soundmap/handover.h):
+        // the engine gets it at the next Sync. Caller holds g_sm.mutex.
+        void AdoptLocked( soundmap::ReadyMap ready )
+        {
+            g_sm.map = std::move( ready.map );
+            g_sm.propagator = std::move( ready.propagator );
             g_sm.generation++;
+        }
+        void Adopt( soundmap::ReadyMap ready )
+        {
+            std::lock_guard<std::mutex> lock( g_sm.mutex );
+            AdoptLocked( std::move( ready ) );
         }
 
         // The engine gets the map on the game thread, the next time Lua looks at it after a bake
-        // finished (the bake's own thread may not talk to the engine).
+        // finished (the bake's own thread may not talk to the engine). Round 13: with its Propagator
+        // built already, this only swaps pointers (and copies a few small arrays).
         std::weak_ptr<const soundmap::SoundMap> g_handed;
         bool g_handedAny = false;
         void Sync()
         {
-            const auto map = Current();
-            if ( g_handedAny && g_handed.lock() == map ) return;
-            g_handed = map;
+            const soundmap::ReadyMap ready = CurrentReady();
+            if ( g_handedAny && g_handed.lock() == ready.map ) return;
+            g_handed = ready.map;
             g_handedAny = true;
-            if ( g_source.onChange ) g_source.onChange( map );
+            const auto t0 = std::chrono::steady_clock::now();
+            if ( g_source.onChange ) g_source.onChange( ready.map, ready.propagator );
+            g_sm.handoverMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
         }
 
-        // Reads and checks a sound map file (header, map, payload), unpacks it (bounds checks) and
-        // links the doors: what a saved bake and a shared one both go through.
-        std::shared_ptr<soundmap::SoundMap> ReadMapFile( const std::wstring& path, const cache::Key& key, const std::vector<soundmap::Door>* doors, std::string& error )
+        // Reads and checks a sound map file (header, map, payload), unpacks it (bounds checks), links
+        // the doors and builds its Propagator: what a saved bake, a shared one and a finished bake
+        // all go through, on a worker (soundmap::LoadReady).
+        bool ReadMapFile( const std::wstring& path, const cache::Key& key, const std::vector<soundmap::Door>* doors,
+                          const std::vector<soundmap::BakedMaterial>& materials, soundmap::ReadyMap& out, std::string& error )
         {
-            std::vector<uint8_t> payload;
-            if ( !cache::Read( path, key, payload, error ) ) return nullptr;
-            auto map = std::make_shared<soundmap::SoundMap>();
-            if ( !map->Unpack( payload, error ) ) return nullptr;
-            // Doors are linked now, with the doors as the server lists them this session (closed
-            // pose), not as they were at bake time: a door that spawned open, or a changed door,
-            // never needs a new bake (round 11, A6). Without a list, the bake's own doors relink.
-            if ( doors ) map->doors = *doors;
-            map->LinkDoors();
-            // Materials changed since the bake: their reverb follows without a re-bake (round 12, B6).
-            map->RecomputeAcoustics( CurrentMaterials() );
-            return map;
+            // Out of memory on a bad file must not escape into Lua (the grid size check stops the
+            // known cases; this is the backstop).
+            try
+            {
+                return soundmap::LoadReady( path, key, doors, materials, out, error );
+            }
+            catch ( const std::bad_alloc& )
+            {
+                error = "the file needs more memory than there is";
+                return false;
+            }
+            // Anything else a damaged or hostile file sets off (std::length_error from a size that
+            // wrapped): refused. The load runs on its own thread, where an escaping exception would end
+            // the game (review 2026-11-23).
+            catch ( const std::exception& e )
+            {
+                error = std::string( "corrupt file (" ) + e.what() + ")";
+                return false;
+            }
         }
 
         LUA_FUNCTION( SoundMapBake )
@@ -272,6 +316,7 @@ namespace pbs
                 input.reverbRays = int( std::clamp( FieldNumber( LUA, 1, "rays", 0.0f ), 0.0f, 100000.0f ) );
                 const bool gapRescue = FieldBool( LUA, 1, "gapRescue", input.settings.gapRescue );
                 input.settings.gapRescue = gapRescue;
+                input.settings.adaptive = FieldBool( LUA, 1, "adaptive", false );   // Ultra (round 13, soundmap/adaptive.h)
                 job->record.quality = int32_t( std::clamp( FieldNumber( LUA, 1, "quality", -1.0f ), -1.0f, 3.0f ) );
                 job->record.options = ( gapRescue ? soundmap::kOptionGapRescue : 0u ) | ( input.reverbRays > 0 ? soundmap::kOptionRayReverb : 0u );
                 process = FieldBool( LUA, 1, "process", true );
@@ -349,14 +394,14 @@ namespace pbs
                         if ( result == soundmap::BakerResult::Done )
                         {
                             setStep( "loading", 1.0f );
-                            auto map = ReadMapFile( outPath, job->key, &job->input.doors, error );
-                            if ( !map ) { cleanup(); fail( "the baked map didn't load: " + error, 3 ); return; }
+                            soundmap::ReadyMap map;
+                            if ( !ReadMapFile( outPath, job->key, &job->input.doors, CurrentMaterials(), map, error ) ) { cleanup(); fail( "the baked map didn't load: " + error, 3 ); return; }
                             // Only a bake that loads replaces the saved one.
                             std::string note;
                             if ( !MoveFileExW( outPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH ) )
                                 note = "baked, but not saved (Windows error " + std::to_string( GetLastError() ) + ")";
                             cleanup();
-                            Adopt( map );
+                            Adopt( std::move( map ) );
                             std::lock_guard<std::mutex> lock( g_sm.mutex );
                             g_sm.error = note;
                             g_sm.step = "done";
@@ -380,7 +425,7 @@ namespace pbs
                 map->Compact();
                 std::string writeError;
                 if ( !path.empty() && !cache::Write( path, job->key, payload, writeError ) ) writeError = "baked, but not saved: " + writeError;
-                Adopt( map );
+                Adopt( soundmap::Prepare( std::move( map ) ) );
                 std::lock_guard<std::mutex> lock( g_sm.mutex );
                 g_sm.error = writeError;
                 g_sm.step = "done";
@@ -428,72 +473,124 @@ namespace pbs
             return given ? ReadDoors( LUA, table ) : std::vector<soundmap::Door>{};
         }
 
+        // Runs a load on its worker (round 13): `work` reads the map (and may refuse it); the result is
+        // taken as the map in use unless another came in meanwhile (a bake finished: that one is
+        // newer), and Lua reads how it went with pbs.SoundMapLoadResult. The engine gets the map at the
+        // next Sync, as after a bake. False when a load is running already.
+        bool StartLoad( std::function<bool( soundmap::ReadyMap&, std::string& )> work, const char* step, bool shared )
+        {
+            if ( g_sm.loadRunning ) return false;
+            if ( g_sm.loadThread.joinable() ) g_sm.loadThread.join();   // finished: its result is in already
+            {
+                std::lock_guard<std::mutex> lock( g_sm.mutex );
+                g_sm.loadState = 0;
+            }
+            const int generation = g_sm.generation;
+            g_sm.loadRunning = true;
+            g_sm.loadThread = std::thread( [ work = std::move( work ), step, shared, generation ]()
+            {
+                soundmap::ReadyMap ready;
+                std::string error;
+                bool ok = false;
+                // Nothing may leave this thread (std::terminate would end the game): ReadMapFile catches
+                // what a file sets off; this is the backstop for the rest of the work.
+                try { ok = work( ready, error ); }
+                catch ( const std::exception& e ) { ok = false; error = std::string( "the load failed (" ) + e.what() + ")"; }
+                catch ( ... ) { ok = false; error = "the load failed"; }
+                std::lock_guard<std::mutex> lock( g_sm.mutex );
+                g_sm.loadOk = ok;
+                g_sm.loadError = ok ? "" : error;
+                g_sm.loadStale = ok && Stale( *ready.map );
+                g_sm.loadQuality = ok ? ready.map->record.quality : -1;
+                g_sm.loadShared = shared;
+                if ( ok && g_sm.generation == generation )
+                {
+                    AdoptLocked( std::move( ready ) );
+                    if ( g_sm.phase != 1 )
+                    {
+                        g_sm.error.clear();
+                        g_sm.step = step;
+                        g_sm.phase = 2;
+                        g_sm.progress = 1.0f;
+                    }
+                }
+                g_sm.loadState = 2;
+                g_sm.loadRunning = false;
+            } );
+            return true;
+        }
+
         LUA_FUNCTION( SoundMapLoad )
         {
             std::shared_ptr<const geo::World> world = g_source.world ? g_source.world() : nullptr;
             if ( !world ) { LUA->PushBool( false ); LUA->PushString( "the map isn't processed yet" ); return 2; }
+            if ( g_sm.loadRunning ) { LUA->PushBool( false ); LUA->PushString( "a load is running" ); return 2; }
             bool given = false;
-            const std::vector<soundmap::Door> doors = OptionalDoors( LUA, 1, given );
-            std::string error;
-            auto map = ReadMapFile( FilePath(), KeyFor( *world ), given ? &doors : nullptr, error );
-            if ( !map ) { LUA->PushBool( false ); LUA->PushString( error.c_str() ); return 2; }
-            const bool stale = Stale( *map );
-            const int quality = map->record.quality;
-            Adopt( map );
-            if ( g_sm.phase != 1 )
+            auto doors = std::make_shared<const std::vector<soundmap::Door>>( OptionalDoors( LUA, 1, given ) );
+            const std::wstring path = FilePath();
+            const cache::Key key = KeyFor( *world );
+            const std::vector<soundmap::BakedMaterial> materials = CurrentMaterials();
+            const bool started = StartLoad( [ = ]( soundmap::ReadyMap& out, std::string& error )
             {
-                std::lock_guard<std::mutex> lock( g_sm.mutex );
-                g_sm.error.clear();
-                g_sm.step = "loaded";
-                g_sm.phase = 2;
-                g_sm.progress = 1.0f;
-            }
-            Sync();
-            LUA->PushBool( true );
-            LUA->PushString( "" );
-            LUA->PushBool( stale );
-            LUA->PushNumber( quality );
-            return 4;
+                return ReadMapFile( path, key, given ? doors.get() : nullptr, materials, out, error );
+            }, "loaded", false );
+            LUA->PushBool( started );
+            LUA->PushString( started ? "" : "a load is running" );
+            return 2;
         }
 
         // pbs.SoundMapShared( bytes, { doors }? ): a bake the host sent (sv_bakeshare.lua). Checked as a
         // saved file is (header, this map's version, payload hash, every index), and only a bake of the
-        // current kind (not stale) is taken; then it is saved as this map's bake.
+        // current kind (not stale) is taken; then it is saved as this map's bake. On the load's worker
+        // (round 13); pbs.SoundMapLoadResult says how it went.
         LUA_FUNCTION( SoundMapShared )
         {
             std::shared_ptr<const geo::World> world = g_source.world ? g_source.world() : nullptr;
             if ( !world ) { LUA->PushBool( false ); LUA->PushString( "the map isn't processed yet" ); return 2; }
+            if ( g_sm.loadRunning ) { LUA->PushBool( false ); LUA->PushString( "a load is running" ); return 2; }
             unsigned int size = 0;
             const char* data = LUA->GetString( 1, &size );
             if ( !data || size == 0 ) { LUA->PushBool( false ); LUA->PushString( "no data" ); return 2; }
             if ( size > ( 64u << 20 ) ) { LUA->PushBool( false ); LUA->PushString( "too big" ); return 2; }
             bool given = false;
-            const std::vector<soundmap::Door> doors = OptionalDoors( LUA, 2, given );
+            auto doors = std::make_shared<const std::vector<soundmap::Door>>( OptionalDoors( LUA, 2, given ) );
             const std::wstring path = FilePath();
             if ( path.empty() ) { LUA->PushBool( false ); LUA->PushString( "no data folder" ); return 2; }
-            const std::wstring temp = path + L".shared";
-            HANDLE h = CreateFileW( temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
-            DWORD written = 0;
-            const bool wrote = h != INVALID_HANDLE_VALUE && WriteFile( h, data, size, &written, nullptr ) && written == size;
-            if ( h != INVALID_HANDLE_VALUE ) CloseHandle( h );
-            if ( !wrote ) { DeleteFileW( temp.c_str() ); LUA->PushBool( false ); LUA->PushString( "couldn't write it" ); return 2; }
-            std::string error;
-            auto map = ReadMapFile( temp, KeyFor( *world ), given ? &doors : nullptr, error );
-            if ( map && Stale( *map ) ) { map.reset(); error = "made by another version of PBS"; }
-            if ( !map ) { DeleteFileW( temp.c_str() ); LUA->PushBool( false ); LUA->PushString( error.c_str() ); return 2; }
-            MoveFileExW( temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH );
-            DeleteFileW( temp.c_str() );
-            Adopt( map );
-            if ( g_sm.phase != 1 )
+            auto bytes = std::make_shared<const std::string>( data, size );
+            const cache::Key key = KeyFor( *world );
+            const std::vector<soundmap::BakedMaterial> materials = CurrentMaterials();
+            const bool started = StartLoad( [ = ]( soundmap::ReadyMap& out, std::string& error )
             {
-                std::lock_guard<std::mutex> lock( g_sm.mutex );
-                g_sm.error.clear();
-                g_sm.step = "from the host";
-                g_sm.phase = 2;
-                g_sm.progress = 1.0f;
-            }
-            Sync();
-            LUA->PushBool( true );
+                const std::wstring temp = path + L".shared";
+                HANDLE h = CreateFileW( temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
+                DWORD written = 0;
+                const bool wrote = h != INVALID_HANDLE_VALUE && WriteFile( h, bytes->data(), DWORD( bytes->size() ), &written, nullptr ) && written == bytes->size();
+                if ( h != INVALID_HANDLE_VALUE ) CloseHandle( h );
+                if ( !wrote ) { DeleteFileW( temp.c_str() ); error = "couldn't write it"; return false; }
+                bool ok = ReadMapFile( temp, key, given ? doors.get() : nullptr, materials, out, error );
+                if ( ok && Stale( *out.map ) ) { out = soundmap::ReadyMap{}; ok = false; error = "made by another version of PBS"; }
+                if ( !ok ) { DeleteFileW( temp.c_str() ); return false; }
+                MoveFileExW( temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH );
+                DeleteFileW( temp.c_str() );
+                return true;
+            }, "from the host", true );
+            LUA->PushBool( started );
+            LUA->PushString( started ? "" : "a load is running" );
+            return 2;
+        }
+
+        LUA_FUNCTION( SoundMapLoadResult )
+        {
+            Sync();   // a map it took is the engine's before Lua hears of it
+            if ( g_sm.loadRunning ) { LUA->PushNil(); return 1; }
+            std::lock_guard<std::mutex> lock( g_sm.mutex );
+            if ( g_sm.loadState != 2 ) { LUA->PushBool( false ); return 1; }
+            LUA->CreateTable();
+            LUA->PushBool( g_sm.loadOk ); LUA->SetField( -2, "ok" );
+            LUA->PushString( g_sm.loadError.c_str() ); LUA->SetField( -2, "error" );
+            LUA->PushBool( g_sm.loadStale ); LUA->SetField( -2, "stale" );
+            LUA->PushNumber( g_sm.loadQuality ); LUA->SetField( -2, "quality" );
+            LUA->PushBool( g_sm.loadShared ); LUA->SetField( -2, "shared" );
             return 1;
         }
 
@@ -512,6 +609,8 @@ namespace pbs
             {
                 ReadPoints( LUA, "seeds", job->input.seeds );
                 ReadPoints( LUA, "people", job->input.people );
+                // Ultra's air budget: its zones' air is counted as its bake picks them (round 13).
+                job->input.settings.maxAirVoxels = uint64_t( std::clamp( FieldNumber( LUA, 1, "maxAir", 100.0e6f ), 1.0e6f, 4.0e8f ) );
             }
             if ( g_source.mapSeeds )
                 for ( const Vec3& seed : g_source.mapSeeds() ) job->input.seeds.push_back( seed );
@@ -530,7 +629,7 @@ namespace pbs
                 SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
                 const auto t0 = std::chrono::steady_clock::now();
                 job->input.world = world.get();
-                uint64_t air = 0;
+                uint64_t air = 0, zoneAir = 0;
                 float voxel = 0.0f;
                 std::string error;
                 bool ok = false, done = false;
@@ -547,6 +646,7 @@ namespace pbs
                             done = true;
                             ok = result == soundmap::BakerResult::Done && last.step == "done";
                             air = last.airVoxels;
+                            zoneAir = last.zoneAirVoxels;
                             voxel = last.voxel;
                             if ( !ok && error.empty() ) error = result == soundmap::BakerResult::Cancelled ? "cancelled" : "the estimate failed";
                         }
@@ -558,10 +658,11 @@ namespace pbs
                 {
                     job->input.cancel = &g_sm.estimateCancel;
                     error.clear();
-                    ok = soundmap::EstimateAirCount( job->input, air, voxel, error );
+                    ok = soundmap::EstimateAirCount( job->input, air, voxel, error, &zoneAir );
                 }
                 std::lock_guard<std::mutex> lock( g_sm.mutex );
                 g_sm.estimateAir = ok ? air : 0;
+                g_sm.estimateZoneAir = ok ? zoneAir : 0;
                 g_sm.estimateVoxel = ok ? voxel : 0.0f;
                 g_sm.estimateSeconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
                 g_sm.estimateError = ok ? "" : error;
@@ -578,6 +679,7 @@ namespace pbs
             if ( !g_sm.estimateDone ) { LUA->PushNil(); return 1; }
             LUA->CreateTable();
             LUA->PushNumber( double( g_sm.estimateAir ) ); LUA->SetField( -2, "air" );
+            LUA->PushNumber( double( g_sm.estimateZoneAir ) ); LUA->SetField( -2, "zoneAir" );
             LUA->PushNumber( g_sm.estimateVoxel ); LUA->SetField( -2, "voxel" );
             LUA->PushNumber( g_sm.estimateSeconds ); LUA->SetField( -2, "seconds" );
             if ( !g_sm.estimateError.empty() ) { LUA->PushString( g_sm.estimateError.c_str() ); LUA->SetField( -2, "error" ); }
@@ -609,12 +711,17 @@ namespace pbs
             LUA->PushBool( Stale( *map ) ); LUA->SetField( -2, "stale" );
             LUA->PushNumber( map->record.geometryVersion ); LUA->SetField( -2, "geometryVersion" );
             LUA->PushNumber( double( map->stats.airVoxels ) ); LUA->SetField( -2, "airVoxels" );
+            // Ultra (round 13): the open air's cube size (0: one size) and each pass's air.
+            LUA->PushNumber( map->coarseScale > 0 ? map->voxel * float( map->coarseScale ) : 0.0f ); LUA->SetField( -2, "coarseVoxel" );
+            LUA->PushNumber( double( map->stats.fineAirVoxels ) ); LUA->SetField( -2, "fineAirVoxels" );
+            LUA->PushNumber( double( map->stats.coarseAirVoxels ) ); LUA->SetField( -2, "coarseAirVoxels" );
             LUA->PushNumber( double( map->stats.basins ) ); LUA->SetField( -2, "basins" );
             LUA->PushNumber( map->stats.seconds ); LUA->SetField( -2, "seconds" );
             LUA->PushNumber( double( map->MemoryBytes() ) ); LUA->SetField( -2, "bytes" );
             LUA->PushNumber( double( map->stats.peakBytes ) ); LUA->SetField( -2, "bakePeakBytes" );
             LUA->PushNumber( double( map->stats.processPeakBytes ) ); LUA->SetField( -2, "processPeakBytes" );
             LUA->PushNumber( double( map->stats.doorCuts ) ); LUA->SetField( -2, "doorCuts" );
+            LUA->PushNumber( g_sm.handoverMs ); LUA->SetField( -2, "handoverMs" );   // round 13: the engine taking it over (game thread)
             LUA->CreateTable();
             for ( int i = 0; i < 8; i++ ) { LUA->PushNumber( i + 1 ); LUA->PushNumber( map->stats.phaseSeconds[ i ] ); LUA->SetTable( -3 ); }
             LUA->SetField( -2, "phaseSeconds" );
@@ -646,12 +753,35 @@ namespace pbs
             return 1;
         }
 
+        // The part of a list SoundMapRegions / SoundMapPortals is asked for (round 13): args 1 and 2,
+        // first (1-based) and count (all without them); arg 3 the generation it must be of; arg 4 a
+        // table to fill. Pushes the table to fill; null when the map in use is another (nothing pushed).
+        std::shared_ptr<const soundmap::SoundMap> ListPart( ILuaBase* LUA, size_t size( const soundmap::SoundMap& ), size_t& first, size_t& last )
+        {
+            std::shared_ptr<const soundmap::SoundMap> map;
+            int generation = 0;
+            {
+                std::lock_guard<std::mutex> lock( g_sm.mutex );
+                map = g_sm.map;
+                generation = g_sm.generation;
+            }
+            if ( LUA->IsType( 3, Type::Number ) && int( LUA->GetNumber( 3 ) ) != generation ) return nullptr;
+            const size_t n = map ? size( *map ) : 0;
+            first = LUA->IsType( 1, Type::Number ) ? size_t( std::max( 1.0, LUA->GetNumber( 1 ) ) ) - 1 : 0;
+            const size_t count = LUA->IsType( 2, Type::Number ) ? size_t( std::max( 0.0, LUA->GetNumber( 2 ) ) ) : n;
+            last = std::min( n, first + std::min( count, n ) );
+            first = std::min( first, last );
+            if ( LUA->IsType( 4, Type::Table ) ) LUA->Push( 4 );
+            else LUA->CreateTable();
+            return map ? map : std::make_shared<const soundmap::SoundMap>();
+        }
+
         LUA_FUNCTION( SoundMapRegions )
         {
-            auto map = Current();
-            LUA->CreateTable();
-            if ( !map ) return 1;
-            for ( size_t i = 0; i < map->regions.size(); i++ )
+            size_t first = 0, last = 0;
+            auto map = ListPart( LUA, []( const soundmap::SoundMap& m ) { return m.regions.size(); }, first, last );
+            if ( !map ) { LUA->PushNil(); return 1; }
+            for ( size_t i = first; i < last; i++ )
             {
                 const auto& r = map->regions[ i ];
                 LUA->PushNumber( double( i + 1 ) );
@@ -672,15 +802,16 @@ namespace pbs
                 LUA->SetField( -2, "portals" );
                 LUA->SetTable( -3 );
             }
-            return 1;
+            LUA->PushNumber( double( map->regions.size() ) );
+            return 2;
         }
 
         LUA_FUNCTION( SoundMapPortals )
         {
-            auto map = Current();
-            LUA->CreateTable();
-            if ( !map ) return 1;
-            for ( size_t i = 0; i < map->portals.size(); i++ )
+            size_t first = 0, last = 0;
+            auto map = ListPart( LUA, []( const soundmap::SoundMap& m ) { return m.portals.size(); }, first, last );
+            if ( !map ) { LUA->PushNil(); return 1; }
+            for ( size_t i = first; i < last; i++ )
             {
                 const auto& p = map->portals[ i ];
                 LUA->PushNumber( double( i + 1 ) );
@@ -707,7 +838,8 @@ namespace pbs
                 }
                 LUA->SetTable( -3 );
             }
-            return 1;
+            LUA->PushNumber( double( map->portals.size() ) );
+            return 2;
         }
 
         LUA_FUNCTION( SoundMapRegionAt )
@@ -768,6 +900,7 @@ namespace pbs
     void SetSoundMapSource( const SoundMapSource& source ) { g_source = source; }
 
     std::shared_ptr<const soundmap::SoundMap> CurrentSoundMap() { return Current(); }
+    soundmap::ReadyMap CurrentReadySoundMap() { return CurrentReady(); }
 
     void ShutdownSoundMap()
     {
@@ -775,6 +908,8 @@ namespace pbs
         {
             std::lock_guard<std::mutex> lock( g_sm.mutex );
             g_sm.map.reset();
+            g_sm.propagator.reset();
+            g_sm.loadState = 0;
             g_sm.generation++;
             g_sm.step.clear();
             g_sm.error.clear();
@@ -793,7 +928,7 @@ namespace pbs
             { "SoundMapInfo", SoundMapInfo }, { "SoundMapRegions", SoundMapRegions }, { "SoundMapPortals", SoundMapPortals }, { "SoundMapRegionAt", SoundMapRegionAt },
             { "SoundMapClear", SoundMapClear }, { "SoundMapDoors", SoundMapDoors }, { "SoundMapSetDoor", SoundMapSetDoor },
             { "SoundMapShared", SoundMapShared }, { "SoundMapEstimate", SoundMapEstimate }, { "SoundMapEstimateResult", SoundMapEstimateResult },
-            { "SoundMapMemory", SoundMapMemory },
+            { "SoundMapMemory", SoundMapMemory }, { "SoundMapLoadResult", SoundMapLoadResult },
         };
         for ( const Entry& e : functions )
         {

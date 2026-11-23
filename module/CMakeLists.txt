@@ -52,6 +52,8 @@ add_library(pbs_engine STATIC
     src/soundmap/sound_map.cpp
     src/soundmap/bake.h
     src/soundmap/bake.cpp
+    src/soundmap/adaptive.h
+    src/soundmap/adaptive.cpp
     src/soundmap/door_split.h
     src/soundmap/door_split.cpp
     src/soundmap/propagation.h
@@ -60,6 +62,8 @@ add_library(pbs_engine STATIC
     src/soundmap/bake_process.cpp
     src/soundmap/room_rays.h
     src/soundmap/room_rays.cpp
+    src/soundmap/handover.h
+    src/soundmap/handover.cpp
     src/acoustics/reflections_pathing.cpp
     src/cache/cache_file.h
     src/cache/cache_file.cpp

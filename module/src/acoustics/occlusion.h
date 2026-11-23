@@ -137,8 +137,9 @@ namespace pbs
 
         // PBS 2: the baked sound map. With it, each sound's ways through the rooms and its echo
         // into yours are worked out as well (soundmap/propagation.h), and the bending search is
-        // skipped for sounds in another room (the ways replace it). Game thread.
-        void SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map );
+        // skipped for sounds in another room (the ways replace it). Game thread. `built`: the map's
+        // Propagator made off the game thread (round 13): the worker copies it instead of building one.
+        void SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built = nullptr );
         void SetDoorOpen( int door, float open );   // the door's index in the sound map, 0 shut .. 1 open
         // Audio thread, lock-free: the latest for a voice (false: none yet, or no sound map).
         bool PropagationFor( uint32_t slot, uint16_t generation, soundmap::Propagation& out ) const;
@@ -168,6 +169,7 @@ namespace pbs
             int grateMaterial = 0;
             std::shared_ptr<const soundmap::SoundMap> soundMap;
             std::vector<float> doorOpen;
+            std::shared_ptr<const soundmap::Propagator> builtPropagator;
         };
 
         struct Slot
@@ -239,6 +241,7 @@ namespace pbs
         bool m_newSource = false;   // guarded by m_mutex: a sound started, run a pass now
 
         std::shared_ptr<const soundmap::SoundMap> m_soundMap;   // guarded by m_mutex
+        std::shared_ptr<const soundmap::Propagator> m_builtPropagator;   // guarded by m_mutex: m_soundMap's, or null
         std::vector<float> m_doorOpen;                          // guarded by m_mutex
         // Published per voice with a sequence count (writer: worker; reader: audio thread).
         struct PropagationSlot

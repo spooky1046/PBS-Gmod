@@ -21,6 +21,7 @@
 #include "sound_map.h"
 
 #include <array>
+#include <memory>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -106,6 +107,8 @@ namespace pbs::soundmap
     {
     public:
         explicit Propagator( const SoundMap& map );
+        // The map it reads (round 13: one built off the game thread is copied for that map only).
+        const SoundMap& Map() const { return m_map; }
 
         // Door states: 0 shut .. 1 open, by the door's index in SoundMap::doors (default open).
         void SetDoorOpen( int door, float open );
@@ -162,9 +165,11 @@ namespace pbs::soundmap
             std::vector<DuctLeg> between;                         // portals x portals
             float r0 = 0.0f;                                      // units: sqrt(S / 2 pi)
         };
-        std::vector<Duct> m_ducts;
+        // Shared by copies (round 13: the engine and the occlusion worker copy one built off the game
+        // thread; the duct fields can be megabytes and never change once built).
+        std::shared_ptr<const std::vector<Duct>> m_ducts;
         std::vector<int> m_ductOf;             // per region: index into m_ducts, -1 not a duct
-        const Duct* DuctOf( int region ) const { return IsDuct( region ) ? &m_ducts[ size_t( m_ductOf[ size_t( region ) ] ) ] : nullptr; }
+        const Duct* DuctOf( int region ) const { return IsDuct( region ) ? &( *m_ducts )[ size_t( m_ductOf[ size_t( region ) ] ) ] : nullptr; }
         void BuildDucts();
         int DuctVoxel( const Duct& d, Vec3 p ) const;              // the duct's voxel at p, or the nearest (-1: none near)
         float DuctDistance( const Duct& d, Vec3 from, size_t portalSlot ) const;   // units, by the field (quick)

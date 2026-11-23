@@ -1,3 +1,3 @@
 #pragma once
 
-#define PBS_VERSION "2.0.0-beta5"
+#define PBS_VERSION "2.0.0-beta6"

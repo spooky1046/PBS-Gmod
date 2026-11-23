@@ -91,10 +91,12 @@ namespace pbs
     Occlusion::Occlusion( int slots ) : m_inputs( size_t( slots ) ), m_slots( size_t( slots ) ), m_pattern( SamplePattern() ), m_bendCache( size_t( slots ) ),
         m_propagation( std::make_unique<PropagationSlot[]>( size_t( slots ) ) ) {}
 
-    void Occlusion::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map )
+    void Occlusion::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built )
     {
+        if ( built && ( !map || &built->Map() != map.get() ) ) built.reset();
         std::lock_guard<std::mutex> lock( m_mutex );
         m_doorOpen.assign( map ? map->doors.size() : 0, 1.0f );
+        m_builtPropagator = std::move( built );
         m_soundMap = std::move( map );
         if ( !m_soundMap ) m_listenerRegion = -1;
     }
@@ -915,7 +917,7 @@ namespace pbs
                 m_cv.wait_for( lock, wait, [ this ] { return m_stop || m_newSource; } );
                 m_newSource = false;
                 if ( m_stop ) return;
-                s = { m_world, m_materials, m_objects, m_settings, m_grateMaterial, m_soundMap, m_doorOpen };
+                s = { m_world, m_materials, m_objects, m_settings, m_grateMaterial, m_soundMap, m_doorOpen, m_builtPropagator };
                 listener = m_listener;
                 inputs = m_inputs;
             }
@@ -926,7 +928,10 @@ namespace pbs
             if ( s.soundMap != propagationMap )
             {
                 propagationMap = s.soundMap;
-                propagator = propagationMap ? std::make_unique<soundmap::Propagator>( *propagationMap ) : nullptr;
+                // A copy of the one built where the map was loaded (round 13), else one of its own.
+                if ( !propagationMap ) propagator = nullptr;
+                else if ( s.builtPropagator && &s.builtPropagator->Map() == propagationMap.get() ) propagator = std::make_unique<soundmap::Propagator>( *s.builtPropagator );
+                else propagator = std::make_unique<soundmap::Propagator>( *propagationMap );
                 listenerHold = {};   // another map: its rooms mean nothing here
                 for ( auto& h : sourceHold ) h.hold = {};
             }
