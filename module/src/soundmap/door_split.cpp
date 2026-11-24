@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numeric>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace pbs::soundmap
 {
@@ -115,18 +116,152 @@ namespace pbs::soundmap
             }
             return out;
         }
+
+        // After a shut door sealed one side off (round 13; toska's elevators): a room that lies on both
+        // sides, with a room's worth on the sealed side and a small piece (under minVoxels) beyond, keeps
+        // the sealed part and gives its piece beyond to the room it touches most (a piece no other room
+        // touches stays). `other` is the unsealed side's flood. Returns how many voxels it gave.
+        uint64_t GiveAway( const Grid& grid, const std::vector<std::pair<uint32_t, uint64_t>>& order, const std::unordered_map<uint32_t, uint64_t>& inWall,
+                           std::vector<uint64_t>& count, const std::vector<uint64_t>& other, uint64_t minVoxels )
+        {
+            uint64_t given = 0;
+            for ( const auto& [ room, n ] : order )
+            {
+                if ( room == 0 || room >= count.size() || n < minVoxels ) continue;
+                const auto wi = inWall.find( room );
+                const uint64_t wallN = wi != inWall.end() ? wi->second : 0;
+                if ( n + wallN >= count[ room ] ) continue;
+                const uint64_t beyond = count[ room ] - n - wallN;
+                if ( beyond >= minVoxels ) continue;
+                // The piece: what of this room the unsealed side reaches without crossing a door.
+                std::vector<uint64_t> piece;
+                std::unordered_set<uint64_t> seen;
+                for ( uint64_t k : other )
+                {
+                    const uint32_t* w = grid.At( k );
+                    if ( !w || ( *w & kBarrier ) || ( *w & kRoom ) != room || !seen.insert( k ).second ) continue;
+                    piece.push_back( k );
+                }
+                for ( size_t h = 0; h < piece.size() && piece.size() <= minVoxels + 64; h++ )
+                {
+                    int x, y, z;
+                    Unkey( piece[ h ], x, y, z );
+                    for ( const auto& f : kFace )
+                    {
+                        const uint32_t* w = grid.At( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] );
+                        if ( !w || ( *w & kBarrier ) || ( *w & kRoom ) != room ) continue;
+                        const uint64_t k = Key( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] );
+                        if ( seen.insert( k ).second ) piece.push_back( k );
+                    }
+                }
+                if ( piece.empty() || piece.size() > minVoxels + 64 ) continue;
+                // All of it to the room it touches most (one doorway, not two halves of one).
+                std::unordered_map<uint32_t, uint64_t> touches;
+                for ( uint64_t k : piece )
+                {
+                    int x, y, z;
+                    Unkey( k, x, y, z );
+                    for ( const auto& f : kFace )
+                    {
+                        const uint32_t* w = grid.At( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] );
+                        const uint32_t next = w ? ( *w & kRoom ) : 0;
+                        if ( next != 0 && next != room && next < count.size() ) touches[ next ]++;
+                    }
+                }
+                uint32_t to = 0;
+                uint64_t best = 0;
+                for ( const auto& [ t, faces ] : touches )
+                    if ( faces > best || ( faces == best && t < to ) ) { best = faces; to = t; }
+                if ( to == 0 ) continue;   // a pocket of its own: it stays
+                for ( uint64_t k : piece )
+                {
+                    uint32_t* w = grid.At( k );
+                    if ( !w ) continue;
+                    count[ room ]--;
+                    count[ to ]++;
+                    *w = ( *w & ~kRoom ) | to;
+                    given++;
+                }
+            }
+            return given;
+        }
+    }
+
+    namespace
+    {
+        // The thin axis of a box that could be a leaf: at most 0.35 of its middle side thick (or at
+        // most 24 units), its middle side at least `minMid`.
+        int ThinAxis( const Door& door, float minMid )
+        {
+            const Vec3 s = door.maxs - door.mins;
+            const float e[ 3 ] = { s.x, s.y, s.z };
+            if ( e[ 0 ] < 0.0f || e[ 1 ] < 0.0f || e[ 2 ] < 0.0f ) return -1;
+            int t = 0;
+            for ( int k = 1; k < 3; k++ ) if ( e[ k ] < e[ t ] ) t = k;
+            const float mid = std::min( e[ ( t + 1 ) % 3 ], e[ ( t + 2 ) % 3 ] );
+            if ( mid < minMid ) return -1;
+            return e[ t ] <= std::max( 0.35f * mid, 24.0f ) ? t : -1;
+        }
     }
 
     int DoorLeafAxis( const Door& door )
     {
-        const Vec3 s = door.maxs - door.mins;
-        const float e[ 3 ] = { s.x, s.y, s.z };
-        if ( e[ 0 ] < 0.0f || e[ 1 ] < 0.0f || e[ 2 ] < 0.0f ) return -1;
-        int t = 0;
-        for ( int k = 1; k < 3; k++ ) if ( e[ k ] < e[ t ] ) t = k;
-        const float mid = std::min( e[ ( t + 1 ) % 3 ], e[ ( t + 2 ) % 3 ] );
-        if ( mid < 32.0f ) return -1;
-        return e[ t ] <= std::max( 0.35f * mid, 24.0f ) ? t : -1;
+        return ThinAxis( door, 32.0f );
+    }
+
+    std::vector<int> DoorLeafAxes( const std::vector<Door>& doors )
+    {
+        std::vector<int> axes( doors.size(), -1 );
+        std::vector<int> narrow;                 // narrow leaves, waiting for their partner
+        for ( size_t d = 0; d < doors.size(); d++ )
+        {
+            axes[ d ] = DoorLeafAxis( doors[ d ] );
+            if ( axes[ d ] < 0 )
+            {
+                const int t = ThinAxis( doors[ d ], 12.0f );
+                if ( t >= 0 ) narrow.push_back( int( d ) );
+            }
+        }
+        if ( narrow.empty() ) return axes;
+        // Doors that touch a narrow leaf and share its thin axis belong to it (two 24-unit halves of
+        // an elevator's door): their boxes together are the door. A narrow leaf alone is a hatch, a
+        // grate or a window's shutter; it is left as it was.
+        std::vector<int> members, axisOf( doors.size(), -1 );
+        for ( size_t d = 0; d < doors.size(); d++ )
+        {
+            axisOf[ d ] = axes[ d ] >= 0 ? axes[ d ] : ThinAxis( doors[ d ], 12.0f );
+            if ( axisOf[ d ] >= 0 ) members.push_back( int( d ) );
+        }
+        UnionFind uf( doors.size() );
+        for ( size_t i = 0; i < members.size(); i++ )
+            for ( size_t j = i + 1; j < members.size(); j++ )
+            {
+                const Door& a = doors[ size_t( members[ i ] ) ];
+                const Door& b = doors[ size_t( members[ j ] ) ];
+                if ( axisOf[ size_t( members[ i ] ) ] != axisOf[ size_t( members[ j ] ) ] ) continue;
+                if ( Overlap( a.mins, a.maxs, b.mins, b.maxs, 2.0f ) ) uf.Join( members[ i ], members[ j ] );
+            }
+        std::unordered_map<int, std::pair<Vec3, Vec3>> boxes;
+        for ( int d : members )
+        {
+            const int root = uf.Find( d );
+            auto [ it, added ] = boxes.try_emplace( root, Vec3{ 1e30f, 1e30f, 1e30f }, Vec3{ -1e30f, -1e30f, -1e30f } );
+            Vec3& lo = it->second.first;
+            Vec3& hi = it->second.second;
+            lo = { std::min( lo.x, doors[ size_t( d ) ].mins.x ), std::min( lo.y, doors[ size_t( d ) ].mins.y ), std::min( lo.z, doors[ size_t( d ) ].mins.z ) };
+            hi = { std::max( hi.x, doors[ size_t( d ) ].maxs.x ), std::max( hi.y, doors[ size_t( d ) ].maxs.y ), std::max( hi.z, doors[ size_t( d ) ].maxs.z ) };
+        }
+        for ( int d : narrow )
+        {
+            const int t = axisOf[ size_t( d ) ];
+            const auto it = boxes.find( uf.Find( d ) );
+            if ( it == boxes.end() ) continue;
+            const Vec3 s = it->second.second - it->second.first;
+            const float e[ 3 ] = { s.x, s.y, s.z };
+            // The door it makes with its partners, not the leaf alone, must be wide enough.
+            if ( e[ ( t + 1 ) % 3 ] >= 32.0f && e[ ( t + 2 ) % 3 ] >= 32.0f ) axes[ size_t( d ) ] = t;
+        }
+        return axes;
     }
 
     DoorSplitResult SplitRoomsAtDoors( const DoorSplitGrid& g, const std::vector<Door>& doors, const DoorSplitSettings& set,
@@ -143,9 +278,10 @@ namespace pbs::soundmap
 
         // Leaves: thin door boxes inside the grid.
         std::vector<Leaf> leaves;
+        const std::vector<int> axes = DoorLeafAxes( doors );
         for ( size_t d = 0; d < doors.size(); d++ )
         {
-            const int axis = DoorLeafAxis( doors[ d ] );
+            const int axis = axes[ d ];
             if ( axis < 0 ) continue;
             Leaf l;
             l.door = int( d );
@@ -381,20 +517,9 @@ namespace pbs::soundmap
                     renamed[ room ] = ++rooms;
                     count.push_back( 0 );
                 }
-                if ( !renamed.empty() )
+                // The door's cut, from the box of its leaves; rooms that meet across it are linked to it.
+                auto addCut = [ & ]()
                 {
-                    auto rename = [ & ]( uint32_t* w )
-                    {
-                        auto it = renamed.find( *w & kRoom );
-                        if ( it == renamed.end() ) return;
-                        count[ *w & kRoom ]--;
-                        count[ it->second ]++;
-                        *w = ( *w & ~kRoom ) | it->second;
-                    };
-                    for ( uint64_t k : side ) rename( grid.At( k ) );
-                    // The door's wall voxels join the sealed side, so the doorway is on its far face.
-                    for ( uint64_t k : wall ) rename( grid.At( k ) );
-                    result.cuts += uint32_t( renamed.size() );
                     DoorCut cut;
                     cut.axis = axis;
                     cut.cover = std::clamp( cover, 0.0f, 1.0f );
@@ -415,6 +540,29 @@ namespace pbs::soundmap
                         SetAxis( cut.maxs, k, Axis( cut.maxs, k ) + grow );
                     }
                     cuts.push_back( std::move( cut ) );
+                };
+                if ( !renamed.empty() )
+                {
+                    auto rename = [ & ]( uint32_t* w )
+                    {
+                        auto it = renamed.find( *w & kRoom );
+                        if ( it == renamed.end() ) return;
+                        count[ *w & kRoom ]--;
+                        count[ it->second ]++;
+                        *w = ( *w & ~kRoom ) | it->second;
+                    };
+                    for ( uint64_t k : side ) rename( grid.At( k ) );
+                    // The door's wall voxels join the sealed side, so the doorway is on its far face.
+                    for ( uint64_t k : wall ) rename( grid.At( k ) );
+                    result.cuts += uint32_t( renamed.size() );
+                    addCut();
+                }
+                else if ( GiveAway( grid, order, inWall, count, sealed == 1 ? qb : qa, minVoxels ) > 0 )
+                {
+                    // No piece of a room's worth lies beyond the door, but a small one does (the strip of
+                    // corridor an elevator's car took in): it goes to the rooms beside it.
+                    result.cuts++;
+                    addCut();
                 }
             }
             clearSides();

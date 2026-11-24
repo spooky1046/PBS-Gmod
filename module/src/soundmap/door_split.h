@@ -68,6 +68,12 @@ namespace pbs::soundmap
     // 0.35 of its middle side thick (or at most 24 units), its middle side at least 32.
     int DoorLeafAxis( const Door& door );
 
+    // DoorLeafAxis of every door, with leaves narrower than 32 units counted when they belong to a
+    // door of more than one leaf: leaves that touch (within 2 units) and share a thin axis, and
+    // together span at least 32 units in both directions of their plane (an elevator's two 24-unit
+    // halves; toska: 30 of them, whose car had no doorway).
+    std::vector<int> DoorLeafAxes( const std::vector<Door>& doors );
+
     // Splits rooms at shut doors. Labels hold rooms 1..rooms; new rooms take the next ids (at most
     // 65000 in all). Each cut is added to `cuts`.
     DoorSplitResult SplitRoomsAtDoors( const DoorSplitGrid& grid, const std::vector<Door>& doors, const DoorSplitSettings& settings,

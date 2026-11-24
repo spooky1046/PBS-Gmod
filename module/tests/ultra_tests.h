@@ -1091,13 +1091,14 @@ namespace ultra
                 return cubes[ ( x % kBrick ) + kBrick * ( ( y % kBrick ) + kBrick * ( z % kBrick ) ) ] != SoundMap::kCoarseHere;
             };
             int onlyA = 0, onlyU = 0;
+            const std::vector<int> leafAxes = DoorLeafAxes( in.doors );
             for ( size_t i = 0; i < in.doors.size() && i < la.size() && i < lu.size(); i++ )
             {
                 if ( la[ i ] == lu[ i ] ) continue;
                 ( la[ i ] ? onlyA : onlyU )++;
                 const Door& d = in.doors[ i ];
                 const Vec3 c = ( d.mins + d.maxs ) * 0.5f;
-                const int axis = DoorLeafAxis( d );
+                const int axis = i < leafAxes.size() ? leafAxes[ i ] : DoorLeafAxis( d );
                 Vec3 n{ axis == 0 ? 24.0f : 0.0f, axis == 1 ? 24.0f : 0.0f, axis == 2 ? 24.0f : 0.0f };
                 const Portal* closest = nullptr;
                 float best = 1e30f;

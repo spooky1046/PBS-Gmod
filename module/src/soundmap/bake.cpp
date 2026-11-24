@@ -540,10 +540,12 @@ namespace pbs::soundmap
             // part of the corridor, and the door had no doorway to link to: toska, 28 doors).
             std::unordered_set<uint64_t> doorway;
             auto cubeKey = []( int x, int y, int z ) { return ( uint64_t( uint32_t( x ) ) << 42 ) | ( uint64_t( uint32_t( y ) ) << 21 ) | uint64_t( uint32_t( z ) ); };
+            const std::vector<int> leafAxes = rescue ? DoorLeafAxes( in.doors ) : std::vector<int>{};
             if ( rescue )
-                for ( const Door& door : in.doors )
+                for ( size_t di = 0; di < in.doors.size(); di++ )
                 {
-                    if ( DoorLeafAxis( door ) < 0 ) continue;
+                    const Door& door = in.doors[ di ];
+                    if ( leafAxes[ di ] < 0 ) continue;
                     const int x0 = std::max( 0, int( std::floor( ( door.mins.x - v - g.origin.x ) / v ) ) ), x1 = std::min( g.nx - 1, int( std::floor( ( door.maxs.x + v - g.origin.x ) / v ) ) );
                     const int y0 = std::max( 0, int( std::floor( ( door.mins.y - v - g.origin.y ) / v ) ) ), y1 = std::min( g.ny - 1, int( std::floor( ( door.maxs.y + v - g.origin.y ) / v ) ) );
                     const int z0 = std::max( 0, int( std::floor( ( door.mins.z - v - g.origin.z ) / v ) ) ), z1 = std::min( g.nz - 1, int( std::floor( ( door.maxs.z + v - g.origin.z ) / v ) ) );
@@ -1542,9 +1544,11 @@ namespace pbs::soundmap
                 // Cubes in a door's shut leaf (grown half a cube): an opening with a door in it is a
                 // doorway, however wide (an elevator's door across its whole side, round 12).
                 std::unordered_set<uint32_t> doorCubes;
-                for ( const Door& door : in.doors )
+                const std::vector<int> leafAxes = DoorLeafAxes( in.doors );
+                for ( size_t di = 0; di < in.doors.size(); di++ )
                 {
-                    if ( DoorLeafAxis( door ) < 0 ) continue;
+                    const Door& door = in.doors[ di ];
+                    if ( leafAxes[ di ] < 0 ) continue;
                     const Vec3 lo = door.mins - Vec3{ 0.5f * v, 0.5f * v, 0.5f * v }, hi = door.maxs + Vec3{ 0.5f * v, 0.5f * v, 0.5f * v };
                     const int x0 = std::max( 0, int( std::floor( ( lo.x - g.origin.x ) / v ) ) ), x1 = std::min( g.nx - 1, int( std::floor( ( hi.x - g.origin.x ) / v ) ) );
                     const int y0 = std::max( 0, int( std::floor( ( lo.y - g.origin.y ) / v ) ) ), y1 = std::min( g.ny - 1, int( std::floor( ( hi.y - g.origin.y ) / v ) ) );

@@ -912,12 +912,14 @@ namespace pbs::soundmap
         const int margin = int( std::ceil( set.zoneMarginUnits / coarseVoxel - 1e-3f ) );
         // A door at a zone lies wholly in it, with two cells of air on each side: the fine pass cuts at
         // it (or finds it doesn't seal) with the room round it, never across a zone's border.
+        const std::vector<int> leafAxes = DoorLeafAxes( in.doors );
         auto doorRule = [ & ]( ZoneMask& z )
         {
             for ( int round = 0; round < 2; round++ )
-                for ( const Door& door : in.doors )
+                for ( size_t di = 0; di < in.doors.size(); di++ )
                 {
-                    if ( DoorLeafAxis( door ) < 0 ) continue;
+                    const Door& door = in.doors[ di ];
+                    if ( leafAxes[ di ] < 0 ) continue;
                     int c0[ 3 ], c1[ 3 ];
                     const float lo[ 3 ] = { door.mins.x - coarse->origin.x, door.mins.y - coarse->origin.y, door.mins.z - coarse->origin.z };
                     const float hi[ 3 ] = { door.maxs.x - coarse->origin.x, door.maxs.y - coarse->origin.y, door.maxs.z - coarse->origin.z };

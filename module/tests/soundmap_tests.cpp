@@ -4,6 +4,7 @@
 #include "engine/coords.h"
 #include "geometry/world.h"
 #include "soundmap/bake.h"
+#include "soundmap/door_split.h"
 #include "soundmap/propagation.h"
 #include "engine/room_reverb.h"
 #include "engine/engine.h"
@@ -1574,9 +1575,59 @@ namespace
         }
     }
 
+    // A door that seals a room off leaves a small piece of it beyond the door (a strip of corridor an
+    // elevator's car took in, toska): the piece goes to the room beside it, and the door still cuts.
+    void TestDoorGiveAway()
+    {
+        constexpr int nx = 14, ny = 160, nz = 40;
+        std::vector<uint32_t> labels( size_t( nx ) * ny * nz, 0 );
+        auto cell = [ & ]( int x, int y, int z ) -> uint32_t& { return labels[ size_t( x ) + size_t( nx ) * ( size_t( y ) + size_t( ny ) * size_t( z ) ) ]; };
+        // Corridor: x 0..3 (48 units wide), z 0..9, rooms 2 (y < 58) and 3 (y >= 62); the strip y 58..61 and the doorway
+        // through the wall (x 4..5, y 58..61) belong to the car's room 1.
+        for ( int y = 0; y < ny; y++ )
+            for ( int z = 0; z < 10; z++ )
+                for ( int x = 0; x < 4; x++ ) cell( x, y, z ) = y < 58 ? 2 : ( y < 62 ? 1 : 3 );
+        for ( int y = 58; y < 62; y++ )
+            for ( int z = 0; z < 10; z++ )
+                for ( int x = 4; x < 6; x++ ) cell( x, y, z ) = 1;
+        for ( int y = 56; y < 64; y++ )
+            for ( int z = 0; z < 40; z++ )
+                for ( int x = 6; x < 14; x++ ) cell( x, y, z ) = 1;
+        // A big hall at the corridor's end (so the far side never runs out first).
+        for ( int y = 120; y < ny; y++ )
+            for ( int z = 0; z < nz; z++ )
+                for ( int x = 0; x < nx; x++ ) if ( cell( x, y, z ) == 0 ) cell( x, y, z ) = 3;
+        DoorSplitGrid g;
+        g.voxel = 12.0f;
+        g.origin = { 0, 0, 0 };
+        g.nx = nx; g.ny = ny; g.nz = nz;
+        g.label = [ & ]( int x, int y, int z ) -> uint32_t* { return x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz || cell( x, y, z ) == 0 ? nullptr : &cell( x, y, z ); };
+        g.forEach = [ & ]( const std::function<void( uint32_t& )>& visit ) { for ( uint32_t& w : labels ) if ( w ) visit( w ); };
+        std::vector<Door> doors{ Door{ 1, "func_door", { 58, 696, 0 }, { 62, 720, 120 } }, Door{ 2, "func_door", { 58, 720, 0 }, { 62, 744, 120 } } };
+        DoorSplitSettings split;
+        std::vector<DoorCut> cuts;
+        const DoorSplitResult r = SplitRoomsAtDoors( g, doors, split, 3, cuts, nullptr );
+        uint32_t strip1 = 0, corridor2 = 0, car1 = 0;
+        for ( int y = 58; y < 62; y++ ) for ( int z = 0; z < 10; z++ ) for ( int x = 0; x < 4; x++ ) { const uint32_t w = cell( x, y, z ) & 0xFFFFu; if ( w == 1 ) strip1++; if ( w == 2 ) corridor2++; }
+        for ( int y = 56; y < 64; y++ ) for ( int z = 0; z < 40; z++ ) for ( int x = 6; x < 14; x++ ) if ( ( cell( x, y, z ) & 0xFFFFu ) == 1 ) car1++;
+        Check( r.sealed == 1 && r.cuts == 1 && cuts.size() == 1 && cuts[ 0 ].doors.size() == 2 && r.rooms == 3,
+            Fmt( "a pair of lift leaves seals the car off and cuts (%u sealed, %u cuts, %u rooms)", r.sealed, r.cuts, r.rooms ) );
+        Check( strip1 == 0 && corridor2 == 160 && car1 == 2560, Fmt( "the strip of corridor the car took goes to the corridor (%u of 160 to room 2, %u left in room 1, %u of the car still room 1)", corridor2, strip1, car1 ) );
+    }
+
     void TestBigDoors()
     {
         std::puts( "big doors: shut doors split rooms (round 12, stage A)" );
+        {
+            const std::vector<Door> v{
+                Door{ 1, "func_door", { -1, 0, 0 }, { 1, 24, 112 } }, Door{ 2, "func_door", { -1, 24, 0 }, { 1, 48, 112 } },     // a pair of 24: one door, 48 x 112
+                Door{ 3, "func_door", { 199, 0, 0 }, { 201, 24, 112 } },                                                        // alone: a grate or shutter
+                Door{ 4, "func_door", { 299, 0, 0 }, { 301, 24, 112 } }, Door{ 5, "func_door", { 299, 60, 0 }, { 301, 84, 112 } },   // not touching
+                Door{ 6, "func_door", { -1, 400, 0 }, { 1, 480, 112 } } };                                                      // wide: as before
+            const std::vector<int> a = DoorLeafAxes( v );
+            Check( a.size() == 6 && a[ 0 ] == 0 && a[ 1 ] == 0 && a[ 2 ] == -1 && a[ 3 ] == -1 && a[ 4 ] == -1 && a[ 5 ] == 0,
+                Fmt( "a pair of 24-wide leaves is a door (%d %d), a lone one and two apart are not (%d %d %d)", a[ 0 ], a[ 1 ], a[ 2 ], a[ 3 ], a[ 4 ] ) );
+        }
         const Vec3 outside{ -600, 160, 64 };
         for ( int mode = 0; mode < 2; mode++ )
         {
@@ -1682,6 +1733,19 @@ namespace
                 }
                 Check( d.ok && d.inside != d.outside && d.doorway && d.doorway->doors.size() == 2 && ( !beta4 || d.doorway->doorCover > 0.99f ) && d.openToShut >= 15.0 && half > 1.5 && half < 4.5,
                     Fmt( "%s: double doors seal together: %zu leaves linked, both shut %.1f dB, one open %.1f dB down (half the opening)", how, d.doorway ? d.doorway->doors.size() : size_t( 0 ), d.openToShut, half ) );
+            }
+            {
+                // A lift: a small car behind an opening nearly as wide as the car, shut by two leaves each
+                // narrower than 32 (toska's elevators; DoorLeafAxes counts them as one door).
+                Scene s;
+                DoorYard( s, 1200, 640 );
+                DoorBuilding( s, 96, 96, 128, 24, 72, 108 );
+                DoorBake d;
+                BakeDoorScene( s, d, { 48, 48, 64 }, { -400, 48, 64 },
+                    { Door{ 11, "func_door", { -9, 24, 0 }, { -7, 48, 108 } }, Door{ 12, "func_door", { -9, 48, 0 }, { -7, 72, 108 } } }, beta4 );
+                Check( d.ok && d.inside >= 0 && d.inside != d.outside && d.doorway && d.doorway->doors.size() == 2 && d.openToShut >= 10.0,
+                    Fmt( "%s: a lift's two narrow leaves: the car is its own room (%d, yard %d), both leaves linked (%zu), shut %.1f dB quieter outside",
+                         how, d.inside, d.outside, d.doorway ? d.doorway->doors.size() : size_t( 0 ), d.openToShut ) );
             }
             {
                 // Must not cut: a garage with a second way out (an open archway at the back), and a gate in
@@ -2512,6 +2576,7 @@ int main( int argc, char** argv )
         TestHallwaySpace();
         TestBakeScenes();
         TestDoorLinking();
+        TestDoorGiveAway();
         TestBigDoors();
         TestSkybox();
         TestBakeLadder();
@@ -2571,6 +2636,7 @@ int main( int argc, char** argv )
     TestHallwaySpace();
     TestBakeScenes();
     TestDoorLinking();
+    TestDoorGiveAway();
     TestBigDoors();
     TestSkybox();
     TestBakeLadder();
