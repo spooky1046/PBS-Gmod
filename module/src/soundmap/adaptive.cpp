@@ -511,13 +511,17 @@ namespace pbs::soundmap
             // a zone seed alone: a pocket the coarse cubes leaked into (a wall in a coarse cube's outer
             // eighth doesn't count, bake.cpp Rasterize) that is sealed at the fine size. A uniform bake at that size
             // never reaches it, so it is left out (round 13: 6 of toska's 9 sealed rooms, 6-43 m3).
+            // A room only props or brush entities seeded (not people) is as good as no room while it is
+            // this small: a cavity under terrain, or a gap beside a brush, that holds a prop's origin (gm_boreas
+            // at 12/36: 30 of 35 sealed rooms are under 5 m3).
+            constexpr float kPocketSeedM3 = 12.0f;
             std::vector<char> pocket( nF, 0 );
             {
-                std::vector<char> linked( nF, 0 );
+                std::vector<char> linked( nF, 0 ), seeded( nF, 0 );
                 for ( const Portal& p : fine.portals )
                     for ( int r : { p.a, p.b } ) if ( r >= 0 && size_t( r ) < nF ) linked[ size_t( r ) ] = 1;
                 for ( const auto& [ key, faces ] : contact ) { (void)faces; linked[ size_t( key >> 32 ) ] = 1; }
-                auto seededAt = [ & ]( Vec3 p )   // the room a seed floods, as FloodAir places it (bake.cpp)
+                auto seededAt = [ & ]( Vec3 p, std::vector<char>& mark )   // the room a seed floods, as FloodAir places it (bake.cpp)
                 {
                     const float v = fine.voxel;
                     const int sx = int( std::floor( ( p.x - fine.origin.x ) / v ) ), sy = int( std::floor( ( p.y - fine.origin.y ) / v ) ), sz = int( std::floor( ( p.z - fine.origin.z ) / v ) );
@@ -527,12 +531,12 @@ namespace pbs::soundmap
                                 for ( int dx = -r; dx <= r; dx++ )
                                 {
                                     const uint16_t id = fine.VoxelRegion( sx + dx, sy + dy, sz + dz );
-                                    if ( id > 0 && size_t( id ) <= nF ) { linked[ size_t( id - 1 ) ] = 1; return; }
+                                    if ( id > 0 && size_t( id ) <= nF ) { mark[ size_t( id - 1 ) ] = 1; return; }
                                 }
                 };
-                for ( const Vec3& p : in.people ) seededAt( p );
-                for ( const Vec3& p : in.seeds ) seededAt( p );
-                for ( size_t a = 0; a < nF; a++ ) pocket[ a ] = !linked[ a ];
+                for ( const Vec3& p : in.people ) seededAt( p, linked );
+                for ( const Vec3& p : in.seeds ) seededAt( p, seeded );
+                for ( size_t a = 0; a < nF; a++ ) pocket[ a ] = !linked[ a ] && ( !seeded[ a ] || fine.regions[ a ].volume < kPocketSeedM3 );
             }
 
             // 4. The rooms: the fine pass's first, in order, then the coarse rooms with air out of the zones.

@@ -308,6 +308,19 @@ namespace ultra
                 m.regions.size(), Sealed( m ) );
             Check( ok && box < 0 && Sealed( m ) == Sealed( a ) && A >= 0 && DoorPortal( m, 1 ) && DoorPortal( m, 2 ),
                 Fmt( "a pocket only the coarse cubes reach is left out: no room in it (%d), no sealed room more (%d against %d)", box, Sealed( m ), Sealed( a ) ) );
+
+            // A prop's origin in it is a seed, not a place to be: still left out at this size (6 m3, under
+            // kPocketSeedM3). With a person in it, it is a room (a closet, say), sealed or not.
+            pf.seeds.push_back( inside );
+            SoundMap withProp;
+            const bool okP = BakeField( pf, withProp, ultra, 0, error );
+            const int boxP = okP ? withProp.RegionAt( inside, 0 ) : -2;
+            Check( okP && boxP < 0 && Sealed( withProp ) == Sealed( a ), Fmt( "  ... a prop in it doesn't make it a room (%d, %d sealed against %d)", boxP, Sealed( withProp ), Sealed( a ) ) );
+            pf.people.push_back( inside );
+            SoundMap withPerson;
+            const bool okQ = BakeField( pf, withPerson, ultra, 0, error );
+            const int boxQ = okQ ? withPerson.RegionAt( inside, 0 ) : -2;
+            Check( okQ && boxQ >= 0, Fmt( "  ... a person in it does (room %d)", boxQ ) );
         }
 
         // No roof anywhere: the coarse bake alone.
