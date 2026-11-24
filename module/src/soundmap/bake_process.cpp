@@ -570,10 +570,13 @@ namespace pbs::soundmap
     {
         // The bake's own quick count (bake.h EstimateAir: its flood at twice the cube size), for
         // 16-unit cubes (a flood at 32: about 5 M cubes on gm_construct), coarser while the flood
-        // would pass 6 M cubes (about 200 MB).
+        // would pass 6 M cubes (about 200 MB; 16 M at 16 units when Ultra's zones are counted).
         for ( float voxel = 16.0f; voxel <= 256.0f; voxel *= 2.0f )
         {
-            const AirEstimate e = EstimateAir( in, voxel, 6000000, zoneAir != nullptr );
+            // Ultra's zones are counted too, and their count is much coarser at twice the size (round 13:
+            // toska's 1.2 M zone cubes at 32, 2.3 times too many for its 8-unit cubes, 0.5 s): at 16 a few more
+            // cells are worth the 300 MB they take.
+            const AirEstimate e = EstimateAir( in, voxel, zoneAir && voxel <= 16.0f ? 16000000 : 6000000, zoneAir != nullptr );
             if ( !e.error.empty() ) { error = e.error; return false; }
             if ( !e.complete ) continue;
             air = e.airVoxels;

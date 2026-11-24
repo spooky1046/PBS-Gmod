@@ -219,11 +219,20 @@ namespace bakeprocess
         }
 
         // Damaged packed files never load wrong data (the checks behind them are those of the raw file).
+        // The map without its timings: they are packed too, and differ from run to run.
+        std::vector<uint8_t> steady;
+        {
+            SoundMap s = m;
+            s.stats.seconds = 0.0;
+            for ( double& t : s.stats.phaseSeconds ) t = 0.0;
+            s.stats.peakBytes = s.stats.processPeakBytes = 0;
+            s.Pack( steady );
+        }
         std::mt19937 rng( 12 );
         int loaded = 0;
         for ( int round = 0; round < 400; round++ )
         {
-            std::vector<uint8_t> b = packed;
+            std::vector<uint8_t> b = steady;
             b[ rng() % b.size() ] = uint8_t( rng() );
             SoundMap x;
             std::string e;
