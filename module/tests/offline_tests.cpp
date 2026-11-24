@@ -1165,7 +1165,7 @@ static void TestPathing( Rig& rig )
     refl.Shutdown();
     wchar_t tempDir[ MAX_PATH ];
     GetTempPathW( MAX_PATH, tempDir );
-    const std::wstring cachePath = std::wstring( tempDir ) + L"pbs_pathing_test";   // prefix: + _<tile>.dat
+    const std::wstring cachePath = std::wstring( tempDir ) + L"pbs_pathing_test_" + std::to_wstring( GetCurrentProcessId() );   // prefix: + _<tile>.dat (per process: another run at once)
     auto deleteTiles = [ & ]()
     {
         WIN32_FIND_DATAW fd;
@@ -1843,7 +1843,7 @@ static void TestCacheFiles()
     std::printf( "cache files\n" );
     wchar_t tempDir[ MAX_PATH ];
     GetTempPathW( MAX_PATH, tempDir );
-    const std::wstring path = std::wstring( tempDir ) + L"pbs_cache_test.dat";
+    const std::wstring path = std::wstring( tempDir ) + L"pbs_cache_test_" + std::to_wstring( GetCurrentProcessId() ) + L".dat";   // per process: another run at once
     DeleteFileW( path.c_str() );
     DeleteFileW( ( path + L".tmp" ).c_str() );
 

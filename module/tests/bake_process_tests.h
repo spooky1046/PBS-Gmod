@@ -30,9 +30,32 @@ namespace bakeprocess
     {
         wchar_t temp[ MAX_PATH ] = {};
         GetTempPathW( MAX_PATH, temp );
-        std::wstring dir = std::wstring( temp ) + L"pbs_r12_bake_tests\\";
-        CreateDirectoryW( dir.c_str(), nullptr );
-        return dir;
+        // A folder of its own per process (a second test run at the same time, such as another session's,
+        // must not touch this one's job and status files); removed when the process ends.
+        struct Folder
+        {
+            std::wstring dir;
+            ~Folder()
+            {
+                if ( dir.empty() ) return;
+                WIN32_FIND_DATAW fd;
+                HANDLE f = FindFirstFileW( ( dir + L"*" ).c_str(), &fd );
+                if ( f != INVALID_HANDLE_VALUE )
+                {
+                    do { if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) ) DeleteFileW( ( dir + fd.cFileName ).c_str() ); } while ( FindNextFileW( f, &fd ) );
+                    FindClose( f );
+                }
+                RemoveDirectoryW( dir.substr( 0, dir.size() - 1 ).c_str() );
+            }
+        };
+        static Folder folder;
+        if ( folder.dir.empty() )
+        {
+            std::wstring dir = std::wstring( temp ) + L"pbs_r12_bake_tests_" + std::to_wstring( GetCurrentProcessId() ) + L"\\";
+            CreateDirectoryW( dir.c_str(), nullptr );
+            folder.dir = dir;
+        }
+        return folder.dir;
     }
 
     // The beta4 writer (kFormatVersion 2), from the public grid: a file such as beta4 saved.
