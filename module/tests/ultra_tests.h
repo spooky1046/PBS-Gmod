@@ -1149,7 +1149,30 @@ namespace ultra
         std::printf( " phases %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.2f s; %u door cuts, %u areaportals, %u ducts, %u indoor rooms, %llu rescued cubes\n", m.stats.phaseSeconds[ 0 ],
             m.stats.phaseSeconds[ 1 ], m.stats.phaseSeconds[ 2 ], m.stats.phaseSeconds[ 3 ], m.stats.phaseSeconds[ 4 ], m.stats.phaseSeconds[ 5 ], m.stats.phaseSeconds[ 6 ],
             m.stats.phaseSeconds[ 7 ], m.stats.doorCuts, m.stats.areaportals, m.stats.ducts, m.stats.indoorRooms, (unsigned long long)m.stats.rescuedVoxels );
-        // "list": the rooms without a doorway (where they are, how big, fine or coarse there).
+        // "list": the doors not linked to a doorway (their box, the rooms on both sides, the nearest
+        // portal), then the rooms without one.
+        if ( list )
+        {
+            std::vector<char> linked( m.doors.size(), 0 );
+            for ( const Portal& p : m.portals ) for ( int d : p.doors ) if ( d >= 0 && size_t( d ) < linked.size() ) linked[ size_t( d ) ] = 1;
+            const std::vector<int> axes = DoorLeafAxes( m.doors );
+            for ( size_t d = 0; d < m.doors.size(); d++ )
+            {
+                if ( linked[ d ] ) continue;
+                const Door& door = m.doors[ d ];
+                const Vec3 c = ( door.mins + door.maxs ) * 0.5f;
+                const int axis = d < axes.size() ? axes[ d ] : -1;
+                const Vec3 n{ axis == 0 ? 32.0f : 0.0f, axis == 1 ? 32.0f : 0.0f, axis == 2 ? 32.0f : 0.0f };
+                const Portal* closest = nullptr;
+                float best = 1e30f;
+                for ( const Portal& p : m.portals ) { const Vec3 dd = p.center - c; const float dist = Dot( dd, dd ); if ( dist < best ) { best = dist; closest = &p; } }
+                std::printf( "  unlinked door %d %s %.0f x %.0f x %.0f at (%.0f, %.0f, %.0f) axis %d: rooms %d | %d; nearest portal %.0f away, %.0f x %.0f, normal (%.1f %.1f %.1f)\n",
+                    door.entIndex, door.classname.c_str(), door.maxs.x - door.mins.x, door.maxs.y - door.mins.y, door.maxs.z - door.mins.z, c.x, c.y, c.z, axis,
+                    axis >= 0 ? m.RegionAt( c - n ) : -2, axis >= 0 ? m.RegionAt( c + n ) : -2, std::sqrt( best ), closest ? closest->width : 0.0f, closest ? closest->height : 0.0f,
+                    closest ? closest->normal.x : 0.0f, closest ? closest->normal.y : 0.0f, closest ? closest->normal.z : 0.0f );
+            }
+        }
+        // ... the rooms without a doorway (where they are, how big, fine or coarse there).
         if ( list )
             for ( size_t r = 0; r < m.regions.size(); r++ )
             {
