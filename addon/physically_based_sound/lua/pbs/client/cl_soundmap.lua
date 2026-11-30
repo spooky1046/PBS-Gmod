@@ -105,10 +105,18 @@ local function MaxAir( L, free )
 	return cap
 end
 
+-- Why there is no module to bake or load with, in words a player can act on (cl_loader.lua): "no
+-- module" alone left a friend who started the 32-bit game, or skipped the installer, guessing.
+local function NoModule()
+	local why = PBS.LoadErrorMessage and PBS.LoadErrorMessage()
+	return why or "Physically Based Sound's module isn't loaded. Type pbs_status in the console to see why."
+end
+SoundMap.NoModule = NoModule
+
 -- Bakes the map at a quality level (default: the setting) now. While it runs, the map in use (if
 -- any) keeps working; the new one replaces it when ready.
 function SoundMap.Bake( q )
-	if ( !PBS.module or !PBS.module.SoundMapBake ) then return false, "no module" end
+	if ( !PBS.module or !PBS.module.SoundMapBake ) then return false, NoModule() end
 	if ( !SoundMap.serverDoors ) then return false, "the server hasn't sent the map's doors yet" end
 	q = math.Clamp( math.floor( q or cv.quality:GetInt() ), 0, 3 )
 	local L = SoundMap.LEVELS[ q ]
@@ -142,7 +150,7 @@ end
 -- stale ) once it is in use or failed. One load at a time: asked again meanwhile, it loads again
 -- after (the door list came in the meantime).
 function SoundMap.Load( done )
-	if ( !PBS.module or !PBS.module.SoundMapLoad ) then if ( done ) then done( false, "no module" ) end return false, "no module" end
+	if ( !PBS.module or !PBS.module.SoundMapLoad ) then local why = NoModule() if ( done ) then done( false, why ) end return false, why end
 	local l = SoundMap.loading
 	if ( l ) then
 		l.again = true
