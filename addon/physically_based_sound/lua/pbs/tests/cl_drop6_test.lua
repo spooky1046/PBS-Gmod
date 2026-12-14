@@ -85,10 +85,10 @@ local function Run()
 		for _, child in ipairs( f:GetChildren() ) do if ( child.GetItems ) then tabs = #child:GetItems() end end
 	end
 	local before = PBS.Settings.CurrentPreset()
-	PBS.Settings.ApplyPreset( "Low" )
+	PBS.Settings.ApplyPreset( "Light" )
 	Wait( 0.3 )
 	local low = PBS.Settings.CurrentPreset()
-	PBS.Settings.ApplyPreset( before == "Custom" and "High" or before )
+	PBS.Settings.ApplyPreset( before == "Custom" and "Detailed" or before )
 	Wait( 0.3 )
 	Write( { kind = "settings", open = IsValid( f ), tabs = tabs, presetBefore = before, afterLow = low, restored = PBS.Settings.CurrentPreset(),
 		key = GetConVar( "pbs_menu_key" ):GetInt(), keyName = input.GetKeyName( GetConVar( "pbs_menu_key" ):GetInt() ) } )

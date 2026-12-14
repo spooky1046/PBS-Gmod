@@ -68,6 +68,47 @@ namespace pbs
             float t0, t1;
             int material;
         };
+
+        // Whether the segment a-b passes through the box (slabs), to skip a moving object's own tests
+        // when a ray misses it: most are nowhere near a given ray (round 14: 120 props made a clear
+        // line 80 times dearer).
+        bool SegmentMeetsBox( Vec3 a, Vec3 b, Vec3 mins, Vec3 maxs )
+        {
+            float t0 = 0.0f, t1 = 1.0f;
+            const float o[ 3 ] = { a.x, a.y, a.z }, d[ 3 ] = { b.x - a.x, b.y - a.y, b.z - a.z };
+            const float lo[ 3 ] = { mins.x, mins.y, mins.z }, hi[ 3 ] = { maxs.x, maxs.y, maxs.z };
+            for ( int i = 0; i < 3; i++ )
+            {
+                if ( std::fabs( d[ i ] ) < 1e-12f )
+                {
+                    if ( o[ i ] < lo[ i ] || o[ i ] > hi[ i ] ) return false;
+                    continue;
+                }
+                const float inv = 1.0f / d[ i ];
+                float ta = ( lo[ i ] - o[ i ] ) * inv, tb = ( hi[ i ] - o[ i ] ) * inv;
+                if ( ta > tb ) std::swap( ta, tb );
+                t0 = std::max( t0, ta );
+                t1 = std::min( t1, tb );
+                if ( t0 > t1 ) return false;
+            }
+            return true;
+        }
+    }
+
+    void Occlusion::Place( Object& o, const geo::Transform& transform )
+    {
+        o.transform = transform;
+        // The 8 corners of its own box placed, a unit wider than that (rounding in the transforms).
+        o.mins = { 1e30f, 1e30f, 1e30f };
+        o.maxs = { -1e30f, -1e30f, -1e30f };
+        for ( int c = 0; c < 8; c++ )
+        {
+            const Vec3 w = transform.Apply( { ( c & 1 ) ? o.localMaxs.x : o.localMins.x, ( c & 2 ) ? o.localMaxs.y : o.localMins.y, ( c & 4 ) ? o.localMaxs.z : o.localMins.z } );
+            o.mins = { std::min( o.mins.x, w.x ), std::min( o.mins.y, w.y ), std::min( o.mins.z, w.z ) };
+            o.maxs = { std::max( o.maxs.x, w.x ), std::max( o.maxs.y, w.y ), std::max( o.maxs.z, w.z ) };
+        }
+        o.mins = o.mins - Vec3{ 1.0f, 1.0f, 1.0f };
+        o.maxs = o.maxs + Vec3{ 1.0f, 1.0f, 1.0f };
     }
 
     void MaterialTransmission( const AcousticMaterial& m, float metres, float out[ 3 ] )
@@ -172,6 +213,7 @@ namespace pbs
         m_world = std::move( world );
         m_materials = std::make_shared<const std::vector<AcousticMaterial>>( std::move( materials ) );
         m_objects = std::make_shared<const std::unordered_map<int, Object>>();
+        m_moved.clear();
         for ( auto& s : m_slots ) s.valid = false;
         m_worldFlag = m_world != nullptr;
     }
@@ -181,6 +223,7 @@ namespace pbs
         std::lock_guard<std::mutex> lock( m_mutex );
         m_world.reset();
         m_objects.reset();
+        m_moved.clear();
         for ( auto& s : m_slots ) s.valid = false;
         m_worldFlag = false;
     }
@@ -231,10 +274,18 @@ namespace pbs
     {
         std::lock_guard<std::mutex> lock( m_mutex );
         if ( !m_world || model <= 0 || model >= int( m_world->models.size() ) || m_world->models[ size_t( model ) ].solids.empty() ) return;
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( m_objects ? *m_objects : std::unordered_map<int, Object>{} );
+        const auto current = Objects();
+        auto objects = std::make_shared<std::unordered_map<int, Object>>( current ? *current : std::unordered_map<int, Object>{} );
         Object o;
         o.model = model;
-        o.transform = transform;
+        o.localMins = { 1e30f, 1e30f, 1e30f };
+        o.localMaxs = { -1e30f, -1e30f, -1e30f };
+        for ( const geo::ConvexSolid& solid : m_world->models[ size_t( model ) ].solids )
+        {
+            o.localMins = { std::min( o.localMins.x, solid.mins.x ), std::min( o.localMins.y, solid.mins.y ), std::min( o.localMins.z, solid.mins.z ) };
+            o.localMaxs = { std::max( o.localMaxs.x, solid.maxs.x ), std::max( o.localMaxs.y, solid.maxs.y ), std::max( o.localMaxs.z, solid.maxs.z ) };
+        }
+        Place( o, transform );
         ( *objects )[ key ] = o;
         m_objects = objects;
     }
@@ -249,16 +300,25 @@ namespace pbs
         }
         if ( g->solids.empty() ) return;
         std::vector<Vec3> mins, maxs;
-        for ( const auto& s : g->solids ) { mins.push_back( s.mins ); maxs.push_back( s.maxs ); }
+        Object o;
+        o.localMins = { 1e30f, 1e30f, 1e30f };
+        o.localMaxs = { -1e30f, -1e30f, -1e30f };
+        for ( const auto& s : g->solids )
+        {
+            mins.push_back( s.mins );
+            maxs.push_back( s.maxs );
+            o.localMins = { std::min( o.localMins.x, s.mins.x ), std::min( o.localMins.y, s.mins.y ), std::min( o.localMins.z, s.mins.z ) };
+            o.localMaxs = { std::max( o.localMaxs.x, s.maxs.x ), std::max( o.localMaxs.y, s.maxs.y ), std::max( o.localMaxs.z, s.maxs.z ) };
+        }
         g->bvh.Build( mins, maxs );
+        o.hulls = g;
+        o.material = material;
+        Place( o, transform );
 
         std::lock_guard<std::mutex> lock( m_mutex );
         if ( !m_world ) return;
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( m_objects ? *m_objects : std::unordered_map<int, Object>{} );
-        Object o;
-        o.hulls = g;
-        o.material = material;
-        o.transform = transform;
+        const auto current = Objects();
+        auto objects = std::make_shared<std::unordered_map<int, Object>>( current ? *current : std::unordered_map<int, Object>{} );
         ( *objects )[ key ] = o;
         m_objects = objects;
     }
@@ -266,27 +326,38 @@ namespace pbs
     void Occlusion::MoveObject( int key, const geo::Transform& transform )
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        if ( !m_objects ) return;
-        const auto it = m_objects->find( key );
-        if ( it == m_objects->end() ) return;
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( *m_objects );
-        ( *objects )[ key ].transform = transform;
-        m_objects = objects;
+        if ( !m_objects || !m_objects->count( key ) ) return;
+        m_moved[ key ] = transform;   // folded in by the next reader (Objects)
     }
 
     void Occlusion::RemoveObject( int key )
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        if ( !m_objects || !m_objects->count( key ) ) return;
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( *m_objects );
+        const auto current = Objects();
+        if ( !current || !current->count( key ) ) return;
+        auto objects = std::make_shared<std::unordered_map<int, Object>>( *current );
         objects->erase( key );
         m_objects = objects;
+    }
+
+    std::shared_ptr<const std::unordered_map<int, Occlusion::Object>> Occlusion::Objects() const
+    {
+        if ( m_moved.empty() ) return m_objects;
+        if ( m_objects )
+        {
+            auto objects = std::make_shared<std::unordered_map<int, Object>>( *m_objects );
+            for ( const auto& [ key, transform ] : m_moved )
+                if ( const auto it = objects->find( key ); it != objects->end() ) Place( it->second, transform );
+            m_objects = objects;
+        }
+        m_moved.clear();
+        return m_objects;
     }
 
     Occlusion::Snapshot Occlusion::Take() const
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        return { m_world, m_materials, m_objects, m_settings, m_grateMaterial };
+        return { m_world, m_materials, Objects(), m_settings, m_grateMaterial };
     }
 
     // 1 when nothing blocks the segment, 0 when something does.
@@ -298,7 +369,7 @@ namespace pbs
             for ( const auto& [ key, o ] : *s.objects )
             {
                 const geo::ModelGeometry* g = o.model > 0 ? &s.world->models[ size_t( o.model ) ] : o.hulls.get();
-                if ( !g ) continue;
+                if ( !g || !SegmentMeetsBox( a, b, o.mins, o.maxs ) ) continue;
                 const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
                 bool blocked = false;
                 g->bvh.Query( la, lb, [ & ]( int i )
@@ -336,7 +407,7 @@ namespace pbs
             for ( const auto& [ key, o ] : *s.objects )
             {
                 const geo::ModelGeometry* g = o.model > 0 ? &w.models[ size_t( o.model ) ] : o.hulls.get();
-                if ( !g ) continue;
+                if ( !g || !SegmentMeetsBox( a, b, o.mins, o.maxs ) ) continue;
                 const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
                 g->bvh.Query( la, lb, [ & ]( int i )
                 {
@@ -522,7 +593,7 @@ namespace pbs
             for ( const auto& [ key, o ] : *s.objects )
             {
                 const geo::ModelGeometry* g = o.model > 0 ? &s.world->models[ size_t( o.model ) ] : o.hulls.get();
-                if ( !g ) continue;
+                if ( !g || !SegmentMeetsBox( listener, source, o.mins, o.maxs ) ) continue;
                 const Vec3 la = o.transform.ApplyInverse( listener ), lb = o.transform.ApplyInverse( source );
                 g->bvh.Query( la, lb, [ & ]( int i )
                 {
@@ -819,8 +890,12 @@ namespace pbs
 
     bool Occlusion::InWater( Vec3 p ) const
     {
-        const Snapshot s = Take();
-        return s.world && s.world->InWater( p );
+        std::shared_ptr<const geo::World> world;   // the world alone: no need to fold the moves in
+        {
+            std::lock_guard<std::mutex> lock( m_mutex );
+            world = m_world;
+        }
+        return world && world->InWater( p );
     }
 
     DirectPath Occlusion::Compute( Vec3 listener, Vec3 source ) const
@@ -907,6 +982,8 @@ namespace pbs
         Vec3 nearFrom{ 1e9f, 1e9f, 1e9f };
         auto nearTime = std::chrono::steady_clock::now();
         uint64_t pass = 0;
+        std::vector<size_t> order, late;     // a pass's sounds in turn; those started during it
+        std::vector<bool> done;
         for ( ;; )
         {
             Snapshot s;
@@ -917,7 +994,7 @@ namespace pbs
                 m_cv.wait_for( lock, wait, [ this ] { return m_stop || m_newSource; } );
                 m_newSource = false;
                 if ( m_stop ) return;
-                s = { m_world, m_materials, m_objects, m_settings, m_grateMaterial, m_soundMap, m_doorOpen, m_builtPropagator };
+                s = { m_world, m_materials, Objects(), m_settings, m_grateMaterial, m_soundMap, m_doorOpen, m_builtPropagator };
                 listener = m_listener;
                 inputs = m_inputs;
             }
@@ -950,12 +1027,9 @@ namespace pbs
                 nearFrom = listener;
                 nearTime = t0;
             }
-            int active = 0;
-            for ( size_t i = 0; i < inputs.size(); i++ )
+            auto run = [ & ]( size_t i )
             {
                 const SourceInput& in = inputs[ i ];
-                if ( !in.active ) continue;
-                active++;
                 soundmap::Propagation prop;
                 SourceHold& held = sourceHold[ i ];
                 if ( held.generation != in.generation ) held = SourceHold{ in.generation };   // a new sound
@@ -1005,11 +1079,36 @@ namespace pbs
                     ps.sequence.store( sequence + 2, std::memory_order_release );
                 }
                 m_updates++;
+            };
+            // New sounds first, then the others (round 14): a sound started in another room waits
+            // for its first travel through the rooms from here (Engine::Play no longer works it out),
+            // and one that starts while the pass runs is taken in after the sound at hand, not after
+            // the whole pass. The order changes nothing else: each sound's result is its own.
+            order.clear();
+            for ( int fresh = 1; fresh >= 0; fresh-- )
+                for ( size_t i = 0; i < inputs.size(); i++ )
+                    if ( inputs[ i ].active && ( sourceHold[ i ].generation != inputs[ i ].generation ) == bool( fresh ) ) order.push_back( i );
+            done.assign( inputs.size(), false );
+            for ( size_t k = 0; k < order.size(); k++ )
+            {
+                if ( m_newSource.load( std::memory_order_relaxed ) )
+                {
+                    late.clear();
+                    {
+                        std::lock_guard<std::mutex> lock( m_mutex );
+                        m_newSource = false;
+                        for ( size_t i = 0; i < inputs.size() && i < m_inputs.size(); i++ )
+                            if ( m_inputs[ i ].active && m_inputs[ i ].generation != inputs[ i ].generation ) { inputs[ i ] = m_inputs[ i ]; late.push_back( i ); }
+                    }
+                    for ( size_t i : late ) { run( i ); done[ i ] = true; }
+                }
+                if ( !done[ order[ k ] ] ) run( order[ k ] );
+                done[ order[ k ] ] = true;
             }
             const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
             m_lastPassMs = ms;
             if ( ms > m_maxPassMs.load() ) m_maxPassMs = ms;
-            m_active = active;
+            m_active = int( std::count( done.begin(), done.end(), true ) );   // a sound replaced mid-pass counts once
         }
     }
 }

@@ -37,21 +37,21 @@ local cv = {
 -- a bit much"); the settings window's reverb strength goes from there.
 local REVERB_TRIM = 0.7
 
--- Settings version 3: test builds saved earlier reverb defaults (16 bounces cut the tail
--- short); put the map and reverb settings back to their defaults once.
+-- The saved settings' version, brought up to the latest in one go, each step in turn. Round 14:
+-- a fresh install (version 0) went only to 3 here, so the steps for 5 and 6 ran on the second
+-- launch and put back pathing and the speed of sound the player had switched off in the first.
 local version = GetConVar( "pbs_settings_version" )
-if ( version and version:GetInt() < 3 ) then
-	for _, c in pairs( cv ) do c:Revert() end
-	RunConsoleCommand( "pbs_settings_version", "3" )
-else
-	-- Version 4: the reverb window went from 2 to 3 s (far echoes on big maps were cut off).
-	if ( version and version:GetInt() < 4 and cv.reverbDuration:GetFloat() == 2 ) then RunConsoleCommand( "pbs_reverb_duration", "3" ) end
-	-- Version 5: baked sound around corners is on by default (round 8 answer 3b).
-	if ( version and version:GetInt() < 5 ) then RunConsoleCommand( "pbs_pathing", "1" ) end
-	-- Version 6: speed of sound on for far loud sounds by default (round 8, answer 20b).
-	if ( version and version:GetInt() < 6 and GetConVar( "pbs_speed_of_sound" ) and GetConVar( "pbs_speed_of_sound" ):GetInt() == 0 ) then RunConsoleCommand( "pbs_speed_of_sound", "1" ) end
-	if ( version and version:GetInt() < 6 ) then RunConsoleCommand( "pbs_settings_version", "6" ) end
-end
+local savedVersion = version and version:GetInt() or 6
+-- Version 3: test builds saved earlier reverb defaults (16 bounces cut the tail short); put the
+-- map and reverb settings back to their defaults once.
+if ( savedVersion < 3 ) then for _, c in pairs( cv ) do c:Revert() end end
+-- Version 4: the reverb window went from 2 to 3 s (far echoes on big maps were cut off).
+if ( savedVersion < 4 and cv.reverbDuration:GetFloat() == 2 ) then RunConsoleCommand( "pbs_reverb_duration", "3" ) end
+-- Version 5: baked sound around corners is on by default (round 8 answer 3b).
+if ( savedVersion < 5 ) then RunConsoleCommand( "pbs_pathing", "1" ) end
+-- Version 6: speed of sound on for far loud sounds by default (round 8, answer 20b).
+if ( savedVersion < 6 and GetConVar( "pbs_speed_of_sound" ) and GetConVar( "pbs_speed_of_sound" ):GetInt() == 0 ) then RunConsoleCommand( "pbs_speed_of_sound", "1" ) end
+if ( savedVersion < 6 ) then RunConsoleCommand( "pbs_settings_version", "6" ) end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
 local PROP_BUDGET = 4                 -- prop models measured per frame
@@ -430,12 +430,13 @@ end )
 
 -- Moving objects are looked at 20 times a second each (spread over the frames) and sent when
 -- they moved by more than half a unit or turned by more than half a degree. Asleep physics
--- objects are skipped (each look makes a little Lua garbage: a position and an angle).
+-- objects are skipped (each look makes a little Lua garbage: a position and an angle). The time
+-- is tested first: an object not due this frame costs no call (round 14).
 PBS.Hook( "Think", "pbs_map_objects", function()
 	local now = SysTime()
 	for index, o in pairs( Map.objects ) do
 		local ent = o.ent
-		if ( IsValid( ent ) and now >= ( o.next or 0 ) ) then
+		if ( now >= ( o.next or 0 ) and IsValid( ent ) ) then
 			o.next = now + 0.05
 			local phys = ent:GetMoveType() == MOVETYPE_VPHYSICS and ent:GetPhysicsObject()
 			if ( !( phys and IsValid( phys ) and phys:IsAsleep() and o.sent ) ) then

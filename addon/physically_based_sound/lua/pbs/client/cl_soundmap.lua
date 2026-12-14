@@ -284,6 +284,15 @@ end )
 -- coarser, the first within 90 %. The fine pass also floods what the coarse cubes closed: 1.15 times
 -- the zone air.
 local ZONE_SLACK = 1.15
+-- Ultra's fine pass in memory (round 14, module bake_process.h BakeRates): a cube costs FINE_BYTES times
+-- a plain pass's (its zones' edges cut bricks: 42 bytes a cube against 36 in the coarse pass on
+-- gm_construct, 32 against 30 on toska; the larger ratio, as a figure shown too low is the risky one),
+-- and it keeps what it needs of the coarse pass meanwhile: the coarse map (about 4 bytes a cube of its
+-- air) and the fine pass's seeds (12 bytes a coarse cube of the zones' air), measured as the fine pass
+-- starts: 205 MB on gm_construct (whose fine pass, 62 M cubes, is the larger: 2.8 GB), 213 MB on toska.
+-- The module's tests read these constants and check them against its own (TestUltraEstimateRates).
+local FINE_BYTES = 1.16
+local function UltraHeld( coarseAir, zoneCoarseAir ) return 4 * coarseAir + 12 * zoneCoarseAir end
 function SoundMap.UltraSizes( coarse, zoneAirAt, wanted, cap )
 	local finest = math.min( 16, math.floor( coarse / 8 + 1e-4 ) )
 	if ( finest < 2 ) then return coarse, nil, 0 end
@@ -312,14 +321,16 @@ function SoundMap.LevelEstimate( q )
 	local cap = MaxAir( L, free )
 	local function airAt( v ) return e.air * ( e.voxel / v ) ^ 3 end
 	if ( L.adaptive and e.zoneAir ) then
-		-- Two passes: time on their sum, memory on the larger (the coarse grid kept meanwhile is small).
+		-- Two passes: time on their sum, memory on the larger (the fine one with what it keeps of the
+		-- coarse one).
 		local coarse = BakeVoxel( SoundMap.LEVELS[ 2 ], airAt, cap )
 		local _, fine, fineAir = SoundMap.UltraSizes( coarse, function( v ) return e.zoneAir * ( e.voxel / v ) ^ 3 end, L.voxel, cap )
 		if ( !fine ) then fine, fineAir = coarse, 0 end
 		local coarseAir = airAt( coarse )
 		local air = coarseAir + fineAir
 		local seconds = R.baseSeconds + air * R.secondsPerAir + ( L.rays > 0 and R.raySeconds * L.rays / 2000 or 0 )
-		local bytes = R.baseBytes + math.max( coarseAir, fineAir ) * R.bytesPerAir
+		local fineBytes = fineAir > 0 and fineAir * R.bytesPerAir * FINE_BYTES + UltraHeld( coarseAir, e.zoneAir * ( e.voxel / coarse ) ^ 3 ) or 0
+		local bytes = R.baseBytes + math.max( coarseAir * R.bytesPerAir, fineBytes )
 		local warn = free and ( bytes > free and "red" or bytes > free * 0.5 and "orange" ) or nil
 		return { voxel = fine, coarseVoxel = coarse, air = air, seconds = seconds, bytes = bytes, warn = warn, coarser = fine > L.voxel * 1.1 + 0.5 }
 	end
@@ -362,11 +373,18 @@ end
 local function LearnRates( info )
 	if ( !info or ( info.airVoxels or 0 ) < 1e6 or ( info.processPeakBytes or 0 ) <= 0 or ( info.seconds or 0 ) <= 0 ) then return end
 	local R = SoundMap.RATES
-	-- Ultra (round 13): time goes with both passes' air, memory with the larger pass's.
-	local peakAir = ( info.coarseVoxel or 0 ) > 0 and math.max( info.fineAirVoxels or 0, info.coarseAirVoxels or 0 ) or info.airVoxels
-	if ( peakAir < 1e6 ) then peakAir = info.airVoxels end
+	-- Ultra (round 13): time goes with both passes' air, memory with the larger pass's (the fine one
+	-- with what it keeps of the coarse one, LevelEstimate: round 14).
+	local peakAir, held = info.airVoxels, 0
+	if ( ( info.coarseVoxel or 0 ) > 0 ) then
+		local fineAir, coarseAir = info.fineAirVoxels or 0, info.coarseAirVoxels or 0
+		local k = info.coarseVoxel / math.max( 1, info.voxel or info.coarseVoxel )
+		local fineHeld = fineAir > 0 and UltraHeld( coarseAir, fineAir / ( k ^ 3 * ZONE_SLACK ) ) or 0
+		if ( fineAir * FINE_BYTES * R.bytesPerAir + fineHeld > coarseAir * R.bytesPerAir ) then peakAir, held = fineAir * FINE_BYTES, fineHeld else peakAir = coarseAir end
+	end
+	if ( peakAir < 1e6 ) then peakAir, held = info.airVoxels, 0 end
 	R.secondsPerAir = 0.5 * R.secondsPerAir + 0.5 * math.max( 0.1e-6, ( info.seconds - R.baseSeconds ) / info.airVoxels )
-	R.bytesPerAir = 0.5 * R.bytesPerAir + 0.5 * math.max( 1, ( info.processPeakBytes - R.baseBytes ) / peakAir )
+	R.bytesPerAir = 0.5 * R.bytesPerAir + 0.5 * math.max( 1, ( info.processPeakBytes - R.baseBytes - held ) / peakAir )
 	file.CreateDir( "pbs" )
 	file.Write( RATES_FILE, util.TableToJSON( { secondsPerAir = R.secondsPerAir, bytesPerAir = R.bytesPerAir } ) )
 end

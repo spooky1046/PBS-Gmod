@@ -6,8 +6,10 @@
 local Benchmark = {}
 PBS.Benchmark = Benchmark
 
-local PRESETS = { "Low", "Medium", "High", "Ultra" }
-local QUALITY = { "pbs_reverb_rays", "pbs_reverb_bounces", "pbs_reverb_duration", "pbs_reverb_rate", "pbs_occlusion_samples" }
+-- The settings window's presets (cl_settings.lua), lightest first. Round 14: this list still named
+-- "Low" .. "Ultra" after they became Light / Balanced / Detailed, so every run measured the
+-- player's own settings four times.
+local function Presets() return PBS.Settings and PBS.Settings.PRESETS or {} end
 local SOUND = "ambient/machines/machine1_hit1.wav"
 
 local co, wake
@@ -24,9 +26,20 @@ local function Run()
 		Say( "needs PBS running on a loaded map with reverb on." )
 		return
 	end
+	local presets = Presets()
+	if ( #presets == 0 ) then
+		Say( "no presets to try." )
+		return
+	end
 	Benchmark.running = true
+	-- Every setting any preset sets is put back afterwards (pbs_bake_quality too).
 	local saved = {}
-	for _, name in ipairs( QUALITY ) do saved[ name ] = GetConVar( name ):GetString() end
+	for _, p in ipairs( presets ) do
+		for name in pairs( p.values ) do
+			local c = GetConVar( name )
+			if ( c and saved[ name ] == nil ) then saved[ name ] = c:GetString() end
+		end
+	end
 
 	-- 32 quiet looping sounds around you, near and far.
 	local eye = LocalPlayer():EyePos()
@@ -39,7 +52,8 @@ local function Run()
 	Say( "running, about a minute. Keep still." )
 
 	local results = {}
-	for _, preset in ipairs( PRESETS ) do
+	for _, p in ipairs( presets ) do
+		local preset = p.name
 		PBS.Settings.ApplyPreset( preset )
 		Wait( 3 )
 		m.Stats()   -- resets the worst block time
@@ -74,7 +88,7 @@ local function Run()
 	for _, h in ipairs( handles ) do PBS.Engine.Stop( h, 0.1 ) end
 	for name, value in pairs( saved ) do RunConsoleCommand( name, value ) end
 
-	local best = "Low"
+	local best = presets[ 1 ].name
 	for _, r in ipairs( results ) do if ( r.fits ) then best = r.preset end end
 	file.CreateDir( "pbs" )
 	local path = "pbs/benchmark_" .. os.date( "%Y%m%d_%H%M%S" ) .. ".txt"

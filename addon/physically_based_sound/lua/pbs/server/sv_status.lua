@@ -11,6 +11,7 @@ local REASONS = {
 	missing = "PBS isn't installed",
 	require = "the DLL didn't load (antivirus?)",
 	version = "another release",
+	unknown = "a reason this release doesn't know",
 }
 
 local function Describe( ply )
@@ -23,8 +24,17 @@ local function Describe( ply )
 	return "no PBS: " .. why
 end
 
+-- A client's own text, kept short and on one line.
+local function Clean( text ) return string.sub( string.gsub( text, "%c", "" ), 1, 32 ) end
+
+-- Round 14: a client says this once (cl_loader.lua TellServer), so a second report is ignored,
+-- and only a known reason reaches the host's chat: any client could otherwise fill it with text
+-- of its choosing, as often as it liked.
 net.Receive( N.STATE, function( _, ply )
-	local s = { problem = net.ReadString(), dll = net.ReadString(), arch = net.ReadString() }
+	if ( states[ ply ] ) then return end
+	local problem = net.ReadString()
+	if ( problem != "" and !REASONS[ problem ] ) then problem = "unknown" end
+	local s = { problem = problem, dll = Clean( net.ReadString() ), arch = Clean( net.ReadString() ) }
 	states[ ply ] = s
 	if ( s.problem == "" ) then return end
 	for _, host in ipairs( player.GetHumans() ) do

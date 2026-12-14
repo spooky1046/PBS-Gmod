@@ -39,6 +39,7 @@ namespace pbs
             std::array<geo::LumpData, geo::kNumLumps> lumps;
             std::unique_ptr<geo::Bsp> bsp;
             uint64_t mapHash = 0;   // the map file's version: its lumps PBS reads, hashed when parsed
+            cache::HashChain lumpHash;   // ... as the lumps arrive (in order: MapParse takes it)
             std::unordered_map<std::string, geo::PropModel> props;
             std::shared_ptr<geo::World> world;
             std::vector<AcousticMaterial> materials;
@@ -223,6 +224,11 @@ namespace pbs
 
     namespace
     {
+        constexpr uint64_t kMapHashSeed = 0x5042534D41503031ull;   // "PBSMAP01"
+        // Only the lumps PBS needs are in the map's version: the optional ones (areaportals, round 12)
+        // are left out, so a map's bakes from before stay its own.
+        bool MapHashSkips( int index ) { return std::find( std::begin( geo::kOptionalLumps ), std::end( geo::kOptionalLumps ), index ) != std::end( geo::kOptionalLumps ); }
+
         // pbs.MapBegin( bspVersion, mapName ): forget the previous map and start receiving lumps.
         LUA_FUNCTION( MapBegin )
         {
@@ -230,6 +236,7 @@ namespace pbs
             g_map.version = int( LUA->CheckNumber( 1 ) );
             g_map.name = LUA->IsType( 2, Type::String ) ? SafeFileName( LUA->GetString( 2 ) ) : "map";
             for ( auto& l : g_map.lumps ) l = geo::LumpData{};
+            g_map.lumpHash.Start( kMapHashSeed );
             SetError( "" );
             return 0;
         }
@@ -247,6 +254,7 @@ namespace pbs
             const char* bytes = LUA->GetString( 5, &len );
             if ( bytes && len ) l.bytes.assign( reinterpret_cast<const uint8_t*>( bytes ), reinterpret_cast<const uint8_t*>( bytes ) + len );
             else l.bytes.clear();
+            if ( !MapHashSkips( index ) ) g_map.lumpHash.Add( index, l.bytes.data(), l.bytes.size() );
             return 0;
         }
 
@@ -263,13 +271,18 @@ namespace pbs
                 LUA->PushString( error.c_str() );
                 return 2;
             }
-            // The map file's version (for saved sound maps), before the raw bytes go.
-            g_map.mapHash = 0x5042534D41503031ull;   // "PBSMAP01"
-            // Only the lumps PBS needs: the optional ones (areaportals, round 12) are left out, so a
-            // map's bakes from before stay its own.
-            for ( size_t i = 0; i < g_map.lumps.size(); i++ )
-                if ( !g_map.lumps[ i ].bytes.empty() && std::find( std::begin( geo::kOptionalLumps ), std::end( geo::kOptionalLumps ), int( i ) ) == std::end( geo::kOptionalLumps ) )
-                    g_map.mapHash = cache::Hash( g_map.lumps[ i ].bytes.data(), g_map.lumps[ i ].bytes.size(), g_map.mapHash ^ uint64_t( i ) );
+            // The map file's version (for saved sound maps), before the raw bytes go: hashed as the
+            // lumps came (cl_map.lua sends them in order), else here.
+            g_map.mapHash = g_map.lumpHash.value;
+            if ( !g_map.lumpHash.ordered )
+            {
+                cache::HashChain all;
+                all.Start( kMapHashSeed );
+                for ( size_t i = 0; i < g_map.lumps.size(); i++ )
+                    if ( !MapHashSkips( int( i ) ) ) all.Add( int( i ), g_map.lumps[ i ].bytes.data(), g_map.lumps[ i ].bytes.size() );
+                g_map.mapHash = all.value;
+            }
+            g_map.lumpHash.ordered = false;
             for ( auto& l : g_map.lumps ) l = geo::LumpData{};   // parsed: the raw bytes aren't needed
             g_map.bsp = std::move( bsp );
             g_map.props.clear();

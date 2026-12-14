@@ -250,6 +250,18 @@ namespace pbs
         m_fade = m_sets[ 1 ].taps.empty() ? 1.0f : 0.0f;
     }
 
+    void FarEcho::ResetAudio()
+    {
+        std::fill( m_ring.begin(), m_ring.end(), 0.0f );
+        for ( Set& s : m_sets ) std::fill( s.lowpass.begin(), s.lowpass.end(), 0.0f );
+        m_rumble.Reset();
+        for ( int k = 0; k < kSectors; k++ )
+        {
+            if ( m_binaural[ k ] ) iplBinauralEffectReset( m_binaural[ k ] );
+            m_sectorLive[ k ] = 0;
+        }
+    }
+
     void FarEcho::Process( const float* send, const ListenerState& listener, float* left, float* right )
     {
         if ( m_ring.empty() || !m_stereo.data ) return;

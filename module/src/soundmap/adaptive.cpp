@@ -25,73 +25,133 @@ namespace pbs::soundmap
         ny = std::max( 0, sizeY );
         nz = std::max( 0, sizeZ );
         words = ( nx + 63 ) / 64;
-        bits.assign( size_t( words ) * size_t( ny ) * size_t( nz ), 0 );
+        ty = ( ny + 7 ) / 8;
+        tz = ( nz + 7 ) / 8;
+        tiles.assign( size_t( words ) * size_t( ty ) * size_t( tz ), -1 );
+        blocks.clear();
+    }
+
+    uint64_t& ZoneMask::WordRef( int w, int y, int z )
+    {
+        int32_t& t = tiles[ TileOf( w, y, z ) ];
+        if ( t < 0 )
+        {
+            t = int32_t( blocks.size() / kTileWords );
+            blocks.resize( blocks.size() + kTileWords, 0 );
+        }
+        return blocks[ size_t( t ) * kTileWords + InTile( y, z ) ];
     }
 
     void ZoneMask::Dilate( int cells )
     {
-        if ( cells <= 0 || bits.empty() ) return;
-        const size_t W = size_t( words ), rows = size_t( ny ) * size_t( nz );
+        if ( cells <= 0 || tiles.empty() ) return;
+        const size_t W = size_t( words );
         const uint64_t tail = ( nx & 63 ) ? ( uint64_t( 1 ) << ( nx & 63 ) ) - 1 : ~uint64_t( 0 );
-        // Along x, within each row: shifted one cell at a time, both ways.
-        std::vector<uint64_t> up( W ), down( W ), grown( W );
-        for ( size_t r = 0; r < rows; r++ )
+        auto made = [ & ]( int w, int gy, int gz ) { return tiles[ size_t( w ) + W * ( size_t( gy ) + size_t( ty ) * size_t( gz ) ) ] >= 0; };
+        // Along x, within each row: shifted one cell at a time, both ways (rows of made tiles only).
+        std::vector<uint64_t> row( W ), up( W ), down( W ), grown( W );
+        for ( int gz = 0; gz < tz; gz++ )
+            for ( int gy = 0; gy < ty; gy++ )
+            {
+                bool any = false;
+                for ( int w = 0; w < words && !any; w++ ) any = made( w, gy, gz );
+                if ( !any ) continue;
+                for ( int z = gz * 8; z < std::min( nz, gz * 8 + 8 ); z++ )
+                    for ( int y = gy * 8; y < std::min( ny, gy * 8 + 8 ); y++ )
+                    {
+                        bool set = false;
+                        for ( size_t w = 0; w < W; w++ ) { row[ w ] = Word( int( w ), y, z ); set = set || row[ w ] != 0; }
+                        if ( !set ) continue;
+                        up = row;
+                        down = row;
+                        grown = row;
+                        for ( int d = 0; d < cells; d++ )
+                        {
+                            for ( size_t w = W; w-- > 0; ) up[ w ] = ( up[ w ] << 1 ) | ( w > 0 ? up[ w - 1 ] >> 63 : 0 );
+                            for ( size_t w = 0; w < W; w++ ) down[ w ] = ( down[ w ] >> 1 ) | ( w + 1 < W ? down[ w + 1 ] << 63 : 0 );
+                            for ( size_t w = 0; w < W; w++ ) grown[ w ] |= up[ w ] | down[ w ];
+                        }
+                        grown[ W - 1 ] &= tail;
+                        for ( size_t w = 0; w < W; w++ ) if ( grown[ w ] != row[ w ] ) WordRef( int( w ), y, z ) = grown[ w ];
+                    }
+            }
+        // Along y, then along z: each line of words (one word of a row, across rows) ORs its neighbours
+        // within `cells` (lines through made tiles only).
+        std::vector<uint64_t> line( size_t( std::max( ny, nz ) ) ), out( line.size() );
+        auto dilateLine = [ & ]( int n, auto&& word, auto&& wordRef )
         {
-            uint64_t* row = bits.data() + r * W;
+            bool set = false;
+            for ( int i = 0; i < n; i++ ) { line[ size_t( i ) ] = word( i ); set = set || line[ size_t( i ) ] != 0; }
+            if ( !set ) return;
+            std::fill( out.begin(), out.begin() + n, 0 );
+            for ( int i = 0; i < n; i++ )
+            {
+                if ( !line[ size_t( i ) ] ) continue;
+                for ( int j = std::max( 0, i - cells ); j <= std::min( n - 1, i + cells ); j++ ) out[ size_t( j ) ] |= line[ size_t( i ) ];
+            }
+            for ( int i = 0; i < n; i++ ) if ( out[ size_t( i ) ] != line[ size_t( i ) ] ) wordRef( i ) = out[ size_t( i ) ];
+        };
+        for ( int gz = 0; gz < tz; gz++ )
+            for ( int w = 0; w < words; w++ )
+            {
+                bool any = false;
+                for ( int gy = 0; gy < ty && !any; gy++ ) any = made( w, gy, gz );
+                if ( !any ) continue;
+                for ( int z = gz * 8; z < std::min( nz, gz * 8 + 8 ); z++ )
+                    dilateLine( ny, [ & ]( int y ) { return Word( w, y, z ); }, [ & ]( int y ) -> uint64_t& { return WordRef( w, y, z ); } );
+            }
+        for ( int gy = 0; gy < ty; gy++ )
+            for ( int w = 0; w < words; w++ )
+            {
+                bool any = false;
+                for ( int gz = 0; gz < tz && !any; gz++ ) any = made( w, gy, gz );
+                if ( !any ) continue;
+                for ( int y = gy * 8; y < std::min( ny, gy * 8 + 8 ); y++ )
+                    dilateLine( nz, [ & ]( int z ) { return Word( w, y, z ); }, [ & ]( int z ) -> uint64_t& { return WordRef( w, y, z ); } );
+            }
+    }
+
+    void ZoneMask::Add( const ZoneMask& other )
+    {
+        for ( size_t i = 0; i < other.tiles.size() && i < tiles.size(); i++ )
+        {
+            if ( other.tiles[ i ] < 0 ) continue;
+            const uint64_t* from = other.blocks.data() + size_t( other.tiles[ i ] ) * kTileWords;
             bool any = false;
-            for ( size_t w = 0; w < W && !any; w++ ) any = row[ w ] != 0;
+            for ( size_t k = 0; k < kTileWords && !any; k++ ) any = from[ k ] != 0;
             if ( !any ) continue;
-            std::copy( row, row + W, up.begin() );
-            std::copy( row, row + W, down.begin() );
-            std::copy( row, row + W, grown.begin() );
-            for ( int d = 0; d < cells; d++ )
+            if ( tiles[ i ] < 0 )
             {
-                for ( size_t w = W; w-- > 0; ) up[ w ] = ( up[ w ] << 1 ) | ( w > 0 ? up[ w - 1 ] >> 63 : 0 );
-                for ( size_t w = 0; w < W; w++ ) down[ w ] = ( down[ w ] >> 1 ) | ( w + 1 < W ? down[ w + 1 ] << 63 : 0 );
-                for ( size_t w = 0; w < W; w++ ) grown[ w ] |= up[ w ] | down[ w ];
+                tiles[ i ] = int32_t( blocks.size() / kTileWords );
+                blocks.resize( blocks.size() + kTileWords, 0 );
+                from = other.blocks.data() + size_t( other.tiles[ i ] ) * kTileWords;
             }
-            grown[ W - 1 ] &= tail;
-            std::copy( grown.begin(), grown.end(), row );
+            uint64_t* to = blocks.data() + size_t( tiles[ i ] ) * kTileWords;
+            for ( size_t k = 0; k < kTileWords; k++ ) to[ k ] |= from[ k ];
         }
-        // Along y, plane by plane; then along z.
-        std::vector<uint64_t> plane( W * size_t( ny ) );
-        for ( int z = 0; z < nz; z++ )
+    }
+
+    void ZoneMask::Remove( const ZoneMask& other )
+    {
+        for ( size_t i = 0; i < other.tiles.size() && i < tiles.size(); i++ )
         {
-            uint64_t* p = bits.data() + size_t( z ) * size_t( ny ) * W;
-            std::copy( p, p + W * size_t( ny ), plane.begin() );
-            for ( int y = 0; y < ny; y++ )
-                for ( int d = -cells; d <= cells; d++ )
-                {
-                    const int yy = y + d;
-                    if ( d == 0 || yy < 0 || yy >= ny ) continue;
-                    const uint64_t* from = plane.data() + size_t( yy ) * W;
-                    uint64_t* to = p + size_t( y ) * W;
-                    for ( size_t w = 0; w < W; w++ ) to[ w ] |= from[ w ];
-                }
+            if ( other.tiles[ i ] < 0 || tiles[ i ] < 0 ) continue;
+            const uint64_t* from = other.blocks.data() + size_t( other.tiles[ i ] ) * kTileWords;
+            uint64_t* to = blocks.data() + size_t( tiles[ i ] ) * kTileWords;
+            for ( size_t k = 0; k < kTileWords; k++ ) to[ k ] &= ~from[ k ];
         }
-        const std::vector<uint64_t> before = bits;
-        const size_t planeWords = W * size_t( ny );
-        for ( int z = 0; z < nz; z++ )
-            for ( int d = -cells; d <= cells; d++ )
-            {
-                const int zz = z + d;
-                if ( d == 0 || zz < 0 || zz >= nz ) continue;
-                const uint64_t* from = before.data() + size_t( zz ) * planeWords;
-                uint64_t* to = bits.data() + size_t( z ) * planeWords;
-                for ( size_t w = 0; w < planeWords; w++ ) to[ w ] |= from[ w ];
-            }
     }
 
     uint64_t ZoneMask::Count() const
     {
         uint64_t n = 0;
-        for ( uint64_t w : bits ) n += std::bitset<64>( w ).count();
+        for ( uint64_t w : blocks ) n += std::bitset<64>( w ).count();
         return n;
     }
 
     bool ZoneMask::Empty() const
     {
-        for ( uint64_t w : bits ) if ( w ) return false;
+        for ( uint64_t w : blocks ) if ( w ) return false;
         return true;
     }
 
@@ -153,7 +213,7 @@ namespace pbs::soundmap
             auto take = [ & ]( int x, int y, int z )
             {
                 if ( !mask.Cell( x, y, z ) ) return;
-                mask.bits[ ( size_t( z ) * size_t( mask.ny ) + size_t( y ) ) * size_t( mask.words ) + size_t( x >> 6 ) ] &= ~( uint64_t( 1 ) << ( x & 63 ) );
+                mask.Clear( x, y, z );
                 cells++;
                 stack.push_back( { x, y, z } );
             };
@@ -174,11 +234,15 @@ namespace pbs::soundmap
     {
         std::vector<CoveredPart> parts;
         ZoneMask left = covered;
+        // Cell by cell (z, y, then x) as a dense mask was, so each part's cell and the order of parts
+        // of the same size stay as they were: rows without a made tile are skipped.
         for ( int z = 0; z < left.nz; z++ )
             for ( int y = 0; y < left.ny; y++ )
                 for ( int w = 0; w < left.words; w++ )
                 {
-                    const uint64_t& word = left.bits[ ( size_t( z ) * size_t( left.ny ) + size_t( y ) ) * size_t( left.words ) + size_t( w ) ];
+                    const int32_t t = left.tiles[ left.TileOf( w, y, z ) ];
+                    if ( t < 0 ) continue;
+                    const uint64_t& word = left.blocks[ size_t( t ) * ZoneMask::kTileWords + ZoneMask::InTile( y, z ) ];   // TakePart never makes a tile
                     while ( word )   // TakePart clears the part's bits, this word's among them
                     {
                         CoveredPart part;
@@ -765,24 +829,12 @@ namespace pbs::soundmap
 
             // 7. The grid. Zone bricks: those with a cube in the zone or with fine air. In them, a cube
             // out of the zone that the fine pass didn't flood is the coarse grid's (kCoarseHere).
-            for ( int cz = 0; cz < zone.nz; cz++ )
-                for ( int cy = 0; cy < zone.ny; cy++ )
-                {
-                    const uint64_t* row = zone.bits.data() + ( size_t( cz ) * size_t( zone.ny ) + size_t( cy ) ) * size_t( zone.words );
-                    for ( int w = 0; w < zone.words; w++ )
-                    {
-                        uint64_t word = row[ w ];
-                        while ( word )
-                        {
-                            const int bit = int( std::bitset<64>( ( word & ( ~word + 1 ) ) - 1 ).count() );
-                            word &= word - 1;
-                            const int cx = w * 64 + bit;
-                            for ( int l = ( cz * k ) / kBrick; l <= ( cz * k + k - 1 ) / kBrick; l++ )
-                                for ( int j = ( cy * k ) / kBrick; j <= ( cy * k + k - 1 ) / kBrick; j++ )
-                                    for ( int i = ( cx * k ) / kBrick; i <= ( cx * k + k - 1 ) / kBrick; i++ ) markBrick( i, j, l );
-                        }
-                    }
-                }
+            zone.ForEachCell( [ & ]( int cx, int cy, int cz )
+            {
+                for ( int l = ( cz * k ) / kBrick; l <= ( cz * k + k - 1 ) / kBrick; l++ )
+                    for ( int j = ( cy * k ) / kBrick; j <= ( cy * k + k - 1 ) / kBrick; j++ )
+                        for ( int i = ( cx * k ) / kBrick; i <= ( cx * k + k - 1 ) / kBrick; i++ ) markBrick( i, j, l );
+            } );
             std::vector<uint16_t> cubes( kBrickVoxels );
             for ( int l = 0; l < fbz; l++ )
                 for ( int j = 0; j < fby; j++ )
@@ -969,7 +1021,7 @@ namespace pbs::soundmap
             ZoneMask kept = covered;
             for ( size_t i = 0; i < parts.size() && i < dropped.size(); i++ ) if ( dropped[ i ] ) ClearPart( kept, parts[ i ] );
             giants = covered;
-            for ( size_t w = 0; w < giants.bits.size(); w++ ) giants.bits[ w ] &= ~kept.bits[ w ];
+            giants.Remove( kept );
             zone = std::move( kept );
             zone.Dilate( margin );
             doorRule( zone );
@@ -982,10 +1034,10 @@ namespace pbs::soundmap
         ZoneMask coarseAir;
         coarseAir.Allocate( 1, coarse->nx, coarse->ny, coarse->nz );
         coarse->ForEachAir( [ & ]( int x, int y, int z, uint16_t ) { coarseAir.Set( x, y, z ); } );
-        if ( !giants.bits.empty() )
+        if ( giants.Allocated() )
         {
             giants.Dilate( 1 );
-            for ( size_t w = 0; w < coarseAir.bits.size() && w < giants.bits.size(); w++ ) coarseAir.bits[ w ] |= giants.bits[ w ];
+            coarseAir.Add( giants );
         }
 
         // 5. The fine pass in the zones (a coarser one if it doesn't fit after all).

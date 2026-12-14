@@ -447,7 +447,11 @@ namespace pbs::soundmap
                 queue.pop();
                 if ( done[ size_t( r ) ] ) continue;
                 done[ size_t( r ) ] = true;
-                if ( r == rl || hops[ size_t( r ) ] >= maxHops ) continue;
+                // Your room settled: nothing read below changes any more (its energy and entry, the
+                // room before it and the sound's own are all settled), so the rest of the map is
+                // left alone (round 14).
+                if ( r == rl ) break;
+                if ( hops[ size_t( r ) ] >= maxHops ) continue;
                 for ( int pi : m_map.regions[ size_t( r ) ].portals )
                 {
                     const Portal& p = m_map.portals[ size_t( pi ) ];
@@ -497,9 +501,24 @@ namespace pbs::soundmap
         //
         std::vector<float> dist( portalCount, 1e30f );
         std::vector<int> prev( portalCount, -1 );
+        std::vector<int> cameBy( portalCount, -1 );   // the room the best way so far came to it through
         using Item = std::pair<float, int>;   // negative cost for a max-heap, portal
         std::priority_queue<Item> queue;
         auto penalty = [ & ]( const Portal& p ) { return p.door < 0 && p.doors.empty() ? 1.0f : 1.0f + 10.0f * ( 1.0f - PortalOpen( p ) ); };
+        // Each portal's penalty, once per search, and the heaviest of a room's (when first asked).
+        std::vector<float> weight( portalCount );
+        for ( size_t i = 0; i < portalCount; i++ ) weight[ i ] = penalty( m_map.portals[ i ] );
+        std::vector<float> roomWeight( regionCount, -1.0f );
+        auto heaviest = [ & ]( int region )
+        {
+            float& w = roomWeight[ size_t( region ) ];
+            if ( w < 0.0f )
+            {
+                w = 1.0f;
+                for ( int qi : m_map.regions[ size_t( region ) ].portals ) w = std::max( w, weight[ size_t( qi ) ] );
+            }
+            return w;
+        };
         // Ducts (round 12): a leg inside one runs along it, not through its walls.
         auto slotOf = [ & ]( const Duct& d, int pi ) -> size_t
         {
@@ -524,32 +543,61 @@ namespace pbs::soundmap
         };
         for ( int pi : m_map.regions[ size_t( rs ) ].portals )
         {
-            const Portal& p = m_map.portals[ size_t( pi ) ];
-            const float c = pointToPortal( rs, source, pi ) * penalty( p );
-            if ( c < dist[ size_t( pi ) ] ) { dist[ size_t( pi ) ] = c; queue.push( { -c, pi } ); }
+            const float c = pointToPortal( rs, source, pi ) * weight[ size_t( pi ) ];
+            if ( c < dist[ size_t( pi ) ] ) { dist[ size_t( pi ) ] = c; cameBy[ size_t( pi ) ] = rs; queue.push( { -c, pi } ); }
         }
         std::vector<int> hopsTo( portalCount, 0 );
+        // Only the three shortest ways into your room are used (below; all of them when it has fewer
+        // openings), so the search ends once the next opening is already further than the last of
+        // those: any way not settled yet is at least that long (round 14; on a big map most of it
+        // was searched for every sound). A settled opening is final, so no leg to one is measured.
+        std::vector<char> isEntry( portalCount, 0 ), settled( portalCount, 0 );
+        int entryCount = 0;
+        for ( int pi : m_map.regions[ size_t( rl ) ].portals )
+            if ( !isEntry[ size_t( pi ) ] ) { isEntry[ size_t( pi ) ] = 1; entryCount++; }
+        float shortest[ 3 ] = { 1e30f, 1e30f, 1e30f };   // the totals of the entries settled so far, shortest first
+        const float& enough = shortest[ std::clamp( entryCount, 1, 3 ) - 1 ];
         while ( !queue.empty() )
         {
             const auto [ negCost, pi ] = queue.top();
             queue.pop();
             const float cost = -negCost;
             if ( cost > dist[ size_t( pi ) ] ) continue;
+            if ( cost > enough ) break;
+            settled[ size_t( pi ) ] = 1;
+            if ( isEntry[ size_t( pi ) ] )
+            {
+                float total = dist[ size_t( pi ) ] + pointToPortal( rl, listener, pi );
+                for ( float& s : shortest )
+                    if ( total < s ) std::swap( total, s );
+            }
             if ( hopsTo[ size_t( pi ) ] >= maxHops ) continue;
             const Portal& p = m_map.portals[ size_t( pi ) ];
+            const float own = weight[ size_t( pi ) ];
             for ( int side : { p.a, p.b } )
             {
                 if ( side == rl ) continue;   // arriving: the listener's own room ends the way
+                // Back into the room the way came in by (round 14): from where it came (the sound, or
+                // the opening before), every opening of that room was already offered the straight
+                // leg, never longer than the two legs through this one (the triangle inequality). So
+                // only an opening whose door weighs more than this one's can gain; the others are
+                // skipped, which makes a settled opening cost its far room's openings, not both rooms'
+                // (an outdoor room with hundreds of openings made the search quadratic). A duct's legs
+                // run along it, not straight: all are tried there.
+                const Duct* duct = DuctOf( side );
+                const bool back = side == cameBy[ size_t( pi ) ] && !duct;
+                if ( back && heaviest( side ) <= own ) continue;
                 for ( int qi : m_map.regions[ size_t( side ) ].portals )
                 {
-                    if ( qi == pi ) continue;
+                    if ( settled[ size_t( qi ) ] || ( back && weight[ size_t( qi ) ] <= own ) ) continue;
                     const Portal& q = m_map.portals[ size_t( qi ) ];
-                    const DuctLeg along = portalToPortal( side, pi, qi );
-                    const float c = cost + ( along.ok ? along.length : Length( q.center - p.center ) ) * penalty( q );
+                    const DuctLeg along = duct ? portalToPortal( side, pi, qi ) : DuctLeg{};
+                    const float c = cost + ( along.ok ? along.length : Length( q.center - p.center ) ) * weight[ size_t( qi ) ];
                     if ( c < dist[ size_t( qi ) ] )
                     {
                         dist[ size_t( qi ) ] = c;
                         prev[ size_t( qi ) ] = pi;
+                        cameBy[ size_t( qi ) ] = side;
                         hopsTo[ size_t( qi ) ] = hopsTo[ size_t( pi ) ] + 1;
                         queue.push( { -c, qi } );
                     }

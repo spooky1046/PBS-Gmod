@@ -53,6 +53,8 @@ end
 local cache = {}       -- path -> { id = number|nil, state = "reading"|"queued"|"ready"|"failed", err }
 local readQueue = {}   -- paths waiting to be read
 local reading          -- the file being read a chunk at a time: { path, file, parts, size, done }
+-- Classes, entities and pill forms whose sounds were preloaded (below); Reset forgets them.
+local scannedClasses, scannedEntities, scannedPills = {}, {}, {}
 
 -- Small files are read and decoded on the spot, so a sound's first play isn't a miss (it would
 -- play as plain game sound: a stereo file then has no direction at all, round 10's pill steps
@@ -136,9 +138,18 @@ function Sounds.Status( path )
 	return entry and entry.state or "unknown", entry and entry.err
 end
 
+-- PBS off: everything is forgotten, the read under way too (round 14: it used to finish into the
+-- emptied cache and throw every frame, so no large file loaded again that session), and the
+-- preloads run again once PBS is back on.
 function Sounds.Reset()
+	if ( reading ) then
+		local f = reading.file
+		reading = nil
+		pcall( f.Close, f )
+	end
 	cache = {}
 	readQueue = {}
+	scannedClasses, scannedEntities, scannedPills = {}, {}, {}
 end
 
 -- Read queued files a chunk at a time.
@@ -151,9 +162,11 @@ PBS.Hook( "Think", "pbs_sound_reader", function()
 		if ( !reading ) then
 			local path = table.remove( readQueue, 1 )
 			if ( !path ) then return end
-			local f = file.Open( "sound/" .. path, "rb", "GAME" )
 			local entry = cache[ path ]
-			if ( !f ) then
+			local f = entry and file.Open( "sound/" .. path, "rb", "GAME" )
+			if ( !entry ) then
+				if ( f ) then f:Close() end
+			elseif ( !f ) then
 				entry.state = "failed"
 				entry.err = "file not found"
 			else
@@ -176,17 +189,21 @@ PBS.Hook( "Think", "pbs_sound_reader", function()
 			budget = budget - n
 
 			if ( reading.done >= reading.size or #part == 0 ) then
-				reading.file:Close()
-				local entry = cache[ reading.path ]
-				local id = PBS.module.LoadSound( reading.path, table.concat( reading.parts ) )
-				if ( id and id > 0 ) then
-					entry.id = id
-					entry.state = "queued"
-				else
-					entry.state = "failed"
-					entry.err = "module refused the data"
-				end
+				-- Done with it before anything that could fail, so one bad read never sticks.
+				local done = reading
 				reading = nil
+				done.file:Close()
+				local entry = cache[ done.path ]
+				if ( entry ) then   -- not forgotten meanwhile (Reset)
+					local id = PBS.module.LoadSound( done.path, table.concat( done.parts ) )
+					if ( id and id > 0 ) then
+						entry.id = id
+						entry.state = "queued"
+					else
+						entry.state = "failed"
+						entry.err = "module refused the data"
+					end
+				end
 			end
 		end
 	end
@@ -206,7 +223,6 @@ end
 -- found by scanning the weapon's table and its bases.
 --
 local SOUND_EXT = { wav = true, ogg = true, mp3 = true }
-local scannedClasses = {}
 
 local function LooksLikeSound( v )
 	if ( #v < 4 or #v > 200 ) then return false end
@@ -258,7 +274,6 @@ end
 -- Scripted entities too (bombs, rockets, NPCs): their sounds load while they exist, so a bomb's
 -- explosion isn't played vanilla the first time (removal test: the first explosion fell back
 -- because the 4 s file wasn't loaded yet).
-local scannedEntities = {}
 local function PreloadClass( ent )
 	if ( !IsValid( ent ) or !PBS.module ) then return end
 	local class = ent:GetClass()
@@ -279,7 +294,6 @@ local function PreloadClass( ent )
 end
 -- Pills (Parakeet's Pill Pack and the packs built on it): each pill form's own sounds, which
 -- live in the form's table, not the entity's (round 10: Bon's and Nosey's).
-local scannedPills = {}
 local function PreloadPill( ent )
 	if ( !IsValid( ent ) or !PBS.module or !isfunction( ent.GetPillForm ) or !pk_pills or !isfunction( pk_pills.getPillTable ) ) then return end
 	local form = ent:GetPillForm()

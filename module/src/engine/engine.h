@@ -23,6 +23,7 @@
 #include <phonon.h>
 
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -125,6 +126,9 @@ namespace pbs
         uint32_t rejectedVoices = 0;    // full, and the new sound was the quietest
         uint32_t stolenVoices = 0;      // faded out to make room for a louder sound
         uint32_t droppedCommands = 0;   // command queue full
+        uint32_t deferredCommands = 0;  // must-arrive commands waiting for room in the queue now
+        uint32_t nonFiniteBlocks = 0;   // output blocks silenced because something in them was not finite
+        uint32_t repairedVoices = 0;    // voice effects made anew after they put out a non-finite sample
         uint64_t blocks = 0;
         uint64_t lateBlocks = 0;        // processing took longer than the block lasts
         double lastBlockMs = 0.0;
@@ -221,6 +225,10 @@ namespace pbs
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );
 
+        // Tests only (round 14): the voice's volume becomes NaN on the audio thread, past every check
+        // at the boundary, to prove the audio thread's own guards.
+        void SpoilVoiceForTest( VoiceHandle voice );
+
         EngineStats Stats();
 
         // Audio thread (or the test harness when openDevice is false).
@@ -253,6 +261,8 @@ namespace pbs
         void ReleaseVoice( Voice& v );
         void DrainFreedSlots();
         bool PushCommand( const Command& c );
+        void FlushDeferred();                               // game thread: deferred commands first, in order
+        void ResetMixState();                               // audio thread: after a non-finite block, every shared filter and reverb starts clean
         RoomBus* RoomBusFor( int region );                  // audio thread: the reverb ringing for a room (set one up if needed)
         void RenderRoomBuses( float* left, float* right );  // audio thread
         float Loudness( float volume, int level, bool loops, Vec3 position ) const;
@@ -288,10 +298,27 @@ namespace pbs
         uint64_t m_playOrder = 0;
         ListenerState m_gameListener;
         DistanceSettings m_gameDistance;
+        EngineSettings m_gameSettings;   // the last settings sent, every value finite (round 14)
         bool m_submerged = false;
 
-        std::unique_ptr<SpscQueue<Command, 4096>> m_commands;
+        static constexpr size_t kCommandCapacity = 4096;
+        // Latest-state commands (Update, Listener, Bodies) are refused once fewer than this many
+        // places are left, so a Stop or a new sound map still fits while the audio thread is not
+        // taking any (the output device is gone). Round 14.
+        static constexpr size_t kCommandReserve = 256;
+        static constexpr size_t kMaxDeferred = 1024;
+        std::unique_ptr<SpscQueue<Command, kCommandCapacity>> m_commands;
         std::unique_ptr<SpscQueue<uint32_t, 1024>> m_freedSlots;
+        // Game thread: commands that must arrive (Stop, StopAll, SoundMap, Settings, Pause, Ring)
+        // and found the queue full; pushed first, in order, by the next call that sends one.
+        std::unique_ptr<std::deque<Command>> m_deferred;
+        // Per slot: its voice's direct effect put out a non-finite sample (Steam Audio's air
+        // absorption keeps one through iplDirectEffectReset). The audio thread sets it; the game
+        // thread makes the slot a new effect before the next sound uses it. Round 14.
+        std::unique_ptr<std::atomic<bool>[]> m_poisoned;
+        uint32_t m_repairedVoices = 0;
+        std::atomic<uint32_t> m_nonFiniteBlocks{ 0 };
+        IPLAudioSettings m_audioSettings{};
 
         // Audio-thread state.
         ListenerState m_listener;
@@ -355,7 +382,8 @@ namespace pbs
         float m_ringShelfState[ 2 ] = { 0.0f, 0.0f };
 
         // PBS 2: the sound map. Game thread: the map and a propagator for a sound's travel the
-        // moment it starts (the occlusion thread works it out from then on). The room tables
+        // moment it starts in your room (in another, and from then on, the occlusion thread works
+        // it out; round 14). The room tables
         // handed to the audio thread are kept until shutdown, so it never reads a freed one.
         std::shared_ptr<const soundmap::SoundMap> m_soundMap;
         std::unique_ptr<soundmap::Propagator> m_propagator;

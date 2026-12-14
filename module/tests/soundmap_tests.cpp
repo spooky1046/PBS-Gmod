@@ -664,6 +664,89 @@ namespace
                 ears.left, ears.right, dryLean, wetLean, TotalDb( open ), TotalDb( shut ) );
             Check( dryLean > 3.0 && wetLean > -0.5 && ears.right > ears.left, Fmt( "a sound in the next room comes from the doorway's side: %.1f dB more in the right ear (the reverb %.1f dB)", dryLean, wetLean ) );
             Check( TotalDb( open ) - TotalDb( shut ) >= 15.0, Fmt( "shutting the door: %.1f dB quieter", TotalDb( open ) - TotalDb( shut ) ) );
+
+            // Round 14: Engine::Play no longer works out the way of a sound in another room (2 ms of
+            // the game's frame per sound on gm_construct, 140 ms on a big map); the occlusion thread
+            // does, and the voice waits for it. Its very first block still comes from the doorway.
+            {
+                ListenerState l;
+                l.position = { 100, 350, 64 };
+                rig.engine.SetListener( l );
+                for ( int i = 0; i < 4; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+                auto next = [ & ]()
+                {
+                    PlayParams p;
+                    p.sound = rig.noise;
+                    p.position = { 700, 350, 64 };
+                    p.loop = true;
+                    p.level = 75;
+                    return rig.engine.Play( p );
+                };
+                // The block (of 256 frames) the voice is first heard in (0: not in 100), and from where.
+                std::vector<float> block( 512 );
+                auto firstHeard = [ & ]( VoiceHandle h, Vec3& dir )
+                {
+                    Vec3 at;
+                    for ( int blocks = 1; blocks <= 100; blocks++ )
+                    {
+                        rig.engine.Render( block.data(), 256 );
+                        if ( rig.engine.VoiceDirection( h, dir, at ) ) return blocks;
+                        std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+                    }
+                    return 0;
+                };
+                auto end = [ & ]( VoiceHandle h ) { rig.engine.Stop( h, 0.0f ); rig.Render( 0.05f ); };
+                Vec3 dir;
+                const VoiceHandle h = next();
+                const int blocks = firstHeard( h, dir );
+                end( h );
+                std::printf( "    started next door: first heard in block %d, from %.2f / %.2f / %.2f (x right, z back)\n", blocks, dir.x, dir.y, dir.z );
+                Check( blocks > 0 && dir.x > 0.2f, Fmt( "a sound started in the next room comes from the doorway's side from its first block (%.2f to the right)", dir.x ) );
+
+                // While its travel is still on its way. Stopped at once: it ends, and the next sound
+                // in its slot (the slot's next generation) waits for a travel of its own.
+                const VoiceHandle stopped = next();
+                rig.engine.Stop( stopped, 0.0f );
+                int ending = 0;
+                while ( ending < 100 && rig.engine.Stats().activeVoices > 0 ) { rig.engine.Render( block.data(), 256 ); ending++; std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) ); }
+                const VoiceHandle again = next();
+                Vec3 againDir;
+                const int againBlocks = firstHeard( again, againDir );
+                end( again );
+                std::printf( "    stopped before its travel came: gone after %d blocks; the next sound in its slot first heard in block %d, from %.2f to the right\n", ending, againBlocks, againDir.x );
+                Check( ending < 100 && ( again & 0xFFFF ) == ( stopped & 0xFFFF ) && again != stopped && againBlocks > 0 && againDir.x > 0.2f,
+                    "a sound stopped before its travel came ends; the next one in its slot comes from the doorway's side" );
+
+                // The sound map taken away before its first block: no travel will come, so it waits at
+                // most for its first occlusion result, not the whole 60 ms (12 blocks). Five times: the
+                // occlusion thread sometimes answers before the map goes.
+                int unmappedBlocks = 0;   // the latest first block of the five (100: one never heard)
+                for ( int k = 0; k < 5; k++ )
+                {
+                    rig.engine.SetSoundMap( m );
+                    for ( int i = 0; i < 2; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+                    const VoiceHandle unmapped = next();
+                    rig.engine.SetSoundMap( nullptr );
+                    Vec3 unmappedDir;
+                    const int heardIn = firstHeard( unmapped, unmappedDir );
+                    end( unmapped );
+                    unmappedBlocks = std::max( unmappedBlocks, heardIn > 0 ? heardIn : 100 );
+                }
+                // Replaced by another map (the same rooms): its travel comes from one of them, still
+                // through the doorway.
+                rig.engine.SetSoundMap( m );
+                for ( int i = 0; i < 4; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+                const VoiceHandle remapped = next();
+                rig.engine.SetSoundMap( std::make_shared<SoundMap>( *m ) );
+                Vec3 remappedDir;
+                const int remappedBlocks = firstHeard( remapped, remappedDir );
+                end( remapped );
+                const EngineStats st = rig.engine.Stats();
+                std::printf( "    the sound map taken away meanwhile (five times): heard by block %d; replaced: in block %d, from %.2f to the right; %u blocks not finite\n",
+                    unmappedBlocks, remappedBlocks, remappedDir.x, st.nonFiniteBlocks );
+                Check( unmappedBlocks < 12, Fmt( "the sound map taken away while a travel was on its way: heard by block %d", unmappedBlocks ) );
+                Check( remappedBlocks > 0 && remappedDir.x > 0.2f && st.nonFiniteBlocks == 0, Fmt( "the sound map replaced while a travel was on its way: from the doorway's side (%.2f to the right)", remappedDir.x ) );
+            }
         }
 
         // One room: the reverb's level against the direct sound, as the room's absorption says.
@@ -2554,9 +2637,12 @@ int main( int argc, char** argv )
         ultra::TestUltraSeams();
         ultra::TestUltraFile();
         ultra::TestUltraSizes();
+        ultra::TestUltraZoneMask();
         ultra::TestUltraGround();
         ultra::TestUltraVent();
         ultra::TestUltraTerrain();
+        ultra::TestUltraWideBounds();
+        ultra::TestUltraEstimateRates();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
@@ -2593,9 +2679,12 @@ int main( int argc, char** argv )
         ultra::TestUltraSeams();
         ultra::TestUltraFile();
         ultra::TestUltraSizes();
+        ultra::TestUltraZoneMask();
         ultra::TestUltraGround();
         ultra::TestUltraVent();
         ultra::TestUltraTerrain();
+        ultra::TestUltraWideBounds();
+        ultra::TestUltraEstimateRates();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
@@ -2653,9 +2742,12 @@ int main( int argc, char** argv )
     ultra::TestUltraSeams();
     ultra::TestUltraFile();
     ultra::TestUltraSizes();
+    ultra::TestUltraZoneMask();
     ultra::TestUltraGround();
     ultra::TestUltraVent();
     ultra::TestUltraTerrain();
+    ultra::TestUltraWideBounds();
+    ultra::TestUltraEstimateRates();
     handover::TestHandover();
     TestRoomReverb();
     TestEngine();

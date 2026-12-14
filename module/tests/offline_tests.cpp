@@ -12,6 +12,7 @@
 #include "engine/sound_bank.h"
 #include "engine/limiter.h"
 #include "engine/loopback.h"
+#include "engine/room_reverb.h"
 #include "geometry/bsp.h"
 #include "geometry/world.h"
 #include "acoustics/occlusion.h"
@@ -33,6 +34,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <random>
 #include <string>
 #include <thread>
@@ -611,6 +613,182 @@ static void TestPause( Rig& rig, SoundId noise )
     Check( PeakAbs( afterFade ) == 0.0, "paused output is silent after a one-block fade" );
     Check( Rms( resumed, 0 ) > 1e-3, "the voice continues after resuming" );
     Check( rig.engine.Stats().activeVoices == 0, "the voice can still be stopped" );
+}
+
+// Round 14: a NaN or infinity from Lua must not poison a voice slot, the listener or the
+// output for good (one used to leave every later sound in that slot non-finite).
+static void TestNonFinite( Rig& rig, SoundId noise )
+{
+    std::printf( "non-finite input\n" );
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    auto finite = []( const std::vector<float>& v ) { for ( float x : v ) if ( !std::isfinite( x ) ) return false; return true; };
+    rig.Settings( []( EngineSettings& ) {} );   // air absorption and HRTF on: the effects that kept a NaN
+    rig.engine.SetListener( ListenerState{} );
+    rig.Render( 0.05f );
+    const uint32_t nonFinite0 = rig.engine.Stats().nonFiniteBlocks;
+
+    PlayParams bad; bad.sound = noise; bad.position = { nan, 0.0f, 0.0f }; bad.loop = true;
+    PlayResult result = PlayResult::Ok;
+    Check( rig.engine.Play( bad, &result ) == kNoVoice && result == PlayResult::NotReady, "a sound at a NaN position is refused" );
+    bad.position = { 50.0f, 0.0f, 0.0f }; bad.velocity = { 0.0f, inf, 0.0f };
+    Check( rig.engine.Play( bad ) == kNoVoice, "... and one with an infinite velocity" );
+
+    PlayParams p; p.sound = noise; p.position = { 200.0f, 0.0f, 0.0f }; p.loop = true;
+    VoiceHandle h = rig.engine.Play( p );
+    rig.Render( 0.1f );
+    rig.engine.Update( h, { nan, nan, nan }, { 0.0f, 0.0f, 0.0f }, nan, nan );
+    auto during = rig.Render( 0.2f );
+    rig.engine.Update( h, { 200.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 1.0f, 1.0f );
+    auto after = rig.Render( 0.2f );
+    Check( finite( during ) && finite( after ) && Rms( during, 0 ) > 1e-3 && Rms( after, 0 ) > 1e-3,
+           "an Update with a NaN position, volume and pitch keeps the sound where and how it was" );
+
+    ListenerState badListener; badListener.position = { nan, 0.0f, 0.0f };
+    rig.engine.SetListener( badListener );
+    auto listenerNan = rig.Render( 0.2f );
+    rig.engine.SetListener( ListenerState{} );
+    Check( finite( listenerNan ) && Rms( listenerNan, 0 ) > 1e-3, "a NaN listener is ignored: the sound plays on" );
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.1f );
+
+    std::vector<Body> bodies( 2 );
+    bodies[ 0 ].bottom = { 100.0f, 0.0f, -40.0f }; bodies[ 0 ].top = { 100.0f, 0.0f, 40.0f };
+    bodies[ 1 ].bottom = { nan, 0.0f, 0.0f };
+    rig.engine.SetBodies( bodies );
+    rig.engine.SetDoorOpen( 0, nan );
+
+    // A new sound in the same slot (the lowest free one) is clean.
+    VoiceHandle again = rig.engine.Play( p );
+    auto fresh = rig.Render( 0.3f );
+    rig.engine.Stop( again, 0.0f );
+    rig.engine.SetBodies( {} );
+    rig.Render( 0.1f );
+    Check( ( again & 0xFFFF ) == ( h & 0xFFFF ) && finite( fresh ) && Rms( fresh, 0 ) > 1e-3, "the next sound in that slot is clean and heard" );
+    Check( rig.engine.Stats().nonFiniteBlocks == nonFinite0, Fmt( "no output block had to be silenced (%.0f)", double( rig.engine.Stats().nonFiniteBlocks - nonFinite0 ) ) );
+
+    // A blast's numbers that aren't finite are refused (std::clamp keeps a NaN: the hearing curve
+    // stayed NaN, and every block after it was silenced).
+    DeafParams deaf;
+    deaf.silence = nan;
+    rig.engine.Deafen( deaf );
+    rig.engine.EarRing( nan );
+    rig.engine.EndDeafness( nan );
+    VoiceHandle heard = rig.engine.Play( p );
+    auto deafened = rig.Render( 0.3f );
+    rig.engine.Stop( heard, 0.0f );
+    rig.Render( 0.1f );
+    Check( finite( deafened ) && Rms( deafened, 0 ) > 1e-3 && rig.engine.Hearing() > 0.999f && rig.engine.Stats().nonFiniteBlocks == nonFinite0,
+           Fmt( "a deafness with NaN numbers is refused (hearing %.3f)", double( rig.engine.Hearing() ) ) );
+
+    // A setting that isn't finite (a cvar set to "nan" reads as NaN) keeps its last value: it reached
+    // every voice's gain and the reverbs.
+    rig.Settings( [ nan ]( EngineSettings& s ) { s.distance.referenceMetres = nan; s.masterGain = nan; s.wind = nan; } );
+    VoiceHandle nanSet = rig.engine.Play( p );
+    auto nanSetOut = rig.Render( 0.3f );
+    rig.engine.Stop( nanSet, 0.0f );
+    rig.Settings( []( EngineSettings& ) {} );
+    rig.Render( 0.1f );
+    Check( finite( nanSetOut ) && Rms( nanSetOut, 0 ) > 1e-3 && rig.engine.Stats().nonFiniteBlocks == nonFinite0,
+           Fmt( "settings with NaN keep their last values: the sound plays on (%.1f dB)", Db( Rms( nanSetOut, 0 ) ) ) );
+
+    // A float WAV can hold NaN and infinite samples (any addon's file): they decode as silence.
+    std::vector<float> wav = Sine( rig.rate, rig.rate, 440.0f, 0.5f );
+    for ( size_t i = 0; i < wav.size(); i += 97 ) wav[ i ] = nan;
+    const SoundId nanFile = rig.Load( "nan_float_wav", MakeWav( wav, 1, rig.rate, 32, 3 ) );
+    PlayParams pf = p;
+    pf.sound = nanFile;
+    VoiceHandle fromFile = rig.engine.Play( pf );
+    auto fileOut = rig.Render( 0.3f );
+    rig.engine.Stop( fromFile, 0.0f );
+    rig.Render( 0.1f );
+    Check( fromFile != kNoVoice && finite( fileOut ) && Rms( fileOut, 0 ) > 1e-3 && rig.engine.Stats().nonFiniteBlocks == nonFinite0,
+           Fmt( "a float WAV with NaN samples plays, finite and heard (%.1f dB)", Db( Rms( fileOut, 0 ) ) ) );
+
+    // The audio thread's own guards, for whatever gets past the boundary: a voice whose volume turns
+    // NaN there (a test hook) ends, the block it spoilt is silenced, the reverbs it fed start clean,
+    // and the next sound in its slot gets a new direct effect (a reset kept the NaN) and is heard.
+    const uint32_t repaired0 = rig.engine.Stats().repairedVoices;
+    VoiceHandle spoilt = rig.engine.Play( p );
+    rig.Render( 0.1f );
+    rig.engine.SpoilVoiceForTest( spoilt );
+    auto spoiltOut = rig.Render( 0.1f );
+    const bool spoiltEnded = !rig.engine.VoiceAlive( spoilt ) && rig.engine.Stats().activeVoices == 0;
+    const uint32_t silenced = rig.engine.Stats().nonFiniteBlocks;
+    VoiceHandle mended = rig.engine.Play( p );
+    auto mendedOut = rig.Render( 0.3f );
+    rig.engine.Stop( mended, 0.0f );
+    rig.Render( 0.1f );
+    const auto st = rig.engine.Stats();
+    char spoiltWhy[ 320 ];
+    std::snprintf( spoiltWhy, sizeof( spoiltWhy ),
+        "a voice spoilt past the boundary ends, its block silenced (%u), nothing after (%u); the next sound in its slot (%u, %u) gets a new effect (%u) and is heard (%.1f dB)",
+        unsigned( silenced - nonFinite0 ), unsigned( st.nonFiniteBlocks - silenced ), unsigned( spoilt & 0xFFFF ), unsigned( mended & 0xFFFF ),
+        unsigned( st.repairedVoices - repaired0 ), Db( Rms( mendedOut, 0 ) ) );
+    Check( finite( spoiltOut ) && spoiltEnded && silenced - nonFinite0 <= 2 && ( spoilt & 0xFFFF ) == ( mended & 0xFFFF ) && st.repairedVoices > repaired0 &&
+               st.nonFiniteBlocks == silenced && finite( mendedOut ) && Rms( mendedOut, 0 ) > 1e-3,
+           spoiltWhy );
+
+    // The room reverb lets go of a NaN instead of ringing it for good.
+    RoomReverb reverb;
+    reverb.Init( rig.rate );
+    const float t60[ 3 ] = { 1.0f, 1.0f, 1.0f };
+    reverb.Configure( t60, 5.0f );
+    std::vector<float> in( 256, 0.0f ), l( 256, 0.0f ), r( 256, 0.0f );
+    in[ 3 ] = nan;
+    reverb.Process( in.data(), l.data(), r.data(), 256 );
+    in[ 3 ] = 0.0f;
+    std::fill( l.begin(), l.end(), 0.0f );
+    std::fill( r.begin(), r.end(), 0.0f );
+    for ( int k = 0; k < 20; k++ ) reverb.Process( in.data(), l.data(), r.data(), 256 );
+    Check( finite( l ) && finite( r ) && reverb.Silent(), "a room reverb fed a NaN starts clean again" );
+}
+
+// Round 14: while the audio thread takes no commands (the output device is gone), the frame's
+// listener and per-sound updates fill the queue; a Stop sent then must still arrive.
+static void TestCommandQueueFull( Rig& rig, SoundId noise )
+{
+    std::printf( "command queue full\n" );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    PlayParams p; p.sound = noise; p.position = { 100.0f, 0.0f, 0.0f }; p.loop = true;
+    VoiceHandle h = rig.engine.Play( p );
+    const double playing = Rms( rig.Render( 0.1f ), 0 );
+    const uint32_t dropped0 = rig.engine.Stats().droppedCommands;
+    // 10 s at 60 fps with 15 sounds following: no Render, as with no output device.
+    for ( int frame = 0; frame < 600; frame++ )
+    {
+        rig.engine.SetListener( ListenerState{} );
+        for ( int k = 0; k < 15; k++ ) rig.engine.Update( h, p.position, {}, 1.0f, 1.0f );
+    }
+    const uint32_t dropped = rig.engine.Stats().droppedCommands - dropped0;
+    rig.engine.Stop( h, 0.0f );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.masterGain = 0.5f; } );
+    rig.engine.SetListener( ListenerState{} );   // more of the frame's commands: still no room
+    const auto waiting = rig.engine.Stats();
+    Check( dropped > 4000 && waiting.deferredCommands == 0, Fmt( "the full queue refused the updates (%.0f dropped), the Stop and settings still fit (%.0f waiting)", double( dropped ), double( waiting.deferredCommands ) ) );
+    Check( !rig.engine.VoiceAlive( h ), "the stopped loop counts as stopping at once" );
+    // The device comes back.
+    auto back = rig.Render( 1.0f );
+    const auto st = rig.engine.Stats();
+    const size_t tail = back.size() / 2;
+    std::vector<float> last( back.begin() + std::ptrdiff_t( tail ), back.end() );
+    Check( st.activeVoices == 0 && playing > 1e-3 && Rms( last, 0 ) < playing * 0.01, Fmt( "after the device comes back the loop is gone (%.0f voices, %.1f dB)", double( st.activeVoices ), Db( Rms( last, 0 ) / playing ) ) );
+
+    // Past the reserve too: a Stop waits on the game thread and goes first once there is room.
+    VoiceHandle h2 = rig.engine.Play( p );
+    rig.Render( 0.1f );
+    for ( int k = 0; k < 4096; k++ ) rig.engine.Stop( 0xFFFF0000u | 1000u, 0.0f );   // stops for no voice fill the reserve
+    rig.engine.Stop( h2, 0.0f );
+    const auto full = rig.engine.Stats();
+    rig.engine.SetListener( ListenerState{} );
+    rig.Render( 0.1f );
+    rig.engine.SetListener( ListenerState{} );   // sends what still waits
+    auto back2 = rig.Render( 0.5f );
+    std::vector<float> last2( back2.begin() + std::ptrdiff_t( back2.size() / 2 ), back2.end() );
+    Check( full.deferredCommands > 0 && rig.engine.Stats().deferredCommands == 0 && rig.engine.Stats().activeVoices == 0 && Rms( last2, 0 ) < playing * 0.01,
+           Fmt( "a Stop past the reserve waits (%.0f waiting) and still stops the loop", double( full.deferredCommands ) ) );
+    rig.Settings( []( EngineSettings& ) {} );
+    rig.Render( 0.05f );
 }
 
 // Volume changes and the A/B switch must ramp, not jump (a jump is an audible click).
@@ -1902,6 +2080,24 @@ static void TestCacheFiles()
     Check( !cache::Read( path + L".missing", key, back, error ) && error == "missing", "a missing file is reported as missing" );
     DeleteFileW( path.c_str() );
     DeleteFileW( ( path + L".tmp" ).c_str() );
+
+    // The map's version hashed lump by lump as the lumps arrive (round 14, map_bindings.cpp): the
+    // same value as all of them at once, and a part out of order or sent again is noticed.
+    const std::vector<std::vector<uint8_t>> parts = { { 1, 2, 3 }, {}, { 4, 5 }, { 6, 7, 8, 9 } };
+    uint64_t whole = 0x5042534D41503031ull;
+    for ( size_t i = 0; i < parts.size(); i++ )
+        if ( !parts[ i ].empty() ) whole = cache::Hash( parts[ i ].data(), parts[ i ].size(), whole ^ uint64_t( i ) );
+    cache::HashChain chain, again, swapped;
+    chain.Start( 0x5042534D41503031ull );
+    again.Start( 0x5042534D41503031ull );
+    swapped.Start( 0x5042534D41503031ull );
+    for ( size_t i = 0; i < parts.size(); i++ ) chain.Add( int( i ), parts[ i ].data(), parts[ i ].size() );
+    again.Add( 0, parts[ 0 ].data(), parts[ 0 ].size() );
+    again.Add( 0, parts[ 0 ].data(), parts[ 0 ].size() );
+    swapped.Add( 2, parts[ 2 ].data(), parts[ 2 ].size() );
+    swapped.Add( 0, parts[ 0 ].data(), parts[ 0 ].size() );
+    Check( chain.ordered && chain.value == whole && !again.ordered && !swapped.ordered,
+           "the map's version hashed part by part equals it hashed at once; a part again or out of order is noticed" );
 }
 
 // Runs on a real map when the GMod install is there (skipped otherwise).
@@ -2181,6 +2377,8 @@ int main( int argc, char** argv )
     TestSpeedOfSoundDelay( rig, clickId );
     TestDoppler( rig, sine );
     TestPause( rig, noise );
+    TestNonFinite( rig, noise );
+    TestCommandQueueFull( rig, noise );
     TestGainRamp( rig, sine );
     TestDecoding( rig );
     TestDistanceVariant( rig );

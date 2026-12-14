@@ -80,4 +80,9 @@ namespace pbs::soundmap
     bool MeasureRoomReverb( const geo::World& world, const std::vector<AcousticMaterial>& materials, SoundMap& map,
                             const RoomRaySettings& settings, RoomRayStats* stats = nullptr,
                             std::vector<SpaceRays>* details = nullptr, const std::atomic<bool>* cancel = nullptr );
+
+    // The bake's extra threads (these rays; the clearance, bake.cpp: round 14) take the calling
+    // thread's priority: CallerPriority on it, MatchCallerPriority on each worker.
+    int CallerPriority();
+    void MatchCallerPriority( int callerPriority );
 }

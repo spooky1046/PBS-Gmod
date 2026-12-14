@@ -274,6 +274,10 @@ namespace pbs
             error = "file decoded to zero samples";
             return false;
         }
+        // Round 14: a float WAV can hold NaN or infinite samples (any addon's file, or a server's).
+        // One spoilt the voice's direct effect for good, and the reverbs it fed. Silence instead,
+        // and nothing past +30 dBFS (no real sound; a huge value would overflow on the way).
+        for ( float& s : samples ) s = std::isfinite( s ) ? std::clamp( s, -32.0f, 32.0f ) : 0.0f;
 
         out.channels = int( channels );
         out.frames = int64_t( samples.size() / channels );

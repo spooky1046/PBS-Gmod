@@ -27,6 +27,7 @@
 #include "bake.h"
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -34,31 +35,69 @@
 
 namespace pbs::soundmap
 {
-    // A set of cells (bits, row by row in x), on a grid of cells `scale` cubes wide.
+    // A set of cells (bits, row by row in x), on a grid of cells `scale` cubes wide. Sparse (round 14):
+    // a tile is one word of a row (64 cells in x) for 8 rows in y and 8 in z (512 bytes), made on the
+    // first Set in it. As one dense bitset over gm_construct's coarse grid a mask took 490 MB whatever
+    // it held, and Ultra kept five alive in its fine pass (4.9 GB peak); its zones fill a few MB of tiles.
     struct ZoneMask
     {
+        static constexpr size_t kTileWords = 64;    // 8 rows in y by 8 in z
         int scale = 1;
         int nx = 0, ny = 0, nz = 0;                 // cells
         int words = 0;                              // per row
-        std::vector<uint64_t> bits;
+        int ty = 0, tz = 0;                         // tiles in y and in z
+        std::vector<int32_t> tiles;                 // per tile (x fastest): its place in `blocks` / kTileWords (-1: none, all clear)
+        std::vector<uint64_t> blocks;               // the made tiles' words
 
         void Allocate( int cellScale, int sizeX, int sizeY, int sizeZ );
+        bool Allocated() const { return !tiles.empty(); }
+        size_t TileOf( int w, int y, int z ) const { return size_t( w ) + size_t( words ) * ( size_t( y >> 3 ) + size_t( ty ) * size_t( z >> 3 ) ); }
+        static size_t InTile( int y, int z ) { return size_t( ( z & 7 ) * 8 + ( y & 7 ) ); }
+        // The word of row (y, z) with cells 64 w .. 64 w + 63 (all clear where no tile is made).
+        uint64_t Word( int w, int y, int z ) const
+        {
+            const int32_t t = tiles[ TileOf( w, y, z ) ];
+            return t < 0 ? 0 : blocks[ size_t( t ) * kTileWords + InTile( y, z ) ];
+        }
+        uint64_t& WordRef( int w, int y, int z );   // makes its tile
         bool Cell( int cx, int cy, int cz ) const
         {
             if ( cx < 0 || cy < 0 || cz < 0 || cx >= nx || cy >= ny || cz >= nz ) return false;
-            return ( ( bits[ ( size_t( cz ) * size_t( ny ) + size_t( cy ) ) * size_t( words ) + size_t( cx >> 6 ) ] >> ( cx & 63 ) ) & 1 ) != 0;
+            return ( ( Word( cx >> 6, cy, cz ) >> ( cx & 63 ) ) & 1 ) != 0;
         }
         void Set( int cx, int cy, int cz )
         {
             if ( cx < 0 || cy < 0 || cz < 0 || cx >= nx || cy >= ny || cz >= nz ) return;
-            bits[ ( size_t( cz ) * size_t( ny ) + size_t( cy ) ) * size_t( words ) + size_t( cx >> 6 ) ] |= uint64_t( 1 ) << ( cx & 63 );
+            WordRef( cx >> 6, cy, cz ) |= uint64_t( 1 ) << ( cx & 63 );
+        }
+        void Clear( int cx, int cy, int cz )
+        {
+            if ( cx < 0 || cy < 0 || cz < 0 || cx >= nx || cy >= ny || cz >= nz ) return;
+            const int32_t t = tiles[ TileOf( cx >> 6, cy, cz ) ];
+            if ( t >= 0 ) blocks[ size_t( t ) * kTileWords + InTile( cy, cz ) ] &= ~( uint64_t( 1 ) << ( cx & 63 ) );
         }
         // A cube of the fine grid (`scale` cubes to a cell).
         bool Fine( int x, int y, int z ) const { return x >= 0 && y >= 0 && z >= 0 && Cell( x / scale, y / scale, z / scale ); }
         // Grows the set by `cells` in every direction (a box: Chebyshev distance).
         void Dilate( int cells );
+        void Add( const ZoneMask& other );          // ... and other's cells (the same grid)
+        void Remove( const ZoneMask& other );       // ... less other's cells (the same grid)
+        // Each cell of the set, tile by tile.
+        template <typename F> void ForEachCell( F&& f ) const
+        {
+            for ( size_t i = 0; i < tiles.size(); i++ )
+            {
+                if ( tiles[ i ] < 0 ) continue;
+                const int w = int( i % size_t( words ) ), y0 = int( ( i / size_t( words ) ) % size_t( ty ) ) * 8, z0 = int( i / ( size_t( words ) * size_t( ty ) ) ) * 8;
+                const uint64_t* tile = blocks.data() + size_t( tiles[ i ] ) * kTileWords;
+                for ( size_t k = 0; k < kTileWords; k++ )
+                    for ( uint64_t word = tile[ k ]; word; word &= word - 1 )
+                        f( w * 64 + int( std::bitset<64>( ( word & ( ~word + 1 ) ) - 1 ).count() ), y0 + int( k & 7 ), z0 + int( k >> 3 ) );
+            }
+        }
         uint64_t Count() const;
         bool Empty() const;
+        uint64_t MemoryBytes() const { return uint64_t( tiles.capacity() ) * sizeof( int32_t ) + uint64_t( blocks.capacity() ) * sizeof( uint64_t ); }
     };
 
     // One pass of the bake with Ultra's options (bake.cpp; a plain bake passes none).

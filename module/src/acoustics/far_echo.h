@@ -75,6 +75,9 @@ namespace pbs
 
         // Audio thread: take this block's send (mono, frameSize) and add the echoes to left/right.
         void Process( const float* send, const ListenerState& listener, float* left, float* right );
+        // Audio thread (round 14): every delay line and filter back to silence, after a block that
+        // wasn't finite (one NaN in a tap's low-pass stayed there for good).
+        void ResetAudio();
 
         // The arrivals found around a point (tests and diagnosis).
         static std::vector<FarTap> Compute( const geo::World& world, const std::vector<AcousticMaterial>& materials, Vec3 listener, float horizon );

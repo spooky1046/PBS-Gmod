@@ -182,5 +182,8 @@ namespace pbs
         }
         // Rough "still ringing" measure (decays with the tail).
         m_energy = 0.9f * m_energy + energy / float( std::max( 1, n ) );
+        // Round 14: a non-finite input would ring in the lines for good (and Silent() is false for
+        // NaN, so the bus would never be let go): start clean instead.
+        if ( !std::isfinite( m_energy ) ) Reset();
     }
 }

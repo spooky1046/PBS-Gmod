@@ -134,8 +134,17 @@ local function ReemitVanilla( name, pos, entIndex, chan, vol, level, flags, pitc
 	return vanillaName
 end
 
+-- A start for an instance id that still has a record: the server reused the id (they wrap at
+-- 65,535), so that record is an old sound it no longer follows. It stops rather than playing on
+-- where nothing can reach it (round 14). A held start has no sound yet.
+local function ReplaceRecord( inst )
+	local old = relayed[ inst ]
+	if ( old and !old.holding ) then StopSoundRecord( old, 0.05 ) end
+end
+
 -- Record a relayed sound that PBS has started playing.
 local function RecordRelayed( e, name, ent, handle, attached )
+	ReplaceRecord( e.inst )
 	local ends, loops = SoundEnds( name, e.pitch )
 	if ( loops ) then ReportLoop( name ) end
 	relayed[ e.inst ] = { handle = handle, ent = ent, name = name, pos = e.pos, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime(), attached = attached }
@@ -144,6 +153,7 @@ end
 
 -- PBS can't play it (not decoded, and not loading or no longer worth waiting for): vanilla.
 local function RelayedFallback( e, name, traced )
+	ReplaceRecord( e.inst )
 	local vanillaName = ReemitVanilla( name, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
 	relayed[ e.inst ] = { vanilla = true, ent = e.ent > 0 and Entity( e.ent ) or NULL, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, vanillaName = vanillaName, ends = SysTime() + 10, lifecycle = e.patch, started = SysTime() }
 	stats.vanillaFallback = stats.vanillaFallback + 1
@@ -183,6 +193,7 @@ local function PlayRelayed( e, name )
 		local entry = { kind = "relayed", e = e, name = name, traced = traced, deadline = SysTime() + HOLD_TIME }
 		held[ #held + 1 ] = entry
 		stats.held = stats.held + 1
+		ReplaceRecord( e.inst )
 		relayed[ e.inst ] = { holding = entry, ent = ent, name = name, lifecycle = e.patch, started = SysTime(), ends = entry.deadline + 1 }
 		Trace( "hold", name, e.ent, traced, "waiting for PBS to decode" )
 	else
@@ -476,8 +487,12 @@ PBS.Hook( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
 	if ( fullUpdate ) then return end
 	for id, s in pairs( relayed ) do
 		-- (A vanilla copy played while the file was still loading: whether it loops is known by now.)
-		local loops = s.lifecycle or s.ends == math.huge or ( s.vanilla and PBS.Engine.Info( s.name ) and PBS.Engine.Info( s.name ).loops )
-		if ( s.ent == ent and loops ) then StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end
+		-- Only this entity's records are asked (round 14: every record was, with two Engine.Info calls
+		-- for a vanilla one, on every removal).
+		if ( s.ent == ent ) then
+			local loops = s.lifecycle or s.ends == math.huge or ( s.vanilla and PBS.Engine.Info( s.name ) and PBS.Engine.Info( s.name ).loops )
+			if ( loops ) then StopSoundRecord( s, 0.05 ) relayed[ id ] = nil end
+		end
 	end
 	for key, s in pairs( locals ) do
 		if ( s.ent == ent and ( s.patch or s.ends == math.huge ) ) then StopSoundRecord( s, 0.05 ) locals[ key ] = nil end
@@ -501,7 +516,8 @@ local function UpdateSounds( tbl, now )
 				-- event put it (volume and pitch still apply).
 				PBS.Engine.Update( s.handle, s.pos or s.ent:GetPos(), vector_origin, s.vol, s.pitch )
 			elseif ( !s.fixed ) then
-				PBS.Engine.Update( s.handle, PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ), s.ent:GetVelocity(), s.vol, s.pitch )
+				-- Valid and not dormant: no fallback position to read (round 14).
+				PBS.Engine.Update( s.handle, PBS.Engine.LivePosition( s.ent, s.chan ), s.ent:GetVelocity(), s.vol, s.pitch )
 			end
 		end
 	end

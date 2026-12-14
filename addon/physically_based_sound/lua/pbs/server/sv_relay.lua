@@ -4,7 +4,7 @@
 
 local N, Rules, C = PBS.Net, PBS.Rules, PBS.Capture
 
-local relayCvar = CreateConVar( "pbs_relay", "1", FCVAR_ARCHIVE, "Relay game sounds to clients running Physically Based Sound." )
+local relayCvar = GetConVar( "pbs_relay" )   -- sh_protocol.lua (replicated, so the settings window shows it)
 local lossCvar = CreateConVar( "pbs_relay_test_loss", "0", 0, "Testing only: fraction of relay events (including stops) to drop.", 0, 1 )
 
 local BUDGET_BYTES, BUDGET_EVENTS = 1000, 48    -- per client per tick, unreliable (plan A6)
@@ -16,11 +16,18 @@ local ready = {}            -- [ply] = true once the client runs PBS with our pr
 local soundIds, soundNames, nextSound = {}, {}, 1
 local registered = {}       -- [ply] = { [soundId] = true }
 local loopingNames = {}     -- wave name -> true, reported by clients from cue points
+local loopingCount = 0
+local loopReports = {}      -- [ply] = names they had taken this map
+local MAX_LOOPING_NAMES, MAX_LOOP_REPORTS = 2048, 256
 local instances = {}        -- [inst id] = instance
 local byKey = {}            -- "entIndex|name" -> instance
 local byEnt = {}            -- entIndex -> { [inst id] = true }
 local byPatch = setmetatable( {}, { __mode = "k" } )
 local nextInst = 1
+-- One-shots by when they end, in tenths of a second (round 14: Tick looked at every instance, every
+-- tick, for the few that had ended). firstSlot: no slot before it holds any.
+local SLOT = 0.1
+local ending, firstSlot = {}, math.huge
 local queues = {}
 
 local stats = { taken = 0, reemits = 0, sentBytes = 0, sentEvents = 0, dropped = 0, ticks = 0, maxTickBytes = 0, testDropped = 0 }
@@ -275,12 +282,16 @@ local function OnEmit( data )
 	end
 	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
 
+	-- A free id (round 14): ids wrap at 65,535 while a long-lived loop keeps its own, and a reused
+	-- one made the client drop that loop's record without stopping it (it played on for good).
+	local id, tries = nextInst, 0
+	while ( instances[ id ] and tries < 65535 ) do id, tries = id % 65535 + 1, tries + 1 end
 	local inst = {
-		id = nextInst, key = key, name = name, origName = data.OriginalSoundName, entIndex = entIndex, pos = pos, chan = chan,
+		id = id, key = key, name = name, origName = data.OriginalSoundName, entIndex = entIndex, pos = pos, chan = chan,
 		keyOrig = data.OriginalSoundName and ( entIndex .. "|" .. data.OriginalSoundName ) or nil,
 		patch = patch, loops = loops, watch = watch, ent = data.Entity, lastActive = CurTime(), players = {}, created = CurTime(),
 	}
-	nextInst = nextInst % 65535 + 1
+	nextInst = id % 65535 + 1
 	instances[ inst.id ] = inst
 	byKey[ key ] = inst
 	if ( inst.keyOrig ) then byKey[ inst.keyOrig ] = byKey[ inst.keyOrig ] or inst end
@@ -290,6 +301,10 @@ local function OnEmit( data )
 
 	local ok, duration = pcall( SoundDuration, name )
 	inst.expires = CurTime() + ( ok and isnumber( duration ) and duration > 0 and duration or 3 ) + 1
+	local slot = math.floor( inst.expires / SLOT )
+	ending[ slot ] = ending[ slot ] or {}
+	table.insert( ending[ slot ], inst )
+	firstSlot = math.min( firstSlot, slot )
 
 	local soundId = SoundId( name )
 	local delayMs = ( data.SoundTime and data.SoundTime > CurTime() ) and ( data.SoundTime - CurTime() ) * 1000 or 0
@@ -399,10 +414,26 @@ local function SendEvents( msg, ply, list, reliable )
 end
 
 hook.Add( "Tick", "pbs_relay_send", function()
-	-- One-shots that have ended are forgotten (clients end them on their own).
+	-- One-shots that have ended are forgotten (clients end them on their own): those in the slots up
+	-- to now. A loop stays a loop (loopingNames only grows), so it leaves its slot for good.
 	local now = CurTime()
-	for id, inst in pairs( instances ) do
-		if ( !Lifecycle( inst ) and now > inst.expires ) then Forget( inst ) end
+	local last = math.floor( now / SLOT )
+	if ( firstSlot <= last ) then
+		local first = last + 1
+		for slot = firstSlot, last do
+			local list = ending[ slot ]
+			if ( list ) then
+				local keep
+				for _, inst in ipairs( list ) do
+					if ( instances[ inst.id ] == inst and !Lifecycle( inst ) ) then
+						if ( now > inst.expires ) then Forget( inst ) else keep = keep or {} keep[ #keep + 1 ] = inst end
+					end
+				end
+				ending[ slot ] = keep
+				if ( keep ) then first = math.min( first, slot ) end
+			end
+		end
+		firstSlot = first
 	end
 
 	local loss = lossCvar:GetFloat()
@@ -486,11 +517,35 @@ net.Receive( N.READY, function( _, ply )
 	end
 end )
 
+-- Whether every file a sound can play is one the server reads itself: then Rules.Loops' answer
+-- stands, whatever a client says.
+local function ServerReads( name )
+	local clean = string.gsub( string.gsub( name, "^[%*%?!#><%^@%)}]+", "" ), "\\", "/" )
+	if ( string.find( clean, ".", 1, true ) ) then return file.Exists( "sound/" .. string.lower( clean ), "GAME" ) end   -- as Rules.Loops reads it
+	local props = sound.GetProperties( clean )
+	local waves = props and props.sound
+	if ( isstring( waves ) ) then waves = { waves } end
+	if ( !istable( waves ) or #waves == 0 ) then return false end
+	for _, w in ipairs( waves ) do
+		if ( !isstring( w ) or !ServerReads( w ) ) then return false end
+	end
+	return true
+end
+
+-- A client says a sound loops (its file has loop points). Round 14: the mark is for every player,
+-- so only a ready client is heard, only for sounds whose files the server can't read itself,
+-- and only so many names per player and in all.
 net.Receive( N.LOOPS, function( _, ply )
+	if ( !ready[ ply ] ) then return end
 	local n = math.min( net.ReadUInt( 8 ), 64 )
 	for i = 1, n do
 		local name = net.ReadString()
-		if ( soundIds[ name ] ) then loopingNames[ name ] = true end   -- only names we sent
+		if ( ( loopReports[ ply ] or 0 ) >= MAX_LOOP_REPORTS or loopingCount >= MAX_LOOPING_NAMES ) then return end
+		if ( soundIds[ name ] and !loopingNames[ name ] and !ServerReads( name ) ) then   -- only names we sent
+			loopingNames[ name ] = true
+			loopingCount = loopingCount + 1
+			loopReports[ ply ] = ( loopReports[ ply ] or 0 ) + 1
+		end
 	end
 end )
 
@@ -498,5 +553,6 @@ hook.Add( "PlayerDisconnected", "pbs_relay", function( ply )
 	ready[ ply ] = nil
 	queues[ ply ] = nil
 	registered[ ply ] = nil
+	loopReports[ ply ] = nil
 	for _, inst in pairs( instances ) do inst.players[ ply ] = nil end
 end )

@@ -91,5 +91,9 @@ if ( SERVER ) then
 	for _, name in ipairs( { N.READY, N.REG, N.EV, N.EVR, N.LIVE, N.LOOPS, N.STATE } ) do util.AddNetworkString( name ) end
 end
 
+-- The server relays its sounds (sv_relay.lua). Replicated (round 14) so the settings window shows
+-- the host's value; it was a server-only cvar, and the box always read off on other players' games.
+CreateConVar( "pbs_relay", "1", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Relay game sounds to clients running Physically Based Sound." )
+
 -- Sharing bakes (round 12, sv_bakeshare.lua): the host's setting, shown in every player's settings.
 CreateConVar( "pbs_bake_share_send", "0", { FCVAR_ARCHIVE, FCVAR_REPLICATED }, "Send your sound map bakes to players who join and have none (they check them against the map).", 0, 1 )

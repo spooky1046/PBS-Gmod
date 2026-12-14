@@ -614,21 +614,23 @@ namespace pbs::soundmap
             }
             out.measured = true;
         }
+    }
 
-        // Workers below normal when the caller is (the in-game bake runs at the lowest priority, in
-        // background mode and as an efficiency thread: copy that, so the extra threads never compete
-        // with the game).
-        void MatchCallerPriority( int callerPriority )
-        {
-            if ( callerPriority >= THREAD_PRIORITY_NORMAL ) return;
-            SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
-            SetThreadPriority( GetCurrentThread(), callerPriority );
-            THREAD_POWER_THROTTLING_STATE eco{};
-            eco.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
-            eco.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
-            eco.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
-            SetThreadInformation( GetCurrentThread(), ThreadPowerThrottling, &eco, sizeof( eco ) );
-        }
+    int CallerPriority() { return GetThreadPriority( GetCurrentThread() ); }
+
+    // Workers below normal when the caller is (the in-game bake runs at the lowest priority, in
+    // background mode and as an efficiency thread: copy that, so the extra threads never compete
+    // with the game).
+    void MatchCallerPriority( int callerPriority )
+    {
+        if ( callerPriority >= THREAD_PRIORITY_NORMAL ) return;
+        SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
+        SetThreadPriority( GetCurrentThread(), callerPriority );
+        THREAD_POWER_THROTTLING_STATE eco{};
+        eco.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+        eco.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+        eco.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+        SetThreadInformation( GetCurrentThread(), ThreadPowerThrottling, &eco, sizeof( eco ) );
     }
 
     bool MeasureRoomReverb( const geo::World& world, const std::vector<AcousticMaterial>& materials, SoundMap& map,
@@ -660,7 +662,7 @@ namespace pbs::soundmap
                 st.threads = threads;
                 std::atomic<int> next{ 0 };
                 std::atomic<uint32_t> leaks{ 0 };
-                const int callerPriority = GetThreadPriority( GetCurrentThread() );
+                const int callerPriority = CallerPriority();
                 auto work = [ & ]( bool worker )
                 {
                     if ( worker ) MatchCallerPriority( callerPriority );

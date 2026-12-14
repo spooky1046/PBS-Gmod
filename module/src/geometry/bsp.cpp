@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <unordered_set>
 
 namespace pbs::geo
@@ -54,44 +55,72 @@ namespace pbs::geo
                    c == "info_player_terrorist" || c == "info_player_counterterrorist" || c == "gmod_player_start" || c == "info_player_teamspawn";
         }
 
+        // Entity keys and values are views into the lump (round 14: a string for every key and value,
+        // and an output split into strings, took 30 ms of MapParse's frame on gm_boreas; now 9).
+        bool SameNoCase( std::string_view a, const char* lowerCase )
+        {
+            const size_t n = std::strlen( lowerCase );
+            if ( a.size() != n ) return false;
+            for ( size_t i = 0; i < n; i++ )
+                if ( std::tolower( static_cast<unsigned char>( a[ i ] ) ) != lowerCase[ i ] ) return false;
+            return true;
+        }
+        std::string Lower( std::string_view s )
+        {
+            std::string o( s );
+            for ( char& c : o ) c = char( std::tolower( static_cast<unsigned char>( c ) ) );
+            return o;
+        }
+        // std::atoi and sscanf on a view: through a buffer on the stack, or a string when it is longer.
+        int ToInt( std::string_view s )
+        {
+            char buf[ 32 ];
+            if ( s.size() >= sizeof( buf ) ) return std::atoi( std::string( s ).c_str() );
+            std::memcpy( buf, s.data(), s.size() );
+            buf[ s.size() ] = 0;
+            return std::atoi( buf );
+        }
+        Vec3 ToVec( std::string_view s )
+        {
+            Vec3 v;
+            char buf[ 128 ];
+            if ( s.size() >= sizeof( buf ) ) { std::sscanf( std::string( s ).c_str(), "%f %f %f", &v.x, &v.y, &v.z ); return v; }
+            std::memcpy( buf, s.data(), s.size() );
+            buf[ s.size() ] = 0;
+            std::sscanf( buf, "%f %f %f", &v.x, &v.y, &v.z );
+            return v;
+        }
+
         // The entity lump: { "key" "value" ... } blocks. Brush entities are kept, and the
         // positions of the sky camera and the spawn points.
         void ParseEntities( const LumpData& lump, std::vector<BrushEntity>& out, Bsp& bsp )
         {
             const char* p = reinterpret_cast<const char*>( lump.bytes.data() );
             const char* end = p + lump.bytes.size();
-            auto readQuoted = [ & ]( std::string& s ) -> bool
+            auto readQuoted = [ & ]( std::string_view& s ) -> bool
             {
                 while ( p < end && *p != '"' && *p != '}' ) p++;
                 if ( p >= end || *p != '"' ) return false;
                 const char* start = ++p;
-                while ( p < end && *p != '"' ) p++;
-                if ( p >= end ) return false;
-                s.assign( start, p );
+                const void* q = std::memchr( p, '"', size_t( end - p ) );
+                if ( !q ) { p = end; return false; }
+                p = static_cast<const char*>( q );
+                s = std::string_view( start, size_t( p - start ) );
                 p++;
                 return true;
-            };
-            auto parseVec = []( const std::string& s ) -> Vec3
-            {
-                Vec3 v;
-                std::sscanf( s.c_str(), "%f %f %f", &v.x, &v.y, &v.z );
-                return v;
             };
 
             // Round 12: whom the map's outputs turn on and off ("target,input,param,delay,times",
             // fields split by commas or, in newer maps, ESC), lower case; a name may end in '*'.
             std::vector<std::string> toggles;
-            auto lower = []( std::string s ) { for ( char& c : s ) c = char( std::tolower( static_cast<unsigned char>( c ) ) ); return s; };
-            auto output = [ & ]( const std::string& v )
+            auto output = [ & ]( std::string_view v )
             {
-                const char sep = v.find( '\x1b' ) != std::string::npos ? '\x1b' : ',';
-                std::vector<std::string> f;
-                size_t from = 0;
-                for ( size_t at; ( at = v.find( sep, from ) ) != std::string::npos && f.size() < 8; from = at + 1 ) f.push_back( v.substr( from, at - from ) );
-                f.push_back( v.substr( from ) );
-                if ( f.size() < 4 || f[ 0 ].empty() ) return;
-                const std::string input = lower( f[ 1 ] );
-                if ( input == "enable" || input == "disable" || input == "toggle" ) toggles.push_back( lower( f[ 0 ] ) );
+                const char sep = v.find( '\x1b' ) != std::string_view::npos ? '\x1b' : ',';
+                if ( std::count( v.begin(), v.end(), sep ) < 3 ) return;   // under 4 fields
+                const size_t a = v.find( sep ), b = v.find( sep, a + 1 );
+                const std::string_view target = v.substr( 0, a ), input = v.substr( a + 1, b - a - 1 );
+                if ( target.empty() ) return;
+                if ( SameNoCase( input, "enable" ) || SameNoCase( input, "disable" ) || SameNoCase( input, "toggle" ) ) toggles.push_back( Lower( target ) );
             };
 
             while ( p < end )
@@ -102,8 +131,8 @@ namespace pbs::geo
                 BrushEntity e;
                 bool brush = false;
                 int portalNumber = -1;
-                std::string target;
-                std::string key, value;
+                std::string_view target;
+                std::string_view key, value;
                 for ( ;; )
                 {
                     while ( p < end && ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ) ) p++;
@@ -112,17 +141,17 @@ namespace pbs::geo
                     if ( !readQuoted( key ) || !readQuoted( value ) ) break;
                     if ( key == "classname" ) e.classname = value;
                     else if ( key == "targetname" ) e.targetname = value;
-                    else if ( key == "origin" ) e.origin = parseVec( value );
-                    else if ( key == "angles" ) e.angles = parseVec( value );
-                    else if ( lower( key ) == "solidity" ) e.solidity = std::atoi( value.c_str() );   // Hammer writes "Solidity"
-                    else if ( key == "portalnumber" ) portalNumber = std::atoi( value.c_str() );
+                    else if ( key == "origin" ) e.origin = ToVec( value );
+                    else if ( key == "angles" ) e.angles = ToVec( value );
+                    else if ( SameNoCase( key, "solidity" ) ) e.solidity = ToInt( value );   // Hammer writes "Solidity"
+                    else if ( key == "portalnumber" ) portalNumber = ToInt( value );
                     else if ( key == "target" ) target = value;
                     else if ( key == "model" && value.size() > 1 && value[ 0 ] == '*' )
                     {
-                        e.model = std::atoi( value.c_str() + 1 );
+                        e.model = ToInt( value.substr( 1 ) );
                         brush = true;
                     }
-                    else if ( lower( key ) == "startdisabled" ) e.toggled = std::atoi( value.c_str() ) != 0;
+                    else if ( SameNoCase( key, "startdisabled" ) ) e.toggled = ToInt( value ) != 0;
                     else output( value );
                 }
                 if ( e.classname == "sky_camera" ) bsp.skyCameras.push_back( e.origin );
@@ -132,7 +161,7 @@ namespace pbs::geo
                     AreaPortal a;
                     a.key = portalNumber;
                     a.window = e.classname == "func_areaportalwindow";
-                    a.target = target;
+                    a.target = std::string( target );
                     bsp.areaPortals.push_back( std::move( a ) );
                 }
                 if ( brush && e.model > 0 ) out.push_back( std::move( e ) );
@@ -143,7 +172,7 @@ namespace pbs::geo
             for ( BrushEntity& e : out )
             {
                 if ( e.toggled || e.targetname.empty() ) continue;
-                const std::string name = lower( e.targetname );
+                const std::string name = Lower( e.targetname );
                 for ( const std::string& t : toggles )
                     if ( t == name || ( t.back() == '*' && name.compare( 0, t.size() - 1, t, 0, t.size() - 1 ) == 0 ) ) { e.toggled = true; break; }
             }

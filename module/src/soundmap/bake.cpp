@@ -12,7 +12,9 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <new>
 #include <numeric>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -113,7 +115,10 @@ namespace pbs::soundmap
                 bx = ( nx + kBrick - 1 ) / kBrick;
                 by = ( ny + kBrick - 1 ) / kBrick;
                 bz = ( nz + kBrick - 1 ) / kBrick;
-                m_table.assign( size_t( bx ) * by * bz, -1 );
+                tbx = ( bx + kTableBlock - 1 ) / kTableBlock;
+                tby = ( by + kTableBlock - 1 ) / kTableBlock;
+                tbz = ( bz + kTableBlock - 1 ) / kTableBlock;
+                m_tableBlocks.assign( size_t( tbx ) * tby * tbz, -1 );
 
                 // Which solids are sky, and every solid's material.
                 m_solidSky.resize( m_world.solids.size(), false );
@@ -194,17 +199,33 @@ namespace pbs::soundmap
 
             bool In( int x, int y, int z ) const { return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz; }
 
+            // Callers pass cubes in the grid (x, y, z >= 0). The last brick found is kept: the bake is
+            // bound by these lookups, and most neighbours lie in the same brick (round 14, with the
+            // rescue test in FloodAir: a fifth less bake time on gm_construct at Normal).
             Brick* Find( int x, int y, int z ) const
             {
-                const int32_t b = m_table[ size_t( x / kBrick ) + size_t( bx ) * ( size_t( y / kBrick ) + size_t( by ) * size_t( z / kBrick ) ) ];
-                return b < 0 ? nullptr : bricks[ size_t( b ) ].get();
+                const size_t key = Key( x, y, z );
+                if ( key == m_lastKey ) return m_lastBrick;
+                const int32_t b = TableAt( x, y, z );
+                if ( b < 0 ) return nullptr;
+                Remember( key, b );
+                return m_lastBrick;
             }
 
             // The brick holding a voxel, rasterizing the world into it the first time.
             Brick* Get( int x, int y, int z )
             {
-                int32_t& b = m_table[ size_t( x / kBrick ) + size_t( bx ) * ( size_t( y / kBrick ) + size_t( by ) * size_t( z / kBrick ) ) ];
-                if ( b >= 0 ) return bricks[ size_t( b ) ].get();
+                const size_t key = Key( x, y, z );
+                if ( key == m_lastKey ) return m_lastBrick;
+                const unsigned ix = unsigned( x ) / kBrick, iy = unsigned( y ) / kBrick, iz = unsigned( z ) / kBrick;
+                int32_t& block = m_tableBlocks[ size_t( ix / kTableBlock ) + size_t( tbx ) * ( size_t( iy / kTableBlock ) + size_t( tby ) * size_t( iz / kTableBlock ) ) ];
+                if ( block < 0 )
+                {
+                    block = int32_t( m_table.size() / kTableEntries );
+                    m_table.resize( m_table.size() + kTableEntries, -1 );
+                }
+                int32_t& b = m_table[ size_t( block ) * kTableEntries + TableLocal( ix, iy, iz ) ];
+                if ( b >= 0 ) { Remember( key, b ); return m_lastBrick; }
                 b = int32_t( bricks.size() );
                 auto brick = std::make_unique<Brick>();
                 brick->x0 = ( x / kBrick ) * kBrick;
@@ -213,7 +234,8 @@ namespace pbs::soundmap
                 brick->material.fill( kNoMaterial );
                 Rasterize( *brick );
                 bricks.push_back( std::move( brick ) );
-                return bricks.back().get();
+                Remember( key, b );
+                return m_lastBrick;
             }
 
             void MakeAirBrick( Brick& b )
@@ -230,7 +252,11 @@ namespace pbs::soundmap
 
             // Packed voxel id: brick index * 512 + local index.
             static uint32_t Pack( int32_t brick, int local ) { return uint32_t( brick ) * kBrickVoxels + uint32_t( local ); }
-            int32_t BrickIndex( int x, int y, int z ) const { return m_table[ size_t( x / kBrick ) + size_t( bx ) * ( size_t( y / kBrick ) + size_t( by ) * size_t( z / kBrick ) ) ]; }
+            int32_t BrickIndex( int x, int y, int z ) const { return Key( x, y, z ) == m_lastKey ? m_lastIndex : TableAt( x, y, z ); }
+            // Find and BrickIndex without the last brick: safe on several threads at once while no
+            // brick is made (round 14: the clearance).
+            Brick* Peek( int x, int y, int z ) const { const int32_t b = TableAt( x, y, z ); return b < 0 ? nullptr : bricks[ size_t( b ) ].get(); }
+            int32_t PeekIndex( int x, int y, int z ) const { return TableAt( x, y, z ); }
             void Unpack( uint32_t id, int& x, int& y, int& z ) const
             {
                 const Brick& b = *bricks[ id / kBrickVoxels ];
@@ -279,7 +305,33 @@ namespace pbs::soundmap
         private:
             const BakeInput& m_in;
             const geo::World& m_world;
-            std::vector<int32_t> m_table;
+            // The brick table in two levels (round 14): 8 x 8 x 8 bricks to a block, each block's entries
+            // made the first time one of its bricks is. Ultra's fine pass spans the whole coarse grid at
+            // k times the cubes (gm_construct: 60 M bricks, 242 MB as one dense table, which BakeAt
+            // then refused) while its air is in a few places.
+            static constexpr int kTableBlock = 8;
+            static constexpr size_t kTableEntries = size_t( kTableBlock ) * kTableBlock * kTableBlock;
+            static size_t TableLocal( unsigned ix, unsigned iy, unsigned iz ) { return size_t( ix % kTableBlock ) + size_t( kTableBlock ) * ( size_t( iy % kTableBlock ) + size_t( kTableBlock ) * size_t( iz % kTableBlock ) ); }
+            int tbx = 0, tby = 0, tbz = 0;           // blocks per side
+            std::vector<int32_t> m_tableBlocks;      // per block: its entries' place in m_table / kTableEntries (-1: none yet)
+            std::vector<int32_t> m_table;            // the made blocks' entries: a brick's index in `bricks` (-1: none)
+            // The last brick found (Find, Get, BrickIndex): its brick key (Key), index and brick.
+            mutable size_t m_lastKey = ~size_t( 0 );
+            mutable int32_t m_lastIndex = -1;
+            mutable Brick* m_lastBrick = nullptr;
+            size_t Key( int x, int y, int z ) const { return size_t( unsigned( x ) / kBrick ) + size_t( bx ) * ( size_t( unsigned( y ) / kBrick ) + size_t( by ) * size_t( unsigned( z ) / kBrick ) ); }
+            int32_t TableAt( int x, int y, int z ) const
+            {
+                const unsigned ix = unsigned( x ) / kBrick, iy = unsigned( y ) / kBrick, iz = unsigned( z ) / kBrick;
+                const int32_t block = m_tableBlocks[ size_t( ix / kTableBlock ) + size_t( tbx ) * ( size_t( iy / kTableBlock ) + size_t( tby ) * size_t( iz / kTableBlock ) ) ];
+                return block < 0 ? -1 : m_table[ size_t( block ) * kTableEntries + TableLocal( ix, iy, iz ) ];
+            }
+            void Remember( size_t key, int32_t b ) const
+            {
+                m_lastKey = key;
+                m_lastIndex = b;
+                m_lastBrick = bricks[ size_t( b ) ].get();
+            }
             std::vector<bool> m_solidSky;
             std::vector<uint16_t> m_solidMaterial;
             std::vector<int32_t> m_cap;   // per column: highest voxel z kept as air
@@ -741,8 +793,12 @@ namespace pbs::soundmap
                     for ( int f = 0; f < 6; f++ )
                     {
                         if ( ( fl & kFlagRescued ) && !( ( fl >> ( kFlagFaceShift + f ) ) & 1 ) ) continue;
-                        if ( tryAir( x + kFace[ f ][ 0 ], y + kFace[ f ][ 1 ], z + kFace[ f ][ 2 ] ) ) continue;
-                        if ( rescue ) rescueFrom( x, y, z, f );
+                        const int qx = x + kFace[ f ][ 0 ], qy = y + kFace[ f ][ 1 ], qz = z + kFace[ f ][ 2 ];
+                        if ( tryAir( qx, qy, qz ) || !rescue ) continue;
+                        // A walk starts only into a solid cube (kind() is 1 for kSolid alone): most faces
+                        // lead into air, and the walk's first tests cost more than this (round 14).
+                        const Brick* nb = g.In( qx, qy, qz ) ? g.Find( qx, qy, qz ) : nullptr;
+                        if ( nb && nb->state[ size_t( Local( qx, qy, qz ) ) ] == kSolid ) rescueFrom( x, y, z, f );
                     }
                     if ( air.size() > maxAir ) return 1;
                     if ( limit && air.size() - from > limit ) return 3;
@@ -834,7 +890,11 @@ namespace pbs::soundmap
             stats.voxelSize = voxelSize;
 
             Grid g( in, voxelSize, passOptions );
-            if ( uint64_t( g.bx ) * g.by * g.bz > 50000000ull ) { error = "too big"; return false; }
+            // A plain bake's size ladder steps up from here. Ultra's fine pass (a fixed grid) only holds
+            // bricks where its zones are (round 14: gm_construct's 60 M were refused, and Ultra quietly
+            // saved the Accurate bake); its air budget bounds it.
+            const uint64_t gridBricks = uint64_t( g.bx ) * g.by * g.bz;
+            if ( gridBricks > ( passOptions && passOptions->fixedGrid ? ( uint64_t( 1 ) << 28 ) : 50000000ull ) ) { error = "too big"; return false; }   // 2^28: what a file may hold (sound_map.cpp)
             if ( passOptions && passOptions->covered ) passOptions->covered->Allocate( 1, g.nx, g.ny, g.nz );
             const float v = g.voxel;
             const float vm = v * kMetresPerUnit;   // voxel edge in metres
@@ -986,22 +1046,49 @@ namespace pbs::soundmap
                 for ( uint32_t id : covered ) labelAt( id ) = 0;
                 if ( cancelled() ) { error = "cancelled"; return false; }
             }
-            std::vector<uint32_t> buckets[ 8 ];
-            for ( uint32_t id : air )
+            // Each slice on its own (the chamfer only moves in x and y), so its layers of bricks are
+            // shared out among up to 4 threads, as the rays are (round 14: on one thread this step and
+            // 1b took a sixth of the bake; gm_construct at Accurate 5.2 -> 2.9 s, toska 10.4 -> 3.7 s).
+            // A thread writes its own layers' cubes alone and looks bricks up without the grid's last
+            // brick (Peek); every cube gets the same distance.
+            const int layers = std::max( 1, g.bz );
+            const unsigned hardware = std::max( 1u, std::thread::hardware_concurrency() );
+            const int threads = std::clamp( int( std::min( 4u, std::max( 1u, hardware - 1 ) ) ), 1, layers );
+            const int callerPriority = CallerPriority();
+            std::atomic<size_t> done{ 0 };
+            std::atomic<bool> stopped{ false }, outOfMemory{ false };
+            auto clearance = [ & ]( int part, bool worker )
             {
-                int x, y, z;
-                g.Unpack( id, x, y, z );
-                for ( int f = 0; f < 4; f++ )
-                    if ( stateAt( x + kFace[ f ][ 0 ], y + kFace[ f ][ 1 ], z ) == kSolid )
+                if ( worker ) MatchCallerPriority( callerPriority );
+                auto airAt = [ & ]( int x, int y, int z, Brick*& b ) -> int   // `at` without the grid's last brick
+                {
+                    if ( !g.In( x, y, z ) ) return -1;
+                    b = g.Peek( x, y, z );
+                    if ( !b ) return -1;
+                    const int l = Local( x, y, z );
+                    return b->state[ size_t( l ) ] == kAir ? l : -1;
+                };
+                std::vector<uint32_t> buckets[ 8 ];
+                for ( uint32_t id : air )
+                {
+                    Brick& b0 = g.BrickOf( id );
+                    if ( ( b0.z0 / kBrick ) % threads != part ) continue;
+                    int x, y, z;
+                    g.Unpack( id, x, y, z );
+                    for ( int f = 0; f < 4; f++ )
                     {
-                        g.BrickOf( id ).dist[ id % kBrickVoxels ] = 2;
-                        buckets[ 2 ].push_back( id );
-                        break;
+                        const int xx = x + kFace[ f ][ 0 ], yy = y + kFace[ f ][ 1 ];
+                        const Brick* b = g.In( xx, yy, z ) ? g.Peek( xx, yy, z ) : nullptr;
+                        if ( b && b->state[ size_t( Local( xx, yy, z ) ) ] == kSolid )
+                        {
+                            b0.dist[ id % kBrickVoxels ] = 2;
+                            buckets[ 2 ].push_back( id );
+                            break;
+                        }
                     }
-            }
-            {
+                }
                 uint32_t d = 2;
-                size_t pending = buckets[ 2 ].size(), done = 0;
+                size_t pending = buckets[ 2 ].size(), mine = 0;
                 while ( pending > 0 && d < 65000 )
                 {
                     std::vector<uint32_t> list;
@@ -1018,25 +1105,42 @@ namespace pbs::soundmap
                             {
                                 if ( dx == 0 && dy == 0 ) continue;
                                 Brick* b;
-                                const int l = at( x + dx, y + dy, z, b );
+                                const int l = airAt( x + dx, y + dy, z, b );
                                 if ( l < 0 ) continue;
                                 const uint32_t nd = d + uint32_t( dx != 0 && dy != 0 ? 4 : 3 );
                                 if ( nd < b->dist[ size_t( l ) ] )
                                 {
                                     b->dist[ size_t( l ) ] = uint16_t( nd );
-                                    buckets[ nd % 8 ].push_back( Grid::Pack( g.BrickIndex( x + dx, y + dy, z ), l ) );
+                                    buckets[ nd % 8 ].push_back( Grid::Pack( g.PeekIndex( x + dx, y + dy, z ), l ) );
                                     pending++;
                                 }
                             }
-                        if ( ( ++done & 0xFFFFF ) == 0 )
+                        if ( ( ++mine & 0xFFFF ) == 0 )
                         {
-                            if ( cancelled() ) { error = "cancelled"; return false; }
-                            progress( "distance", 0.25f + 0.15f * float( std::min<size_t>( done, air.size() ) ) / float( air.size() ) );
+                            done += 0x10000;
+                            if ( stopped || cancelled() ) { stopped = true; return; }
+                            // Progress and its status line from the calling thread only.
+                            if ( !worker && ( mine & 0x3FFFF ) == 0 )
+                                progress( "distance", 0.25f + 0.15f * float( std::min<size_t>( done, air.size() ) ) / float( air.size() ) );
                         }
                     }
                     d++;
                 }
+            };
+            {
+                // Out of memory on a worker ends the bake as it would on one thread (not the process).
+                auto guarded = [ & ]( int part, bool worker )
+                {
+                    try { clearance( part, worker ); }
+                    catch ( const std::bad_alloc& ) { outOfMemory = true; stopped = true; }
+                };
+                std::vector<std::thread> pool;
+                for ( int k = 1; k < threads; k++ ) pool.emplace_back( guarded, k, true );
+                guarded( 0, false );
+                for ( std::thread& t : pool ) t.join();
             }
+            if ( outOfMemory ) throw std::bad_alloc();
+            if ( stopped ) { error = "cancelled"; return false; }
             stats.phaseSeconds[ 1 ] = Since( t0 );
 
             //

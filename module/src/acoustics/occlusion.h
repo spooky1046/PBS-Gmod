@@ -158,7 +158,11 @@ namespace pbs
             std::shared_ptr<geo::ModelGeometry> hulls;         // when model < 0
             int material = -1;                                 // overrides the surfaces' materials
             geo::Transform transform;
+            // Round 14: its solids' box in its own space, and that box placed by the transform (in
+            // the world, a unit wider): a ray that misses it skips the object's own tests.
+            Vec3 localMins, localMaxs, mins, maxs;
         };
+        static void Place( Object& o, const geo::Transform& transform );
 
         struct Snapshot
         {
@@ -194,6 +198,8 @@ namespace pbs
         };
 
         Snapshot Take() const;
+        // m_mutex held: the objects with every recorded move in them (one copy for all of them).
+        std::shared_ptr<const std::unordered_map<int, Object>> Objects() const;
         // floor: keep the settings' least for a blocked sound (energy that reaches you some other
         // way); off when the sound map carries that energy itself (ways through the openings).
         DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, bool floor = true ) const;
@@ -219,7 +225,11 @@ namespace pbs
         mutable std::mutex m_mutex;          // guards everything below up to the slots
         std::shared_ptr<const geo::World> m_world;
         std::shared_ptr<const std::vector<AcousticMaterial>> m_materials;
-        std::shared_ptr<const std::unordered_map<int, Object>> m_objects;
+        mutable std::shared_ptr<const std::unordered_map<int, Object>> m_objects;
+        // Moves not yet in m_objects (round 14): MoveObject copied the whole table for each move
+        // (8 us at 200 objects, for every door and prop that moves, up to 20 times a second each);
+        // now it records the transform and the next reader (Objects) folds them all in at once.
+        mutable std::unordered_map<int, geo::Transform> m_moved;
         OcclusionSettings m_settings;
         int m_grateMaterial = 0;             // appended to the table: grates are mostly open
         Vec3 m_listener;
@@ -238,7 +248,7 @@ namespace pbs
         std::atomic<double> m_maxPassMs{ 0.0 };
         std::atomic<int> m_active{ 0 };
         std::atomic<bool> m_worldFlag{ false };
-        bool m_newSource = false;   // guarded by m_mutex: a sound started, run a pass now
+        std::atomic<bool> m_newSource{ false };   // set under m_mutex: a sound started, run a pass now (or take it in mid-pass)
 
         std::shared_ptr<const soundmap::SoundMap> m_soundMap;   // guarded by m_mutex
         std::shared_ptr<const soundmap::Propagator> m_builtPropagator;   // guarded by m_mutex: m_soundMap's, or null

@@ -187,6 +187,9 @@ namespace pbs
         // Audio thread: convolve the shared reverb bus and the spot buses (mono; spotSends may be
         // null), decode once and add to left/right.
         void Process( const float* send, const float* const* spotSends, const float* farSend, float* left, float* right, const ListenerState& listener );
+        // Round 14: after a block that wasn't finite, every effect, tail and delay line starts clean
+        // with the next Process (a NaN fed to them stayed in their state for good). Any thread.
+        void ResetAudio() { m_resetEffect = true; m_resetFar = true; }
         std::vector<FarTap> FarTaps() const { return m_farEcho.Taps(); }
         bool Active() const { return m_ready.load( std::memory_order_acquire ) && m_enabled.load( std::memory_order_relaxed ); }
         // The reverb settings' on/off and loudness (the sound map's room reverbs follow them too).
@@ -298,6 +301,7 @@ namespace pbs
         std::atomic<bool> m_enabled{ true };
         std::atomic<float> m_level{ 1.0f };
         std::atomic<bool> m_resetEffect{ false };
+        std::atomic<bool> m_resetFar{ false };   // ResetAudio: the far echo too
         std::atomic<uint64_t> m_simulations{ 0 };
         std::atomic<double> m_lastSimMs{ 0.0 }, m_maxSimMs{ 0.0 }, m_lastBuildMs{ 0.0 };
         std::atomic<float> m_rt0{ 0 }, m_rt1{ 0 }, m_rt2{ 0 };

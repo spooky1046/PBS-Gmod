@@ -63,12 +63,21 @@ if ( CLIENT ) then
 		if ( #recent > 8 ) then recent[ 9 ] = nil end
 	end
 
+	-- Whether a class is a bomb's, found once per class (round 14: seven prefix tests ran on every
+	-- removal, a cleanup of a thousand props included).
+	local bombClass = {}
 	PBS.Hook( "EntityRemoved", "pbs_compat_blasts", function( ent, fullUpdate )
 		if ( fullUpdate ) then return end
 		local class = ent:GetClass()
-		for _, prefix in ipairs( BOMB_PREFIXES ) do
-			if ( string.StartWith( class, prefix ) and !string.find( class, "shockwave", 1, true ) ) then Compat.NoteBlast( ent:GetPos() ) return end
+		local bomb = bombClass[ class ]
+		if ( bomb == nil ) then
+			bomb = false
+			for _, prefix in ipairs( BOMB_PREFIXES ) do
+				if ( string.StartWith( class, prefix ) and !string.find( class, "shockwave", 1, true ) ) then bomb = true break end
+			end
+			bombClass[ class ] = bomb
 		end
+		if ( bomb ) then Compat.NoteBlast( ent:GetPos() ) end
 	end )
 
 	-- The newest explosion of the last 30 s, as a direction from the listener.
@@ -140,6 +149,11 @@ if ( CLIENT ) then
 				-- EPVC's own fall-off with distance, PBS's walls, water and vehicles.
 				local distance = me:GetPos():Distance( talker:GetPos() )
 				volume = math.Clamp( 1 - distance / math.max( 1, radius:GetFloat() ), 0, 1 ) * Compat.VoiceFactor( talker )
+				-- And your hearing after a blast (round 14): this replaces the volume the deafness
+				-- sets (cl_deafness.lua VoiceThink), so with EPVC voices never went quiet.
+				local deafVoice = GetConVar( "pbs_deaf_voice" )
+				local hearing = deafVoice and deafVoice:GetBool() and PBS.module and PBS.module.Hearing and PBS.module.Hearing() or 1
+				if ( isnumber( hearing ) and hearing < 0.999 ) then volume = volume * math.Clamp( hearing, 0, 1 ) end
 			end
 			return original( talker, volume, ... )
 		end

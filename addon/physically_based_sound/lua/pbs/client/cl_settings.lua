@@ -114,6 +114,7 @@ local PRESETS = {
 	{ name = "Balanced", values = { pbs_occlusion_samples = 16, pbs_bake_quality = 1, pbs_reverb_rays = 4096, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 6 } },
 	{ name = "Detailed", values = { pbs_occlusion_samples = 32, pbs_bake_quality = 2, pbs_reverb_rays = 8192, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 8 } },
 }
+Settings.PRESETS = PRESETS   -- the benchmark tries each (cl_benchmark.lua)
 
 function Settings.CurrentPreset()
 	for _, p in ipairs( PRESETS ) do
@@ -148,10 +149,12 @@ function Settings.Reset()
 	end
 end
 
--- Settings that live on the server: only the host (or an admin) can change them.
+-- Settings that live on the server: only the host can change them from here. Round 14: a client's
+-- RunConsoleCommand can't set a server's replicated cvar, so a superadmin on a dedicated server
+-- saw the boxes enabled and silently snap back (they set them in the server's console).
 function Settings.CanChangeServer()
 	local ply = LocalPlayer()
-	return game.SinglePlayer() or ( IsValid( ply ) and ( ply:IsListenServerHost() or ply:IsSuperAdmin() ) )
+	return game.SinglePlayer() or ( IsValid( ply ) and ply:IsListenServerHost() )
 end
 
 --

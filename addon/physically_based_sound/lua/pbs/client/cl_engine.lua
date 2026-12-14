@@ -540,6 +540,12 @@ function Engine.SourcePosition( ent, fallback, channel )
 	-- that walked out of sight would drag its sounds to where it last updated. Use the event's
 	-- own position and don't follow it (UpdateSounds checks IsDormant too).
 	if ( ent:IsDormant() ) then return fallback, false end
+	return Engine.LivePosition( ent, channel )
+end
+
+-- The same for an entity the caller has found valid and not dormant (cl_relay.lua UpdateSounds,
+-- 30 times a second per sound: round 14).
+function Engine.LivePosition( ent, channel )
 	-- Voice comes from the mouth, as in the Source SDK (C_BaseFlex::GetSoundSpatialization).
 	if ( channel == CHAN_VOICE or channel == CHAN_VOICE2 ) then
 		local id = ent:LookupAttachment( "mouth" )

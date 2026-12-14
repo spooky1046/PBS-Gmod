@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# The shipped build is RelWithDebInfo (tools/build-module.ps1), whose CMake default /Ob1 inlines only
+# functions marked inline: small hot helpers such as the way search's Length stayed calls. /Ob2 as
+# in Release (round 14: the way search 1.8x on gm_construct and 3x on a big map, the ray tests
+# 1.6x); /Zi and the PDBs stay.
+string(REPLACE "/Ob1" "/Ob2" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
+string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "PBS targets the 64-bit GMod client only (gmcl_pbs_win64.dll).")
 endif()
@@ -111,6 +118,8 @@ add_custom_command(TARGET pbs_baker POST_BUILD
 add_executable(pbs_soundmap_tests tests/soundmap_tests.cpp)
 target_link_libraries(pbs_soundmap_tests PRIVATE pbs_engine ${PHONON_LIB})
 target_compile_options(pbs_soundmap_tests PRIVATE /W4 /permissive- /utf-8)
+# The addon's Lua (round 14): the estimate constants cl_soundmap.lua shares with bake_process.h.
+target_compile_definitions(pbs_soundmap_tests PRIVATE PBS_ADDON_LUA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../addon/physically_based_sound/lua/pbs")
 add_custom_command(TARGET pbs_soundmap_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_soundmap_tests>)
 

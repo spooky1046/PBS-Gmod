@@ -15,9 +15,11 @@
 //    level, or a crafted grid size that would wrap, is refused (never thrown).
 //  - The sizes (TestUltraSizes): the open air at Accurate's cube size for the map, the zones a whole
 //    part of it; the estimate predicts both.
+//  - The zone masks (TestUltraZoneMask): sparse, the same sets as a plain array (round 14).
 //  - RegionAt just above the ground in the open air (TestUltraGround), and a vent that runs on past a
 //    zone's border (TestUltraVent) (review 2026-11-23).
 //  - Terrain over a ground brush (TestUltraTerrain): the gap under it is no roofed wing (toska).
+//  - The estimate's constants (TestUltraEstimateRates): cl_soundmap.lua's copies are bake_process.h's (round 14).
 // Map mode (real maps, offline; doors: the map's brush doors in their Hammer pose):
 //   pbs_soundmap_tests ultra <bsp> <fast|normal|accurate|preview|ultra|ultra@N|doors|doors12|estimate> [list] (doors: Accurate and Ultra,
 //   the doors only one links; doors12: Accurate and a uniform 12-unit bake; estimate: the estimate job's count and Ultra's sizes
@@ -28,6 +30,8 @@
 #include "soundmap/bake_process.h"
 #include "soundmap/door_split.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <random>
 
 namespace ultra
@@ -759,6 +763,40 @@ namespace ultra
             put( 24.0f ); put( uint64_t( 0 ) ); put( uint64_t( 0 ) ); put( uint32_t( 0 ) ); put( 0.0 );
             put( uint32_t( 0 ) );
             refusedQuietly( v2, "a beta4 header 2,147,483,647 cubes long" );
+            // Round 14: a beta4 brick table whose every entry names one stored brick with two values.
+            // Each entry got its own 1 KB copy with no cap: 2.2 KB packed asked for 5 GB.
+            {
+                std::vector<uint8_t> bomb;
+                auto add = [ & ]( const auto& x ) { const uint8_t* b = reinterpret_cast<const uint8_t*>( &x ); bomb.insert( bomb.end(), b, b + sizeof( x ) ); };
+                const int side = 136, cubes = side * kBrick;   // 2,515,456 entries
+                add( uint32_t( kFormatVersion ) ); add( uint64_t( 0 ) ); add( 24.0f ); add( 0.0f ); add( 0.0f ); add( 0.0f );
+                add( int32_t( cubes ) ); add( int32_t( cubes ) ); add( int32_t( cubes ) );
+                add( uint32_t( 1 ) );                                     // one room
+                for ( int i = 0; i < 9 + 4 + 3 + 3 + 2; i++ ) add( 0.0f );
+                add( uint32_t( 1 ) ); add( uint8_t( 0 ) ); add( int32_t( 0 ) ); add( uint32_t( 0 ) );
+                add( uint32_t( 0 ) ); add( uint32_t( 0 ) );               // no portals, no doors
+                add( 24.0f ); add( uint64_t( 0 ) ); add( uint64_t( 0 ) ); add( uint32_t( 0 ) ); add( 0.0 );
+                const uint32_t entries = uint32_t( side ) * side * side;
+                add( entries );
+                bomb.resize( bomb.size() + size_t( entries ) * 4, 0 );   // every entry: stored brick 0
+                add( uint32_t( 1 ) );
+                add( uint16_t( 2 ) ); add( uint16_t( 1 ) ); add( uint16_t( 256 ) ); add( uint16_t( 0 ) ); add( uint16_t( 256 ) );
+                const auto t0 = std::chrono::steady_clock::now();
+                SoundMap b;
+                std::string why;
+                const bool ok = b.Deserialize( bomb, why );
+                const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+                Check( !ok && why == "grid too big" && ms < 2000.0 && b.MemoryBytes() < ( uint64_t( 64 ) << 20 ),
+                    Fmt( "  a beta4 table of 2.5 M entries naming one mixed brick: refused before it is built (%s, %.0f ms, %.0f MB held)", why.c_str(), ms, double( b.MemoryBytes() ) / 1048576.0 ) );
+                // The same table naming one brick of a single value is cheap (no copies) and loads.
+                std::vector<uint8_t> plain( bomb.begin(), bomb.end() - 10 );   // keep the count, swap the brick
+                const uint16_t one[ 4 ] = { 1, 1, 512, 0 };
+                plain.insert( plain.end(), reinterpret_cast<const uint8_t*>( one ), reinterpret_cast<const uint8_t*>( one ) + 6 );
+                SoundMap c;
+                std::string whyC;
+                const bool okC = c.Deserialize( plain, whyC );
+                Check( okC && c.MemoryBytes() < ( uint64_t( 256 ) << 20 ), Fmt( "  ... and naming one single-value brick it loads (%s, %.0f MB)", okC ? "ok" : whyC.c_str(), double( c.MemoryBytes() ) / 1048576.0 ) );
+            }
         }
     }
 
@@ -768,6 +806,45 @@ namespace ultra
     // (8 or so where cheap). Two budgets on the field: 1 M cubes, where Accurate takes 21-unit cubes (the
     // zones then 10.7: two to a cube), and 3 M, where it keeps its 16 (the zones 8).
     //
+    //
+    // Round 14: the fine pass spans the coarse grid, the whole map's bounds, at k times the cubes. A
+    // map as wide as gm_construct (its skybox included) made that over 50 M bricks, which the bake
+    // refused as "too big" (a dense brick table of 242 MB), and Ultra quietly saved its coarse bake.
+    // The field with two specks of solid far out in opposite corners: bounds 38,000 units a side.
+    //
+    void TestUltraWideBounds()
+    {
+        std::puts( "Ultra: the fine pass over a map's whole bounds, wider than 50 M bricks (round 14)" );
+        Field f;
+        MakeField( f, 1500.0f, true, false, []( Scene& s ) {
+            s.Add( { -19000, -19000, -19000 }, { -18990, -18990, -18990 } );
+            s.Add( { 18990, 18990, 18990 }, { 19000, 19000, 19000 } );
+        } );
+        BakeSettings ultra;   // TestUltraField's: 36-unit open air, 12-unit zones
+        ultra.adaptive = true;
+        ultra.voxel = 12.0f;
+        ultra.accurateVoxel = 36.0f;
+        ultra.maxAirVoxels = 400000;
+        SoundMap a;
+        std::string error;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = BakeField( f, a, ultra, 0, error );
+        const double seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
+        const double bricks = double( ( a.nx + kBrick - 1 ) / kBrick ) * double( ( a.ny + kBrick - 1 ) / kBrick ) * double( ( a.nz + kBrick - 1 ) / kBrick );
+        const int A = a.RegionAt( f.inA ), B = a.RegionAt( f.inB );
+        Check( ok && a.coarseScale >= 2 && a.voxel <= 12.0f && bricks > 50e6 && a.stats.fineAirVoxels > 0,
+            Fmt( "the fine pass runs on a grid of %.1f M bricks (%.0f/%.0f-unit cubes, %llu fine cubes, %.1f s; %s)", bricks / 1e6, a.voxel,
+                a.coarseScale > 0 ? a.voxel * float( a.coarseScale ) : 0.0f, (unsigned long long)a.stats.fineAirVoxels, seconds, ok ? "ok" : error.c_str() ) );
+        Check( A >= 0 && B >= 0 && A != B && DoorPortal( a, 2 ) != nullptr && a.MemoryBytes() < ( uint64_t( 64 ) << 20 ),
+            Fmt( "  rooms A and B and their door as in the field (%d | %d), the grid it holds small (%.1f MB)", A, B, double( a.MemoryBytes() ) / 1e6 ) );
+        std::vector<uint8_t> packed;
+        a.Pack( packed );
+        SoundMap back;
+        const bool unpacked = back.Unpack( packed, error );
+        Check( unpacked && back.coarseScale == a.coarseScale && back.RegionAt( f.inA ) == A && back.RegionAt( f.inB ) == B,
+            Fmt( "  its file reads back (%s)", unpacked ? "ok" : error.c_str() ) );
+    }
+
     void TestUltraSizes()
     {
         std::puts( "Ultra: the open air at Accurate's cube size, the zones a whole part of it" );
@@ -809,6 +886,100 @@ namespace ultra
             Check( std::fabs( ec - open ) <= 0.1f * open && es.scale == a.coarseScale,
                 Fmt( "  the estimate predicts it: %.2f/%.2f (%d to a cube)", es.fine, ec, es.scale ) );
         }
+    }
+
+    //
+    // The zone masks (round 14): sparse, and the same sets as a plain array of cells. Random boxes set,
+    // cleared, grown, added and removed on a grid whose sides are no whole number of tiles, checked cell
+    // by cell; then a building's zone on gm_construct's coarse grid (1956 x 1924 x 1028 cells: 490 MB as
+    // one dense bitset, five of them in Ultra's fine pass) takes a few MB.
+    //
+    void TestUltraZoneMask()
+    {
+        std::puts( "Ultra: the zone masks are sparse and hold what a plain array of cells would" );
+        const int nx = 150, ny = 37, nz = 21;
+        const size_t cells = size_t( nx ) * size_t( ny ) * size_t( nz );
+        auto at = [ & ]( int x, int y, int z ) { return size_t( x ) + size_t( nx ) * ( size_t( y ) + size_t( ny ) * size_t( z ) ); };
+        std::mt19937 rng( 1414 );
+        auto pick = [ & ]( int n ) { return int( rng() % uint32_t( n ) ); };
+        // Grows a plain array by `g` cells (a box), one axis after another.
+        auto grow = [ & ]( std::vector<char>& r, int g )
+        {
+            const int n[ 3 ] = { nx, ny, nz };
+            for ( int a = 0; a < 3; a++ )
+            {
+                std::vector<char> out( cells, 0 );
+                for ( int z = 0; z < nz; z++ )
+                    for ( int y = 0; y < ny; y++ )
+                        for ( int x = 0; x < nx; x++ )
+                        {
+                            if ( !r[ at( x, y, z ) ] ) continue;
+                            int p[ 3 ] = { x, y, z };
+                            const int c = p[ a ];
+                            for ( int d = std::max( 0, c - g ); d <= std::min( n[ a ] - 1, c + g ); d++ )
+                            {
+                                p[ a ] = d;
+                                out[ at( p[ 0 ], p[ 1 ], p[ 2 ] ) ] = 1;
+                            }
+                        }
+                r.swap( out );
+            }
+        };
+        int differ = 0, rounds = 0;
+        for ( ; rounds < 40; rounds++ )
+        {
+            ZoneMask a, b;
+            a.Allocate( 1, nx, ny, nz );
+            b.Allocate( 1, nx, ny, nz );
+            std::vector<char> ra( cells, 0 ), rb( cells, 0 );
+            auto box = [ & ]( ZoneMask& m, std::vector<char>& r, bool set )
+            {
+                const int x0 = pick( nx ), y0 = pick( ny ), z0 = pick( nz );
+                const int x1 = std::min( nx - 1, x0 + pick( 70 ) ), y1 = std::min( ny - 1, y0 + pick( 12 ) ), z1 = std::min( nz - 1, z0 + pick( 9 ) );
+                for ( int z = z0; z <= z1; z++ )
+                    for ( int y = y0; y <= y1; y++ )
+                        for ( int x = x0; x <= x1; x++ )
+                        {
+                            if ( set ) m.Set( x, y, z );
+                            else m.Clear( x, y, z );
+                            r[ at( x, y, z ) ] = set ? 1 : 0;
+                        }
+            };
+            for ( int i = 0; i < 4; i++ ) box( a, ra, true );
+            box( a, ra, false );
+            for ( int i = 0; i < 3; i++ ) box( b, rb, true );
+            const int g = pick( 4 );
+            a.Dilate( g );
+            grow( ra, g );
+            const bool add = rounds % 2 == 1;
+            if ( add ) a.Add( b );
+            else a.Remove( b );
+            uint64_t count = 0;
+            for ( int z = 0; z < nz; z++ )
+                for ( int y = 0; y < ny; y++ )
+                    for ( int x = 0; x < nx; x++ )
+                    {
+                        char& v = ra[ at( x, y, z ) ];
+                        v = add ? char( v | rb[ at( x, y, z ) ] ) : char( v && !rb[ at( x, y, z ) ] );
+                        count += v ? 1 : 0;
+                        differ += a.Cell( x, y, z ) != ( v != 0 ) ? 1 : 0;
+                    }
+            uint64_t seen = 0;
+            bool stray = false;
+            a.ForEachCell( [ & ]( int x, int y, int z ) { seen++; stray = stray || !ra[ at( x, y, z ) ]; } );
+            if ( a.Count() != count || seen != count || stray || a.Empty() != ( count == 0 ) ) differ++;
+        }
+        Check( differ == 0, Fmt( "%d random rounds: every cell, the count and the walk as the plain array's (%d differ)", rounds, differ ) );
+
+        ZoneMask big;
+        big.Allocate( 1, 1956, 1924, 1028 );
+        for ( int z = 100; z < 150; z++ )
+            for ( int y = 500; y < 700; y++ )
+                for ( int x = 800; x < 1000; x++ ) big.Set( x, y, z );
+        big.Dilate( 6 );
+        const double dense = double( ( 1956 + 63 ) / 64 ) * 1924.0 * 1028.0 * 8.0;
+        Check( big.Count() == uint64_t( 212 ) * 212 * 62 && double( big.MemoryBytes() ) < 0.02 * dense,
+            Fmt( "a building's zone on gm_construct's coarse grid: %.1f MB (%.0f MB dense)", double( big.MemoryBytes() ) / 1e6, dense / 1e6 ) );
     }
 
     //
@@ -991,7 +1162,67 @@ namespace ultra
     }
 
     //
-    // Real maps, one quality level (pbs_soundmap_tests ultra <bsp> <level>).
+    // The peak memory cl_soundmap.lua shows for Accurate or Ultra before the bake (LevelEstimate, round
+    // 14), from the estimate job's count with the default rates (SoundMap.RATES: BakeRates) and memory
+    // to spare: the larger pass's air at bytesPerAir, Ultra's fine pass at fineBytes times that with
+    // what it keeps of the coarse pass.
+    //
+    double ShownPeakBytes( bool ultra, double air, float counted, double zoneAir, uint64_t budget )
+    {
+        const BakeRates r;
+        const float c = OpenAirVoxel( 16.0f, budget, AirAt( air, counted, 16.0f ) );
+        const double coarseAir = AirAt( air, counted, c ), coarseBytes = coarseAir * r.bytesPerAir;
+        if ( !ultra ) return r.baseBytes + coarseBytes;
+        const AdaptiveSizes s = PickFineVoxel( c, kUltraFineVoxel, budget, AirAt( zoneAir, counted, c ) );
+        if ( s.scale < 2 ) return r.baseBytes + coarseBytes;
+        const double fineAir = AirAt( zoneAir, counted, s.fine ) * kZoneFineSlack;
+        const double held = r.heldPerAir * coarseAir + r.heldPerZoneAir * AirAt( zoneAir, counted, c );
+        return r.baseBytes + std::max( coarseBytes, fineAir * r.bytesPerAir * r.fineBytes + held );
+    }
+
+    //
+    // The estimate's constants (round 14): cl_soundmap.lua makes the figures the game shows, and learns
+    // this PC's rates, with its own copies of BakeRates (SoundMap.RATES, FINE_BYTES, UltraHeld) and of
+    // kZoneFineSlack (ZONE_SLACK); ShownPeakBytes and the module's checks use these. Read from the
+    // addon's file: each the same as here.
+    //
+    void TestUltraEstimateRates()
+    {
+        std::puts( "Ultra: the estimate's constants in cl_soundmap.lua are the module's" );
+        const std::string path = std::string( PBS_ADDON_LUA_DIR ) + "/client/cl_soundmap.lua";
+        std::ifstream file( path, std::ios::binary );
+        const std::string lua( ( std::istreambuf_iterator<char>( file ) ), std::istreambuf_iterator<char>() );
+        // The number after `key` (past spaces and an `=`) at or after `from`, or NaN.
+        auto number = [ & ]( const char* key, size_t from ) -> double
+        {
+            const size_t at = from == std::string::npos ? from : lua.find( key, from );
+            if ( at == std::string::npos ) return std::nan( "" );
+            const char* p = lua.c_str() + at + std::strlen( key );
+            while ( *p == ' ' || *p == '=' ) p++;
+            char* end = nullptr;
+            const double v = std::strtod( p, &end );
+            return end == p ? std::nan( "" ) : v;
+        };
+        auto same = []( double a, double b ) { return std::fabs( a - b ) <= 1e-9 * std::max( 1.0, std::fabs( b ) ); };
+        const BakeRates r;
+        const size_t rates = lua.find( "SoundMap.RATES = {" ), held = lua.find( "local function UltraHeld(" );
+        const double bytesPerAir = number( "bytesPerAir", rates ), baseBytes = number( "baseBytes", rates );
+        const double secondsPerAir = number( "secondsPerAir", rates ), baseSeconds = number( "baseSeconds", rates );
+        const double fine = number( "local FINE_BYTES", 0 ), slack = number( "local ZONE_SLACK", 0 );
+        const double perAir = number( "return", held ), perZone = number( "* coarseAir +", held );
+        std::printf( "    %s (%zu bytes): RATES %g B, %g B base, %g s, %g s base; FINE_BYTES %g; UltraHeld %g, %g; ZONE_SLACK %g\n", path.c_str(), lua.size(),
+            bytesPerAir, baseBytes, secondsPerAir, baseSeconds, fine, perAir, perZone, slack );
+        Check( !lua.empty(), Fmt( "the addon's cl_soundmap.lua is read (%s)", path.c_str() ) );
+        Check( same( bytesPerAir, r.bytesPerAir ) && same( baseBytes, r.baseBytes ) && same( secondsPerAir, r.secondsPerAir ) && same( baseSeconds, r.baseSeconds ),
+            Fmt( "  SoundMap.RATES is BakeRates (%g B a cube, %g B base, %g s a cube, %g s base)", r.bytesPerAir, r.baseBytes, r.secondsPerAir, r.baseSeconds ) );
+        Check( same( fine, r.fineBytes ), Fmt( "  FINE_BYTES is fineBytes (%g)", r.fineBytes ) );
+        Check( same( perAir, r.heldPerAir ) && same( perZone, r.heldPerZoneAir ), Fmt( "  UltraHeld is heldPerAir and heldPerZoneAir (%g, %g)", r.heldPerAir, r.heldPerZoneAir ) );
+        Check( same( slack, kZoneFineSlack ), Fmt( "  ZONE_SLACK is kZoneFineSlack (%g)", kZoneFineSlack ) );
+    }
+
+    //
+    // Real maps, one quality level (pbs_soundmap_tests ultra <bsp> <level>). Accurate and Ultra also
+    // check the memory the game shows before the bake against the bake's peak: within a quarter.
     //
     int UltraMapMode( const std::string& path, const std::string& level, bool list = false )
     {
@@ -1123,6 +1354,14 @@ namespace ultra
             std::printf( "DOORS %s: Accurate links %u, Ultra %u; %d only Accurate, %d only Ultra\n", path.c_str(), ma.stats.doorsLinked, mu.stats.doorsLinked, onlyA, onlyU );
             return 0;
         }
+        double shown = 0.0;
+        bool memoryOff = false;
+        if ( level == "accurate" || level == "ultra" )
+        {
+            uint64_t air = 0, zoneAir = 0;
+            float counted = 0.0f;
+            if ( EstimateAirCount( in, air, counted, error, &zoneAir ) ) shown = ShownPeakBytes( level == "ultra", double( air ), counted, double( zoneAir ), set.maxAirVoxels );
+        }
         const uint64_t peakLoaded = ProcessPeakBytes();
         SoundMap m;
         const auto t0 = std::chrono::steady_clock::now();
@@ -1149,6 +1388,13 @@ namespace ultra
         std::printf( " phases %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.2f s; %u door cuts, %u areaportals, %u ducts, %u indoor rooms, %llu rescued cubes\n", m.stats.phaseSeconds[ 0 ],
             m.stats.phaseSeconds[ 1 ], m.stats.phaseSeconds[ 2 ], m.stats.phaseSeconds[ 3 ], m.stats.phaseSeconds[ 4 ], m.stats.phaseSeconds[ 5 ], m.stats.phaseSeconds[ 6 ],
             m.stats.phaseSeconds[ 7 ], m.stats.doorCuts, m.stats.areaportals, m.stats.ducts, m.stats.indoorRooms, (unsigned long long)m.stats.rescuedVoxels );
+        if ( shown > 0.0 )
+        {
+            const double off = shown / double( std::max<uint64_t>( 1, peakBake ) ) - 1.0;
+            std::printf( "MEMORY %s %s: %.0f MB shown before the bake, peak %.0f MB (%+.0f %%)%s\n", path.c_str(), level.c_str(), shown / 1e6, double( peakBake ) / 1e6,
+                off * 100.0, std::fabs( off ) <= 0.25 ? "" : ": OFF BY MORE THAN A QUARTER" );
+            memoryOff = std::fabs( off ) > 0.25;
+        }
         // "list": the doors not linked to a doorway (their box, the rooms on both sides, the nearest
         // portal), then the rooms without one.
         if ( list )
@@ -1190,6 +1436,6 @@ namespace ultra
                 std::printf( "  sealed room %zu at (%.0f, %.0f, %.0f), %.0f x %.0f x %.0f, %u cubes, %.1f m3%s%s%s\n", r, c.x, c.y, c.z, g.maxs.x - g.mins.x, g.maxs.y - g.mins.y,
                     g.maxs.z - g.mins.z, g.voxels, g.volume, g.indoor ? ", indoors" : ", outdoors", g.duct ? ", duct" : "", fine ? ", fine there" : ", coarse there" );
             }
-        return 0;
+        return memoryOff ? 1 : 0;
     }
 }

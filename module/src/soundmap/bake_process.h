@@ -28,7 +28,7 @@ namespace pbs::soundmap
     // out differently (old bakes keep working until a new one replaces them), kAcousticsVersion when
     // the reverb maths change in a way RecomputeAcoustics follows, kDoorsVersion when door linking
     // changes (linked at every load anyway).
-    inline constexpr uint32_t kBakeVersion = 7;        // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb; 6: func_brush "Solidity" key read, Ultra adaptive cubes; 7: paired narrow door leaves split rooms)
+    inline constexpr uint32_t kBakeVersion = 8;        // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb; 6: func_brush "Solidity" key read, Ultra adaptive cubes; 7: paired narrow door leaves split rooms; 8: Ultra's fine pass runs on maps its brick table used to refuse)
     inline constexpr uint32_t kAcousticsVersion = 1;
     inline constexpr uint32_t kDoorsVersion = 1;
     // The cache file's settings field for sound maps: fixed at 4 (what beta4 wrote), so every bake
@@ -95,6 +95,14 @@ namespace pbs::soundmap
         double bytesPerAir = 32.0;      // peak bytes per air cube (baker's peak commit: 28-43 on four maps)
         double baseBytes = 64.0e6;      // the world and the job, whatever the air
         double baseSeconds = 5.0;       // the job, the count, door splits, writing the file
+        // Ultra (round 14): its fine pass costs fineBytes times bytesPerAir a cube (its zones' edges cut
+        // bricks: 1.16 times the coarse pass's on gm_construct, 1.07 on toska; the larger, as a figure
+        // shown too low is the risky one: gm_construct -10 %, toska +13 % against the bake's peak, where
+        // 1.1 had -14 % and +9 %), and keeps the coarse pass meanwhile: heldPerAir bytes a coarse cube of
+        // air and heldPerZoneAir a coarse cube of the zones' air (cl_soundmap.lua FINE_BYTES and
+        // UltraHeld; TestUltraEstimateRates checks they are the same).
+        double fineBytes = 1.16;
+        double heldPerAir = 4.0, heldPerZoneAir = 12.0;
     };
     // Air cubes at `voxel`, from a count at `countedVoxel` (volume scaling; within about 5 % on
     // gm_construct between 32 and 16, baking.md).

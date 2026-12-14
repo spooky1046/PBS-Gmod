@@ -451,6 +451,7 @@ namespace pbs::soundmap
              || int64_t( cz ) != ( int64_t( nz ) + scale - 1 ) / scale ) { error = "corrupt coarse grid"; return false; }
         r.Get( words );
         if ( !r.ok || uint64_t( words ) != ( uint64_t( bx ) * by * bz + 63 ) / 64 ) { error = "corrupt zones"; return false; }
+        if ( uint64_t( words ) * sizeof( uint64_t ) > r.size - r.at ) { error = "truncated zones"; return false; }   // round 14: no allocation past the payload
         auto coarse = std::make_shared<SoundMap>();
         coarse->Allocate( voxel * float( scale ), origin, cx, cy, cz );
         std::vector<uint64_t> zone( words );
@@ -644,8 +645,9 @@ namespace pbs::soundmap
             h.Get( nx ); h.Get( ny ); h.Get( nz );
             if ( h.More() ) h.Get( scale );
             // At most what a bake makes (bake.cpp: 50 M bricks of 512 cubes; Ultra's fine grid spans the
-            // whole map: gm_boreas at 12 units, 2,704 a side, 2.0e10).
-            if ( !h.ok || !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 35 )
+            // whole map, at most 2^28 bricks: gm_flatgrass at 8 units, 6.3e10 cubes; round 14). The
+            // tables this allocates stay small (2^19 superbricks, 2 MB).
+            if ( !h.ok || !r.ok || !std::isfinite( voxel ) || voxel <= 0.0f || !Finite( origin ) || nx <= 0 || ny <= 0 || nz <= 0 || int64_t( nx ) * ny * nz > ( int64_t( 1 ) << 37 )
                  || nx > kMaxGridSide || ny > kMaxGridSide || nz > kMaxGridSide || scale < 0 || scale > 16 )
             {
                 error = "corrupt grid";
@@ -913,11 +915,15 @@ namespace pbs::soundmap
         uint32_t tableSize = 0;
         r.Get( tableSize );
         if ( !r.ok || uint64_t( tableSize ) != uint64_t( bx ) * by * bz ) { error = "corrupt brick table"; return false; }
+        // Round 14: nothing is allocated for more than the payload holds (4 bytes per table entry,
+        // at least 6 per stored brick: its run count and one run).
+        if ( uint64_t( tableSize ) * 4 > r.size - r.at ) { error = "truncated"; return false; }
         std::vector<int32_t> table( tableSize );
         for ( int32_t& b : table ) r.Get( b );
         uint32_t count = 0;
         r.Get( count );
         if ( !r.ok || count > tableSize || uint64_t( count ) * kBrickVoxels * sizeof( uint16_t ) > kMaxLoadedGridBytes ) { error = "corrupt bricks"; return false; }
+        if ( uint64_t( count ) * 6 > r.size - r.at ) { error = "truncated"; return false; }
         std::vector<uint16_t> bricks( size_t( count ) * kBrickVoxels, 0 );
         for ( uint32_t b = 0; b < count; b++ )
         {
@@ -935,13 +941,31 @@ namespace pbs::soundmap
             if ( at != kBrickVoxels ) { error = "corrupt brick length"; return false; }
         }
         if ( !r.ok ) { error = "truncated"; return false; }
+        {
+            // Round 14: each table entry that names a stored brick with more than one value gets its
+            // own copy (1 KB), so a few KB of payload could ask for tens of GB. Counted first.
+            std::vector<bool> mixed( count, false );
+            for ( uint32_t b = 0; b < count; b++ )
+            {
+                const uint16_t* v = bricks.data() + size_t( b ) * kBrickVoxels;
+                for ( int i = 1; i < kBrickVoxels && !mixed[ b ]; i++ ) mixed[ b ] = v[ i ] != v[ 0 ];
+            }
+            uint64_t copies = 0;
+            for ( const int32_t b : table )
+                if ( b >= 0 && b < int32_t( count ) && mixed[ size_t( b ) ] ) copies++;
+            if ( copies * kBrickVoxels * sizeof( uint16_t ) > kMaxLoadedGridBytes ) { error = "grid too big"; return false; }
+        }
         for ( uint32_t t = 0; t < tableSize; t++ )
         {
             const int32_t b = table[ t ];
             if ( b < 0 ) continue;
             if ( b >= int32_t( count ) ) { error = "corrupt brick index"; return false; }
             PutBrick( int( t % uint32_t( bx ) ), int( ( t / uint32_t( bx ) ) % uint32_t( by ) ), int( t / ( uint32_t( bx ) * uint32_t( by ) ) ), bricks.data() + size_t( b ) * kBrickVoxels );
+            // Round 14: the same cap as the current layout's. A 2 KB beta4 payload whose table points
+            // every entry at one stored brick asked for 5 GB here (each entry stores its own copy).
+            if ( ( t & 1023 ) == 1023 && MemoryBytes() > kMaxLoadedGridBytes ) { error = "grid too big"; return false; }
         }
+        if ( MemoryBytes() > kMaxLoadedGridBytes ) { error = "grid too big"; return false; }
         return true;
     }
 

@@ -895,6 +895,7 @@ namespace pbs
             }
             m_late.Reset();
         }
+        if ( m_resetFar.exchange( false ) ) m_farEcho.ResetAudio();
         if ( !Active() ) return;
 
         // The shared reverb (BeginBlock() took over the latest results), unless the sound map's room

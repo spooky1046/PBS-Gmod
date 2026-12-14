@@ -9,6 +9,7 @@
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 
 namespace pbs
@@ -25,6 +26,7 @@ namespace pbs
         Ring,
         Bodies,
         SoundMap,
+        Spoil,   // tests only (SpoilVoiceForTest)
     };
 
     struct Engine::Command
@@ -42,6 +44,9 @@ namespace pbs
         float volume = 1.0f, pitch = 1.0f;
         float fadeSeconds = 0.0f;
         bool stopNow = false;     // Stop: a steal, faded at once (no speed-of-sound hold)
+        bool keepMotion = false;  // Update: position or velocity was not finite: keep the last ones
+        bool keepVolume = false;  // Update: volume was not finite
+        bool keepPitch = false;   // Update: pitch was not finite
 
         ListenerState listener;
         EngineSettings settings;
@@ -56,6 +61,7 @@ namespace pbs
 
         soundmap::Propagation prop;   // Play: the sound's travel at its start (hasProp)
         bool hasProp = false;
+        bool awaitProp = false;       // Play: in another room, its travel comes from the occlusion thread
         const RegionAcoustic* regions = nullptr;   // SoundMap: the new room table (null: none)
         int regionCount = 0;
     };
@@ -125,6 +131,7 @@ namespace pbs
         IPLAudioBuffer wayOut{};      // stereo
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
+        bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
         int awaitBlocks = 0;
         Shelf wayLow, wayHigh;        // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
         float appliedWayGain = -1.0f; // < 0: not started
@@ -187,6 +194,35 @@ namespace pbs
         }
 
         constexpr int kTailBlocks = 4;   // ~20 ms for the HRTF filters to ring out
+
+        // Round 14: one NaN or infinity from Lua (a bone or attachment position, a CalcView origin)
+        // used to poison a voice slot and the room reverb for good. Everything that comes in is
+        // checked here, at the boundary.
+        bool Finite( float f ) { return std::isfinite( f ); }
+        bool Finite( Vec3 v ) { return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z ); }
+        bool Finite( const PlayParams& p )
+        {
+            return Finite( p.position ) && Finite( p.velocity ) && Finite( p.attachOffset ) && Finite( p.volume ) && Finite( p.pitch ) &&
+                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb );
+        }
+        bool Finite( const ListenerState& l ) { return Finite( l.position ) && Finite( l.forward ) && Finite( l.up ) && Finite( l.velocity ); }
+        bool Finite( const Body& b ) { return Finite( b.bottom ) && Finite( b.top ) && Finite( b.radius ); }
+        bool AllFinite( const float* x, int n )
+        {
+            for ( int i = 0; i < n; i++ )
+                if ( !std::isfinite( x[ i ] ) ) return false;
+            return true;
+        }
+
+        // Commands that only carry the latest state: the next one replaces them.
+        bool Superseded( CommandType t ) { return t == CommandType::Update || t == CommandType::Listener || t == CommandType::Bodies; }
+        // Commands that must arrive: a lost one leaves a loop playing for good, or the old room table
+        // or settings in use (round 14). They wait on the game thread when the queue is full.
+        bool MustArrive( CommandType t )
+        {
+            return t == CommandType::Stop || t == CommandType::StopAll || t == CommandType::SoundMap || t == CommandType::Settings ||
+                   t == CommandType::Pause || t == CommandType::Ring;
+        }
 
         // Hearing during a deafness, t seconds after the blast: the bang itself is heard for
         // 0.15 s, hearing goes in 0.05 s, stays gone for `silence`, then comes back over
@@ -396,6 +432,10 @@ namespace pbs
 
         m_slots.assign( size_t( slots ), SlotInfo{} );
         m_directions = std::make_unique<DirectionProbe[]>( size_t( slots ) );
+        m_poisoned = std::make_unique<std::atomic<bool>[]>( size_t( slots ) );
+        for ( int i = 0; i < slots; i++ ) m_poisoned[ size_t( i ) ] = false;
+        m_audioSettings = audio;
+        m_repairedVoices = 0;
         m_heard = 0;
         m_occlusion = std::make_unique<Occlusion>( slots );
         m_occlusion->Start();
@@ -409,7 +449,8 @@ namespace pbs
             if ( !m_reflections->Init( m_context, m_hrtf, config.sampleRate, config.frameSize, reverbError, true, slots ) ) m_reflections.reset();
             else m_reflections->SetDistanceSettings( m_settings.distance );
         }
-        m_commands = std::make_unique<SpscQueue<Command, 4096>>();
+        m_commands = std::make_unique<SpscQueue<Command, kCommandCapacity>>();
+        m_deferred = std::make_unique<std::deque<Command>>();
         m_freedSlots = std::make_unique<SpscQueue<uint32_t, 1024>>();
         m_mixL.assign( config.frameSize, 0.0f );
         m_mixR.assign( config.frameSize, 0.0f );
@@ -519,16 +560,48 @@ namespace pbs
         m_context = nullptr;
 
         m_commands.reset();
+        m_deferred.reset();
         m_freedSlots.reset();
+        m_poisoned.reset();
         m_activeVoices = 0;
         m_initialised = false;
     }
 
+    // Sends a command to the audio thread. While the audio thread takes none (the output device is
+    // gone, round 14), latest-state commands give way first, keeping the last kCommandReserve places
+    // for the rest; a command that must arrive and still finds no place waits on the game thread
+    // and goes first, in order, with the next command sent (SetListener sends one every frame).
+    // True when the command is sent or waiting to be.
     bool Engine::PushCommand( const Command& c )
     {
-        if ( m_commands && m_commands->Push( c ) ) return true;
+        if ( !m_commands )
+        {
+            m_dropped++;
+            return false;
+        }
+        FlushDeferred();
+        if ( m_deferred->empty() &&
+             !( Superseded( c.type ) && m_commands->SizeApprox() > kCommandCapacity - kCommandReserve ) && m_commands->Push( c ) )
+            return true;
+        if ( MustArrive( c.type ) )
+        {
+            // Settings and Pause carry the whole state: a newer one replaces one still waiting.
+            if ( c.type == CommandType::Settings || c.type == CommandType::Pause )
+                for ( Command& w : *m_deferred )
+                    if ( w.type == c.type ) { w = c; return true; }
+            if ( m_deferred->size() < kMaxDeferred )
+            {
+                m_deferred->push_back( c );
+                return true;
+            }
+        }
         m_dropped++;
         return false;
+    }
+
+    void Engine::FlushDeferred()
+    {
+        while ( m_deferred && !m_deferred->empty() && m_commands->Push( m_deferred->front() ) ) m_deferred->pop_front();
     }
 
     void Engine::DrainFreedSlots()
@@ -569,7 +642,7 @@ namespace pbs
         PlayResult dummy;
         PlayResult& r = result ? *result : dummy;
         r = PlayResult::NotReady;
-        if ( !m_initialised ) return kNoVoice;
+        if ( !m_initialised || !Finite( params ) ) return kNoVoice;
         DrainFreedSlots();
 
         const SoundData* data = m_sounds.Get( params.sound );
@@ -626,6 +699,22 @@ namespace pbs
         }
 
         const uint32_t slot = uint32_t( slotIndex );
+        if ( m_poisoned[ slot ].load( std::memory_order_acquire ) )
+        {
+            // Its last sound put out a non-finite sample: the direct effect keeps that state through
+            // a reset, so it gets a new one. The voice is free: the audio thread released it and
+            // touches it again only after the Play below.
+            Voice& v = *m_voices[ slot ];
+            IPLDirectEffectSettings directSettings{ 1 };
+            IPLDirectEffect fresh = nullptr;
+            if ( iplDirectEffectCreate( m_context, &m_audioSettings, &directSettings, &fresh ) == IPL_STATUS_SUCCESS )
+            {
+                iplDirectEffectRelease( &v.direct );
+                v.direct = fresh;
+                m_repairedVoices++;
+                m_poisoned[ slot ].store( false, std::memory_order_relaxed );
+            }
+        }
         uint16_t gen = uint16_t( m_slots[ slot ].generation + 1 );
         if ( gen == 0 ) gen = 1;
 
@@ -636,7 +725,8 @@ namespace pbs
         c.play = params;
         c.data = data;
         c.inWater = params.inWater || ( m_occlusion && params.level > 0 && m_occlusion->InWater( params.position ) );
-        if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
+        const bool traced = m_occlusion && params.level > 0 && m_occlusion->HasWorld();
+        if ( traced )
         {
             // One line now, so a sound behind a wall doesn't start at full loudness.
             c.path = m_occlusion->Estimate( m_gameListener.position, params.position );
@@ -646,8 +736,18 @@ namespace pbs
         {
             // And its way through the rooms, so a shot next door starts from the doorway, with the
             // room's reverb from its first moment (the occlusion thread takes over a little later).
-            c.prop = m_propagator->Compute( m_gameListener.position, params.position );
-            c.hasProp = true;
+            // In your own room that is quick (no way to search); in another, the way search took
+            // 2 ms of the game's frame per sound on gm_construct and 140 ms on a big map (round 14),
+            // so there the occlusion thread works it out (it runs at once for a new sound) and the
+            // voice waits for it, at most 60 ms, as for its first occlusion result.
+            const soundmap::SoundMap& map = m_propagator->Map();
+            const int listenerRegion = map.RegionAt( m_gameListener.position ), sourceRegion = map.RegionAt( params.position );
+            if ( traced && listenerRegion >= 0 && sourceRegion >= 0 && listenerRegion != sourceRegion ) c.awaitProp = true;
+            else
+            {
+                c.prop = m_propagator->Compute( m_gameListener.position, params.position, listenerRegion, sourceRegion );
+                c.hasProp = true;
+            }
         }
         if ( !PushCommand( c ) )
         {
@@ -686,19 +786,27 @@ namespace pbs
         c.type = CommandType::Update;
         c.slot = ( voice & 0xFFFF ) - 1;
         c.generation = uint16_t( voice >> 16 );
+        // Not finite (round 14): the sound keeps its place and motion, its volume or its pitch.
+        c.keepMotion = !Finite( position ) || !Finite( velocity );
+        c.keepVolume = !Finite( volume );
+        c.keepPitch = !Finite( pitch );
+        if ( c.keepMotion ) position = velocity = Vec3{};
         if ( c.slot < m_slots.size() && m_slots[ c.slot ].busy && m_slots[ c.slot ].generation == c.generation )
         {
             if ( m_slots[ c.slot ].attached ) position = m_gameListener.position + m_slots[ c.slot ].attachOffset;
-            m_slots[ c.slot ].position = position;
-            m_slots[ c.slot ].volume = volume;
-            if ( m_occlusion ) m_occlusion->SetSource( c.slot, c.generation, position );
-            if ( m_reflections && m_slots[ c.slot ].level > 0 ) m_reflections->SetPathSource( c.slot, c.generation, position, m_slots[ c.slot ].level );
+            if ( !c.keepVolume ) m_slots[ c.slot ].volume = volume;
+            if ( !c.keepMotion )
+            {
+                m_slots[ c.slot ].position = position;
+                if ( m_occlusion ) m_occlusion->SetSource( c.slot, c.generation, position );
+                if ( m_reflections && m_slots[ c.slot ].level > 0 ) m_reflections->SetPathSource( c.slot, c.generation, position, m_slots[ c.slot ].level );
+            }
         }
         c.position = position;
         c.velocity = velocity;
-        c.volume = volume;
-        c.pitch = pitch;
-        c.inWater = inWater || ( m_occlusion && m_occlusion->InWater( position ) );
+        c.volume = c.keepVolume ? 1.0f : volume;
+        c.pitch = c.keepPitch ? 1.0f : pitch;
+        c.inWater = inWater || ( m_occlusion && !c.keepMotion && m_occlusion->InWater( position ) );
         PushCommand( c );
     }
 
@@ -725,6 +833,12 @@ namespace pbs
     void Engine::SetListener( const ListenerState& listener )
     {
         if ( !m_initialised ) return;
+        if ( !Finite( listener ) )
+        {
+            // Not finite (round 14): the listener stays where it was; what waits to be sent still goes.
+            FlushDeferred();
+            return;
+        }
         Command c;
         c.type = CommandType::Listener;
         c.listener = listener;
@@ -749,9 +863,33 @@ namespace pbs
         PushCommand( c );
     }
 
-    void Engine::SetSettings( const EngineSettings& settings )
+    void Engine::SetSettings( const EngineSettings& requested )
     {
         if ( !m_initialised ) return;
+        // Round 14: a setting that isn't finite (a cvar set to "nan" reads as NaN) keeps its last
+        // value; it reached every voice's gain and the reverbs, and the output stayed silenced.
+        static_assert( sizeof( EngineSettings ) == 72 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
+        EngineSettings settings = requested;
+        const EngineSettings& last = m_gameSettings;
+        auto keep = []( float& f, float previous ) { if ( !std::isfinite( f ) ) f = previous; };
+        keep( settings.distance.referenceMetres, last.distance.referenceMetres );
+        keep( settings.distance.levelCompression, last.distance.levelCompression );
+        keep( settings.distance.rolloff, last.distance.rolloff );
+        keep( settings.distance.distanceScale, last.distance.distanceScale );
+        keep( settings.distance.maxRangeScale, last.distance.maxRangeScale );
+        keep( settings.distance.fadeStart, last.distance.fadeStart );
+        keep( settings.distance.fadeEnd, last.distance.fadeEnd );
+        keep( settings.masterGain, last.masterGain );
+        keep( settings.calibrationGain, last.calibrationGain );
+        keep( settings.dopplerAmount, last.dopplerAmount );
+        keep( settings.widthBoost, last.widthBoost );
+        keep( settings.heightBoost, last.heightBoost );
+        keep( settings.cabinMuffle, last.cabinMuffle );
+        keep( settings.ringToneLevel, last.ringToneLevel );
+        keep( settings.wind, last.wind );
+        keep( settings.bodyBlock, last.bodyBlock );
+        keep( settings.otherRooms, last.otherRooms );
+        m_gameSettings = settings;
         Command c;
         c.type = CommandType::Settings;
         c.settings = settings;
@@ -814,7 +952,7 @@ namespace pbs
 
     void Engine::EndDeafness( float fadeSeconds )
     {
-        if ( !m_initialised ) return;
+        if ( !m_initialised || !Finite( fadeSeconds ) ) return;   // round 14: std::clamp keeps a NaN
         Command c;
         c.type = CommandType::Ring;
         c.deafEnd = true;
@@ -824,7 +962,8 @@ namespace pbs
 
     void Engine::Deafen( const DeafParams& params )
     {
-        if ( !m_initialised ) return;
+        // Round 14: a NaN here (std::clamp keeps one) would leave the hearing curve NaN for good.
+        if ( !m_initialised || !Finite( params.silence ) || !Finite( params.recovery ) || !Finite( params.tone ) || !Finite( params.depth ) ) return;
         Command c;
         c.type = CommandType::Ring;
         c.deaf = params;
@@ -840,8 +979,9 @@ namespace pbs
         if ( !m_initialised ) return;
         Command c;
         c.type = CommandType::Bodies;
-        c.bodyCount = int( std::min<size_t>( bodies.size(), 24 ) );
-        for ( int i = 0; i < c.bodyCount; i++ ) c.bodies[ i ] = bodies[ size_t( i ) ];
+        c.bodyCount = 0;
+        for ( size_t i = 0; i < bodies.size() && c.bodyCount < 24; i++ )
+            if ( Finite( bodies[ i ] ) ) c.bodies[ c.bodyCount++ ] = bodies[ i ];   // round 14: non-finite ones left out
         PushCommand( c );
     }
 
@@ -888,8 +1028,19 @@ namespace pbs
         PushCommand( c );
     }
 
+    void Engine::SpoilVoiceForTest( VoiceHandle voice )
+    {
+        if ( !m_initialised || voice == kNoVoice ) return;
+        Command c;
+        c.type = CommandType::Spoil;
+        c.slot = ( voice & 0xFFFF ) - 1;
+        c.generation = uint16_t( voice >> 16 );
+        PushCommand( c );
+    }
+
     void Engine::SetDoorOpen( int door, float open )
     {
+        if ( !Finite( open ) ) return;
         if ( m_propagator ) m_propagator->SetDoorOpen( door, open );
         if ( m_occlusion ) m_occlusion->SetDoorOpen( door, open );
     }
@@ -902,6 +1053,9 @@ namespace pbs
         s.rejectedVoices = m_rejected.load();
         s.stolenVoices = m_stolen.load();
         s.droppedCommands = m_dropped.load();
+        s.deferredCommands = m_deferred ? uint32_t( m_deferred->size() ) : 0;
+        s.nonFiniteBlocks = m_nonFiniteBlocks.load();
+        s.repairedVoices = m_repairedVoices;
         s.blocks = m_blocks.load();
         s.lateBlocks = m_lateBlocks.load();
         s.lastBlockMs = m_lastBlockMs.load();
@@ -990,6 +1144,7 @@ namespace pbs
                 v.prop = c.prop;
                 v.hasProp = c.hasProp;
                 v.awaitPath = m_occlusion && c.hasPath && c.path.occlusion < 0.5f;
+                v.awaitProp = m_occlusion && c.awaitProp;
                 v.awaitBlocks = 0;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
                 v.wayLow.Reset();
@@ -1019,14 +1174,14 @@ namespace pbs
                 if ( c.slot >= m_voices.size() ) break;
                 Voice& v = *m_voices[ c.slot ];
                 if ( !v.active || v.generation != c.generation ) break;
-                if ( !v.params.attached )
+                if ( !v.params.attached && !c.keepMotion )
                 {
                     v.position = c.position;
                     v.velocity = c.velocity;
                 }
-                v.volume = c.volume;
-                v.pitch = c.pitch;
-                v.inWater = c.inWater;
+                if ( !c.keepVolume ) v.volume = c.volume;
+                if ( !c.keepPitch ) v.pitch = c.pitch;
+                if ( !c.keepMotion ) v.inWater = c.inWater;
                 break;
             }
             case CommandType::Stop:
@@ -1116,6 +1271,13 @@ namespace pbs
             case CommandType::Pause:
                 m_paused = c.paused;
                 break;
+            case CommandType::Spoil:
+            {
+                if ( c.slot >= m_voices.size() ) break;
+                Voice& v = *m_voices[ c.slot ];
+                if ( v.active && v.generation == c.generation ) v.volume = std::numeric_limits<float>::quiet_NaN();
+                break;
+            }
             case CommandType::SoundMap:
             {
                 // Another map (or none): every room reverb is free again. When one map replaces
@@ -1395,9 +1557,42 @@ namespace pbs
             m_ringShared.store( 0.0f, std::memory_order_relaxed );
             m_hearingShared.store( 1.0f, std::memory_order_relaxed );
         }
+        if ( !AllFinite( left, block ) || !AllFinite( right, block ) )
+        {
+            // Round 14, the last guard: a non-finite sample never reaches the limiter or the device.
+            std::fill( left, left + block, 0.0f );
+            std::fill( right, right + block, 0.0f );
+            m_nonFiniteBlocks++;
+            ResetMixState();
+        }
         m_limiter.Process( left, right, block );
         const float reduction = m_limiter.TakeMaxReductionDb();
         if ( reduction < m_limiterDb.load() ) m_limiterDb = reduction;
+    }
+
+    // Round 14: a block that wasn't finite was silenced; what fed it may have left a NaN in a filter or
+    // a reverb's lines, where it would stay (every later block silenced too). All of it starts clean.
+    void Engine::ResetMixState()
+    {
+        if ( m_reflections ) m_reflections->ResetAudio();
+        for ( int k = 0; m_roomBuses && k < kRoomBuses + kRetireBuses; k++ )
+        {
+            RoomBus& b = m_roomBuses[ size_t( k ) ];
+            b.reverb.Reset();
+            if ( b.binaural ) iplBinauralEffectReset( b.binaural );
+            // Where it is heard from follows its sends' energy, which may be NaN too.
+            b.fromAcc = Vec3{};
+            b.fromAccWeight = 0.0f;
+            if ( !Finite( b.fromAvg ) || !std::isfinite( b.fromAvgWeight ) ) { b.fromAvg = Vec3{}; b.fromAvgWeight = 0.0f; }
+            if ( !Finite( b.from ) ) { b.from = Vec3{}; b.hasFrom = false; }
+            if ( !std::isfinite( b.own ) ) b.own = -1.0f;
+            if ( !std::isfinite( b.appliedGain ) ) b.appliedGain = -1.0f;
+            if ( !std::isfinite( b.retireGain ) ) b.retireGain = 0.0f;
+        }
+        m_ringShelfState[ 0 ] = m_ringShelfState[ 1 ] = 0.0f;
+        for ( float& w : m_windState ) w = 0.0f;
+        for ( auto& m : m_meter )
+            if ( !std::isfinite( m.load( std::memory_order_relaxed ) ) ) m.store( 0.0, std::memory_order_relaxed );
     }
 
     void Engine::RenderVoice( Voice& v, float* left, float* right )
@@ -1432,18 +1627,31 @@ namespace pbs
         // Started behind something: the straight line alone (the estimate at the start) misses the
         // way round the corner and would play the sound's first moments far too muffled (a grenade
         // round a corner "sometimes" lost its bang). Wait for the occlusion thread's first result,
-        // at most 60 ms; the way round is longer, so it would arrive that much later anyway.
-        if ( v.awaitPath )
+        // at most 60 ms; the way round is longer, so it would arrive that much later anyway. Started in
+        // another room, it waits the same way for its travel through the rooms (round 14: worked out
+        // on the occlusion thread, no longer in Play), so it starts from the doorway with its reverb.
+        if ( v.awaitPath || v.awaitProp )
         {
             DirectPath first;
-            if ( m_occlusion->Result( v.slot, v.generation, first ) )
+            if ( v.awaitPath && m_occlusion->Result( v.slot, v.generation, first ) )
             {
                 v.pathTarget = v.pathApplied = first;
                 v.usePath = true;
                 v.awaitPath = false;
             }
-            else if ( ++v.awaitBlocks * block < int( 0.06f * float( m_config.sampleRate ) ) ) return;
-            else v.awaitPath = false;
+            soundmap::Propagation travel;
+            if ( v.awaitProp && m_occlusion->PropagationFor( v.slot, v.generation, travel ) )
+            {
+                v.prop = travel;
+                v.hasProp = true;
+                v.awaitProp = false;
+            }
+            else if ( v.awaitProp && !m_regions ) v.awaitProp = false;   // the sound map was taken away since: none will come
+            if ( v.awaitPath || v.awaitProp )
+            {
+                if ( ++v.awaitBlocks * block < int( 0.06f * float( m_config.sampleRate ) ) ) return;
+                v.awaitPath = v.awaitProp = false;
+            }
         }
 
         // Fading (round 11): the gain for this block, so the block where it reaches 0 ramps all the
@@ -1468,6 +1676,13 @@ namespace pbs
         const IPLVector3 lisSA = ToSteamAudioPoint( m_listener.position );
         const Vec3 toListener = m_listener.position - v.position;
         const float distUnits = std::sqrt( Dot( toListener, toListener ) );
+        if ( !std::isfinite( distUnits ) )
+        {
+            // Round 14: never a non-finite place into the effects. The boundary refuses one, so this
+            // can't happen; if it does, the voice ends rather than hold its slot unheard for good.
+            ReleaseVoice( v );
+            return;
+        }
         const float metres = UnitsToMetres( distUnits );
         const uint32_t flags = v.params.flags;
 
@@ -1595,6 +1810,14 @@ namespace pbs
         }
         v.bodyDb += ( bodyTarget - v.bodyDb ) * 0.3f;
         if ( v.bodyDb < -0.05f ) v.bodyShelf.Process( in, block, Shelf::Coefficient( 2000.0f, m_config.sampleRate ), v.bodyDb, true );
+        // Round 14: a signal that isn't finite here (past the boundary's checks) ends the voice before
+        // it feeds a reverb or an effect; its slot gets a new direct effect with its next sound.
+        if ( !AllFinite( in, block ) )
+        {
+            if ( m_poisoned ) m_poisoned[ v.slot ].store( true, std::memory_order_release );
+            ReleaseVoice( v );
+            return;
+        }
 
         // Distance attenuation (our model) and air absorption (Steam Audio's default model).
         IPLDirectEffectParams direct{};
@@ -2022,6 +2245,15 @@ namespace pbs
             v.primeDirect = false;
         }
         iplDirectEffectApply( v.direct, &direct, &v.in, &v.directOut );
+        if ( !AllFinite( v.directOut.data[ 0 ], block ) )
+        {
+            // Round 14: the effect's state is spoilt for good (a reset keeps it): the voice ends, and
+            // the game thread gives the slot a new effect before its next sound. What it fed this
+            // block is caught at the output (RenderBlock), which starts the reverbs clean.
+            if ( m_poisoned ) m_poisoned[ v.slot ].store( true, std::memory_order_release );
+            ReleaseVoice( v );
+            return;
+        }
 
         // Direction.
         const float* mono = v.directOut.data[ 0 ];
