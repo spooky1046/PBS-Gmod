@@ -72,9 +72,20 @@ local function Run()
 		Wait( 8 )
 		local before = Summary( frames )
 		Write( { kind = "before", framesBeforeBake = before } )
+		-- { "level": 0-3 } bakes that level instead of the setting's (round 14), and the estimate the
+		-- player is shown for it is set against the baker's measured peak.
+		local level = tonumber( config.level )
+		local shown
+		if ( SM.Estimate and SM.LevelEstimate ) then
+			SM.Estimate()
+			local te = SysTime()
+			while ( !SM.estimate and SysTime() - te < 60 ) do Wait( 0.25 ) end
+			local e = SM.estimate and !SM.estimate.failed and SM.LevelEstimate( level or GetConVar( "pbs_bake_quality" ):GetInt() )
+			if ( e ) then shown = { mb = math.Round( e.bytes / 1e6 ), seconds = math.Round( e.seconds ), voxel = e.voxel, coarseVoxel = e.coarseVoxel } end
+		end
 		frames, worst, frameStart = {}, {}, SysTime()
 		local t0 = SysTime()
-		local ok, err = SM.Bake()
+		local ok, err = SM.Bake( level )
 		if ( !ok ) then Write( { kind = "error", error = "bake didn't start: " .. tostring( err ) } ) return end
 		local lastStep, steps = "", {}
 		while ( true ) do
@@ -90,8 +101,10 @@ local function Run()
 		while ( SM.fetch and SysTime() - t1 < 10 ) do Wait( 0.05 ) end
 		local during = Summary( frames )
 		frames, worst = nil, nil
+		local baked = PBS.module.SoundMapInfo and PBS.module.SoundMapInfo() or {}
 		Write( { kind = "bake", phase = phase, error = err, wallSeconds = math.Round( SysTime() - t0, 1 ), steps = steps, framesDuringBake = during,
-			handoverMs = SM.info and SM.info.handoverMs } )
+			handoverMs = SM.info and SM.info.handoverMs, level = level, shown = shown,
+			peakMb = baked.processPeakBytes and math.Round( baked.processPeakBytes / 1e6 ), bakeSeconds = baked.seconds and math.Round( baked.seconds, 1 ) } )
 	end
 	Wait( 0.5 )
 	SM.Refresh( true )
