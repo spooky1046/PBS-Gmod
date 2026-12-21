@@ -52,9 +52,10 @@ try {
         Copy-Item $f $vorbis
     }
 
-    # Steam Audio 4.8.1 SDK: headers and the Windows x64 libraries only.
+    # Steam Audio 4.8.1 SDK: headers and the Windows x64 libraries only. The headers are in git but
+    # the libraries are not, so a fresh clone is checked by the DLL, not by phonon.h.
     $sa = Join-Path $third "steamaudio"
-    if ($Force -or -not (Test-Path (Join-Path $sa "include\phonon.h"))) {
+    if ($Force -or -not (Test-Path (Join-Path $sa "lib\windows-x64\phonon.dll"))) {
         $zip = Join-Path $tmp "steamaudio_4.8.1.zip"
         Get-Verified "https://github.com/ValveSoftware/steam-audio/releases/download/v4.8.1/steamaudio_4.8.1.zip" "4a0aa5ec1176f38f0b0993a37c2259d9e86f27e22d5e24f83ec4c3cb9a1d5449" $zip
         $extract = Join-Path $tmp "sa"

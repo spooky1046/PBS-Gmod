@@ -1,0 +1,242 @@
+# Architecture
+
+How PBS fits together, for anyone who has to change it safely. Paths are relative to the repo
+root. The code wins over every older plan: where `docs/PBS2_PLAN.md`, the round plans or
+`reports/` say something else, trust the code and its comments (most source files open with a
+comment that says what the file is for and why).
+
+## 1. The big picture
+
+```
+ Server (host)                                   Each client running PBS
+ ─────────────                                   ───────────────────────
+ game plays a sound                              its own predicted sounds (gun, steps, impacts)
+   │ EntityEmitSound hook (sv_relay.lua)            │ EntityEmitSound hook (cl_relay.lua)
+   │ rules: take it or leave it vanilla (sh_rules)  │
+   ├─► relay: numbered, batched, bit-packed ───────►├─► cl_relay.lua: follow the entity, start/stop
+   │   events (sh_protocol.lua)                     │
+   └─► vanilla copy for players without PBS         ▼
+                                                 cl_engine.lua ── pbs.Play / Update / Stop ──► module
+ sv_doors.lua: door states ───────────────────►  cl_soundmap.lua: rooms, doors, bakes, loads
+ sv_impacts / sv_nearmiss / sv_ringing ───────►  cl_deafness.lua, cl_nearmiss.lua
+                                                         │
+                                                         ▼
+                                     gmcl_pbs_win64.dll (module/)
+                                     ├─ engine: voices, ways, room reverbs, limiter → WASAPI
+                                     ├─ occlusion worker: walls, corners, sound travel
+                                     ├─ sound map: bake (pbs_baker.exe), load, propagation
+                                     └─ Steam Audio: HRTF (+ reverb on maps without a sound map)
+```
+
+The game's own sound still runs for everything PBS does not take (UI, music, menus, players
+without PBS). PBS plays the sounds it takes through its **own audio output** (miniaudio on
+WASAPI), so the game's DSP never touches them.
+
+## 2. The Lua addon (`addon/physically_based_sound/lua/`)
+
+### Load order
+
+`autorun/pbs_init.lua` is the entry point. It sets `PBS.VERSION`, includes the shared files
+(`sh_rules.lua`, `sh_protocol.lua`, `sh_capture.lua`, `sh_compat.lua`, `sh_trace.lua`), then the
+client files (from `cl_active.lua` on) or the server files, and the in-game tests only when their
+config file exists in `data/pbs_test/`.
+
+### Off means off
+
+`client/cl_active.lua` is the registry of PBS's runtime hooks and timers (`PBS.Hook`,
+`PBS.Timer`). They are added while PBS is on and removed when it is off, so with `pbs_enable 0`
+nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten.) `pbs_ab`
+(Compare, the owner's F9) is different: PBS keeps running and only what you hear switches.
+
+### Files
+
+| File | Realm | What it does |
+|---|---|---|
+| `autorun/pbs_init.lua` | shared | Entry point, `PBS.VERSION`, includes. |
+| `entities/pbs_emitter.lua` | shared | Test emitter prop (`pbs_emitter`). |
+| `pbs/sh_rules.lua` | shared | Which sounds PBS takes and which stay vanilla; NPC speech taken over with a quiet vanilla copy for lip sync. |
+| `pbs/sh_protocol.lua` | shared | Relay protocol (`N.VERSION`), batching, bit packing, sound name registration; server settings `pbs_relay`, `pbs_bake_share_send`. |
+| `pbs/sh_capture.lua` | shared | Wrappers around Lua sound functions so the hook knows which call fired it, its recipient filter and its `CSoundPatch`. |
+| `pbs/sh_compat.lua` | shared | Addon adapters: MW Base layers, HBOMBS/GB4/GB5 blasts, GWater2 water, M9K near-miss, Enhanced Proximity Voice Chat. |
+| `pbs/sh_trace.lua` | shared | `pbs_trace`: logs every sound PBS sees and what it did. |
+| `pbs/client/cl_loader.lua` | client | Loads the DLL after checking the 64-bit client, the file and the version; tells the player why not (`pbs_status`, `pbs_notice`). |
+| `pbs/client/cl_engine.lua` | client | Starts the engine, feeds the listener every frame, follows game volume, focus and pause, maps settings to the module (`SetSettings`). |
+| `pbs/client/cl_sounds.lua` | client | Reads sound files through GMod's file system (VPK and workshop content), resolves soundscripts and prefixes, preloads. |
+| `pbs/client/cl_relay.lua` | client | Plays relayed sounds, captures this client's own, follows entities, handles loops and stops. |
+| `pbs/client/cl_map.lua` | client | Reads the BSP lumps and prop collision hulls, has the module build the sound geometry, tracks moving brush entities (doors, trains) and props; `pbs_map*` commands. |
+| `pbs/client/cl_materials.lua` | client | Acoustic material per surface; `data/pbs/materials.json` overrides. |
+| `pbs/client/cl_soundmap.lua` | client | The sound map: prompt, bake, refine, load, host sharing, estimates, quality report, room view (`pbs_show_rooms`). |
+| `pbs/client/cl_deafness.lua` | client | Deafness after blasts (silence, return, tone, voice chat via `SetVoiceVolumeScale`, respawn). |
+| `pbs/client/cl_nearmiss.lua` | client | Bullet crack and whizz. |
+| `pbs/client/cl_settings.lua` | client | Settings window (F10): one `OPTIONS` list builds tabs, search, simple/advanced, presets, reset, `pbs_help`. |
+| `pbs/client/cl_benchmark.lua` | client | `pbs_benchmark`: what each preset costs. |
+| `pbs/client/cl_debug.lua` | client | Debug overlay (`pbs_debug`), `pbs_why`. |
+| `pbs/server/sv_relay.lua` | server | Takes server sounds, relays them to PBS clients, plays a vanilla copy to the rest of the audience. |
+| `pbs/server/sv_doors.lua` | server | Every door, window and breakable with how open it is (by map creation ID), sent to PBS clients. |
+| `pbs/server/sv_impacts.lua` | server | Physics impacts as loud as their energy (mass sent in the relay). |
+| `pbs/server/sv_nearmiss.lua` | server | Bullets that pass within 4 m of a player's head. |
+| `pbs/server/sv_ringing.lua` | server | Replaces the game's explosion ringing (`SetDSP( 35 )`) for PBS players. |
+| `pbs/server/sv_status.lua` | server | Who runs PBS (`pbs_players`); host chat line when a friend can't. |
+| `pbs/server/sv_bakeshare.lua` | server | Sends the host's bake to joiners who accept it. |
+| `pbs/tests/*` | both | In-game tests (see `docs/DEVELOPMENT.md`). |
+
+### Sound capture and the relay
+
+- GMod stops a hook at the first non-nil return. The owner runs ULib, so PBS hooks
+  `EntityEmitSound` at `HOOK_LOW` to run after other addons (13 of the owner's addons hook it).
+- The server decides per sound (`sh_rules.lua`). Nothing is suppressed unless at least one PBS
+  client would hear it; everyone else gets the vanilla sound.
+- Events are batched per tick and per client, sound names are registered once per client as
+  numbers, positions are quantised. Disposable events go unreliable, lifecycle events reliable.
+  Losing a start or stop is harmless: loops are watched (`sv_relay.lua`), and stops end every
+  copy.
+- Engine-started loops (elevators, trains) are only taken with a watcher that can see them stop
+  (moving `MOVETYPE_PUSH` entities, active `ambient_generic`); otherwise they stay vanilla.
+- Sound files are read in Lua and handed to the module as bytes; a decoder thread in the module
+  turns them into float samples (`engine/sound_bank.h`; WAV, MP3, FLAC via miniaudio, OGG via
+  stb_vorbis).
+
+## 3. The module (`module/src/`)
+
+### Lua interface
+
+`module.cpp` registers the `pbs` table: engine functions (`Init`, `Play`, `Update`, `Stop`,
+`SetListener`, `SetSettings`, `EarRing`, `Deafen`, `Hearing`, `SetBodies`, `SetSubmerged`,
+`LoadSound`, `Stats`, the loopback meter, `HeapCheck`, `Version`, ...). `map_bindings.cpp` adds map
+reading, occlusion, reverb, pathing and moving objects (`MapBegin`, `MapLump`, `MapBuild`,
+`ObjectMove`, `SoundWhy`, ...). `soundmap_bindings.cpp` adds the sound map (`SoundMapBake`,
+`SoundMapLoad`, `SoundMapStatus`, `SoundMapEstimate`, `SoundMapShared`, `SoundMapInfo`,
+`SoundMapRegions`, `SoundMapPortals`, `SoundMapSetDoor`, ...); its opening comment documents every
+call. `loader.cpp` handles delay-loading `phonon.dll`.
+
+Rule: **worker threads never call Lua.** Lua polls status functions from the game thread.
+
+### Threads
+
+| Thread | Runs | Rules |
+|---|---|---|
+| Game thread | Every public engine method except `Render`, all Lua calls. | Never waits on the audio thread. Commands go through a lock-free queue (`engine/spsc_queue.h`, 4096 commands; must-arrive commands wait in a deferred list when it is full). |
+| Audio thread | `Engine::Render`, called by the device. | No locks, no allocation, no file IO. |
+| Decoder | Inside `SoundBank`. | Decodes sound files. |
+| Occlusion worker | `acoustics/occlusion.h`: recomputes every playing sound at a fixed rate (walls, corners, sound travel). | Runs at once for a new sound. |
+| Reflections | Steam Audio's simulation (`acoustics/reflections.h`), only on maps without a sound map. | Scene changes behind one gate. |
+| Map build, sound map load | Workers in `map_bindings.cpp` and `soundmap/handover.cpp`. | Hand a ready result to the game thread. |
+| `pbs_baker.exe` | Separate process for bakes, BelowNormal priority, 2-4 threads. | A cancel ends the process; a crash can't take the game down. |
+
+### The audio engine (`engine/`)
+
+- `engine.h/.cpp`: voices (64 heard at once plus 32 reserve slots so a voice that gives way can
+  fade; when full, the quietest gives way), distance, air absorption, doppler, speed-of-sound
+  delay, HRTF via Steam Audio, emphasis, blast bass and thump, wind, body blocking, ground effect,
+  muzzle directivity, deafness and ring tone, the master bus. NaN guards keep one bad value from
+  Lua from poisoning the mix (round 14).
+- **Ways**: a sound in another room is heard as the ways it takes through the openings, each from
+  where it enters your room (`soundmap/propagation.h`).
+- `room_reverb.h/.cpp`: a feedback delay network per room you can hear (8 lines, Householder
+  matrix, 3-band absorption set from the baked reverb time). 6 room buses plus 2 that let tails
+  fade out.
+- `limiter.h/.cpp`: look-ahead master limiter, ceiling -1 dBFS.
+- `distance.h/.cpp`: the distance curve fitted to vanilla.
+- `coords.h`: the **only** place that converts Source units and axes to Steam Audio's.
+- `loopback.h/.cpp`: records the game's output to match loudness and measure in tests.
+- `sound_bank.h/.cpp`, `miniaudio_impl.cpp`, `filters.h`, `types.h`, `spsc_queue.h`.
+
+### Walls and corners (`acoustics/occlusion.h`, `geometry/`)
+
+`geometry/bsp.h` reads the BSP lumps Lua hands over (brushes, planes, models, textures,
+displacements, static props, brush entities). `geometry/world.h` builds convex solids with a BVH,
+a triangle mesh for Steam Audio, terrain as open surfaces and moving brush models in their own
+space. Occlusion is PBS's own: rays from the listener to points round the source give how much is
+blocked, wall thickness per material gives the 3-band loss, and sound bends round edges (a corner
+once found is held and re-checked, and grows into a chain of up to 3 corners, 5 with
+`pbs_corner_search 1`). `Play` gets a one-ray estimate on the game thread so a sound behind a wall
+never starts at full loudness.
+
+### Reverb without a sound map (`acoustics/reflections.h`, `acoustics/far_echo.h`)
+
+On a map with no sound map, Steam Audio's listener-centric reflections give the room reverb.
+The far echo (rays out to the map's edge and a virtual horizon) adds echoes from distant buildings
+and hills; with a sound map only the far echo stays on. The older experimental pathing
+(`reflections_pathing.cpp`, `bake_job.h`, `pbs_pathing`) and reverb spots predate the sound map.
+
+### The sound map (`soundmap/`)
+
+A sound map divides a map's air into **rooms** ("regions") joined by **portals** (doorways,
+corridor joints, windows, vent openings), like a navmesh for sound. It is baked once per map and
+quality level, saved as `garrysmod/data/pbs/soundmaps/<map>.dat` (LZMS-compressed payload, checked
+against the map), and loaded on later visits.
+
+**The bake** (`bake.h` lists the steps):
+
+1. **Air**: voxels where you can be, flood-filled from where people are; open air high above the
+   ground counts as sky. Ducts through solid cubes are opened where rays follow them (gap rescue).
+   Air under a roof stays indoors (hangars, garages).
+2. **Clearance**: each voxel's distance to the nearest wall.
+3. **Rooms**: watershed from the most open points down (Haumont 2003, Turecki 2016).
+4. **Merge**: neighbouring basins stay apart only where they meet in a narrow place; corridors are
+   cut out by thickness, so a hallway is one corridor.
+5. **Split**: long corridors become stretches; small pieces, wide bays and open-air layers join;
+   areaportals and shut doors cut rooms (`door_split.h`: big doors, paired leaves, `GiveAway`).
+6. **Portals**: where two rooms touch, measured at the narrowest place.
+7. **Acoustics**: one acoustic space per hallway; volume, surfaces by material, openings, reverb
+   time per band (Eyring), refined by rays at Accurate and Ultra (`room_rays.h`).
+8. **Doors**: door leaves linked to the portals they cover (`SoundMap::LinkDoors`, again at every
+   load, because entity indices shift).
+
+**Quality levels** (`pbs_bake_quality`): 0 Fast (32-unit cubes), 1 Normal (24, finds vents),
+2 Accurate (16, reverb measured with rays), 3 Ultra (`adaptive.h`: a coarse pass at Accurate's
+size, then fine 12 or 8-unit zones in and around buildings; open air never coarser than Accurate).
+A bigger map gets bigger cubes so the air count fits the memory budget.
+
+**The bake process** (`bake_process.h`): bakes run in `pbs_baker.exe` (`pbs_bake_process 1`), with
+a background-thread fallback in the game. With `pbs_bake_refine 1` a Fast bake comes first and the
+chosen level replaces it. Estimates of time and peak memory come from a quick air count
+(`EstimateAirCount`) and rates (`BakeRates`) that `cl_soundmap.lua` keeps a copy of; the game
+learns this PC's speed in `data/pbs/bake_rates.txt`.
+
+**Versions**: `kBakeVersion` (`bake_process.h`) marks bake output changes, so old bakes ask to
+rebake (8 at beta8); `kFormatVersion` (`sound_map.h`) is the payload layout. Every file read is
+bounds-checked and size-capped, because a bake can come from another player.
+
+**Loading** (`handover.h`): a saved or shared bake is read, unpacked, linked and its `Propagator`
+built on a worker; the game thread only swaps in the ready result (under 5 ms). Lua fetches room
+and portal tables in parts over several frames.
+
+**Sound travel** (`propagation.h`): for a sound and the listener, the shortest ways from room to
+room through the portals, pulled tight through each opening; bending round an opening's edge loses
+per band by the detour (capped per 90 degrees, `TurnLossCapDb`); a shut door costs its
+transmission loss; the source's room also passes reverberant energy on to the next rooms (coupled
+rooms). The result arrives from the last opening it comes through. In your own room it is computed
+in `Play`; in another room the occlusion worker computes it first and the voice waits up to
+60 ms (round 14: the search used to cost 2 ms per sound on gm_construct and 140 ms on gm_boreas on
+the game thread). The search ends once no way still open could be among the three shortest into your room (round 14).
+
+**Doors at runtime**: `sv_doors.lua` sends how open each door is; `cl_soundmap.lua` maps doors to
+portals and calls `SoundMapSetDoor`.
+
+### Other module files
+
+| File | What |
+|---|---|
+| `cache/cache_file.h/.cpp` | Atomic, validated cache files under `data/pbs/cache/` (format version, map checksum, settings). |
+| `diagnostics.h/.cpp` | Heap and thread checks for the map-change crash hunt (tests only). |
+| `baker/baker_main.cpp` | `pbs_baker.exe`: sound map and pathing bakes. |
+| `version.h` | `PBS_VERSION`, must equal `PBS.VERSION`. |
+
+## 4. How to make common changes
+
+- **Add a setting**: create the convar where it is used (`CreateClientConVar` for players,
+  `CreateConVar` for the host), add one entry to `OPTIONS` in `cl_settings.lua` (tab, section,
+  label, help, cost, range, `advanced`, `server`), and pass it to the module through
+  `cl_engine.lua`'s settings if the module needs it. Presets are in `PRESETS` in the same file.
+- **Change the bake**: edit the step in `bake.cpp` (or `door_split.cpp`, `adaptive.cpp`,
+  `room_rays.cpp`), add a scene test in `soundmap_tests.cpp` (`bake` or `rooms` mode), bump
+  `kBakeVersion` with a comment, and check real maps with `pbs_soundmap_tests ultra <bsp> <level>`.
+- **Add a field to the sound map file**: add it at the end of its record in `sound_map.h`, write
+  and read it in `sound_map.cpp`, bump `kFormatVersion` if old files can't be read the same way.
+- **Change sound travel or the engine**: keep the game thread cheap, add a test to
+  `pbs_tests` or `pbs_soundmap_tests` (`engine`, `corners`, `directions` modes), and measure
+  before and after.
+- **Change the relay protocol**: edit `sh_protocol.lua` on both realms and bump `N.VERSION`.
+- **Change bake estimates**: change `BakeRates` in `bake_process.h` and its copy in
+  `cl_soundmap.lua` together; `TestUltraEstimateRates` fails if they differ.
