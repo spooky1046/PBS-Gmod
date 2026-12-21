@@ -434,6 +434,7 @@ namespace pbs
         m_directions = std::make_unique<DirectionProbe[]>( size_t( slots ) );
         m_poisoned = std::make_unique<std::atomic<bool>[]>( size_t( slots ) );
         for ( int i = 0; i < slots; i++ ) m_poisoned[ size_t( i ) ] = false;
+        m_heardNow = std::make_unique<HeardNow[]>( size_t( slots ) );
         m_audioSettings = audio;
         m_repairedVoices = 0;
         m_heard = 0;
@@ -563,6 +564,7 @@ namespace pbs
         m_deferred.reset();
         m_freedSlots.reset();
         m_poisoned.reset();
+        m_heardNow.reset();
         m_activeVoices = 0;
         m_initialised = false;
     }
@@ -618,14 +620,24 @@ namespace pbs
         }
     }
 
-    // How loud a playing sound is for the listener right now (linear), for choosing which
-    // one gives way when every voice is taken. Loops count double: cutting one is a sound that
-    // never comes back, while a one-shot would end soon anyway.
-    float Engine::Loudness( float volume, int level, bool loops, Vec3 position ) const
+    // How loud a sound is for the listener (linear), for choosing which one gives way when every
+    // voice is taken; `reaches`: the share of it that gets past the walls. Loops count double:
+    // cutting one is a sound that never comes back, while a one-shot would end soon anyway.
+    float Engine::Loudness( float volume, int level, bool loops, Vec3 position, float reaches ) const
     {
         const Vec3 d = position - m_gameListener.position;
-        const float gain = volume * DistanceGain( UnitsToMetres( std::sqrt( Dot( d, d ) ) ), level, m_gameDistance );
+        const float gain = volume * DistanceGain( UnitsToMetres( std::sqrt( Dot( d, d ) ) ), level, m_gameDistance ) * reaches;
         return loops ? gain * 2.0f : gain;
+    }
+
+    // The same for a playing one: as the audio thread last heard it, else (not heard yet: on its
+    // way at the speed of sound) by its distance.
+    float Engine::HeardLoudness( size_t slot ) const
+    {
+        const SlotInfo& s = m_slots[ slot ];
+        if ( m_heardNow && m_heardNow[ slot ].generation.load( std::memory_order_acquire ) == s.generation )
+            return s.volume * m_heardNow[ slot ].gain.load( std::memory_order_relaxed ) * ( s.loops ? 2.0f : 1.0f );
+        return Loudness( s.volume, s.level, s.loops, s.position );
     }
 
     void Engine::MarkStopping( uint32_t slot )
@@ -675,14 +687,22 @@ namespace pbs
             {
                 const SlotInfo& s = m_slots[ i ];
                 if ( !s.busy || s.stopping ) continue;
-                const float p = Loudness( s.volume, s.level, s.loops, s.position );
+                const float p = HeardLoudness( i );
                 if ( victim < 0 || p < lowest || ( p == lowest && s.order < m_slots[ size_t( victim ) ].order ) )
                 {
                     victim = int( i );
                     lowest = p;
                 }
             }
-            const float mine = Loudness( info.volume, info.level, info.loops, info.position );
+            // The new one behind something: half of it, about what a way round or the rooms' reverb
+            // leaves (its real one is only worked out once it plays).
+            float reaches = 1.0f;
+            if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
+            {
+                const DirectPath path = m_occlusion->Estimate( m_gameListener.position, params.position );
+                reaches = path.occlusion + ( 1.0f - path.occlusion ) * std::max( 0.5f, std::min( 1.0f, path.transmission[ 1 ] ) );
+            }
+            const float mine = Loudness( info.volume, info.level, info.loops, info.position, reaches );
             if ( victim < 0 || lowest >= mine )
             {
                 m_rejected++;
@@ -1903,6 +1923,7 @@ namespace pbs
         // opening passes some of it on (soundmap/propagation.h): what reaches your room rings all
         // round you; the room it comes in from rings too, heard from that opening. Out of hearing
         // range, nothing.
+        float reverbHeard = 0.0f;   // its share of your room's reverb, the volume left out
         if ( roomSends && !( flags & SOUND_DRYMIX ) )
         {
             float ownEnergy = 0.0f, nearEnergy = 0.0f;
@@ -1924,7 +1945,9 @@ namespace pbs
                 ownEnergy = m_regions[ m_blockRegion ].reverberant[ 1 ];   // not in the map (inside a prop?): as if in your room
             }
             const float medium = mediumGain * ( m_listenerInWater ? 0.15f : 1.0f );
-            const float base = v.volume * v.fadeGain * std::max( 0.0f, v.params.reverbSend ) * medium * DistanceFade( travel, v.params.level, m_settings.distance );
+            const float sendGain = std::max( 0.0f, v.params.reverbSend ) * medium * DistanceFade( travel, v.params.level, m_settings.distance );
+            const float base = v.volume * v.fadeGain * sendGain;
+            reverbHeard = std::sqrt( std::max( 0.0f, ownEnergy ) ) * sendGain * m_roomLevel;
             auto sendTo = [ & ]( RoomBus* bus, float amp, float& applied )
             {
                 const float start = applied < 0.0f ? amp : applied;
@@ -2064,10 +2087,9 @@ namespace pbs
         }
         // The ways through the openings, each from its own entry point. Sound from other rooms
         // (setting, 3 dB over the physics by default) makes up for what the openings cost, never
-        // more; and a detour costs its spreading: 20 log10( way / straight ) dB beyond the distance
-        // law (k = 1, the user's "more realistic"; a flat distance curve for loud sounds leaves it
-        // out). Within one opening half-width of the entry the direction crosses over to the point
-        // the way comes through it from, so walking through a doorway doesn't point anywhere.
+        // more; a detour costs at least its spreading (WayGain). Within one opening half-width of the
+        // entry the direction crosses over to the point the way comes through it from, so walking
+        // through a doorway doesn't point anywhere.
         float wayTarget[ 3 ] = { 0.0f, 0.0f, 0.0f };
         int wayFirst = na;
         if ( wayCandidate && audible )
@@ -2077,20 +2099,23 @@ namespace pbs
             for ( int w = 0; w < v.prop.wayCount && w < 3; w++ )
             {
                 const soundmap::Way& way = v.prop.ways[ w ];
-                // Loudness by how far it spreads: its length, except through ducts (round 12: a vent
-                // guides sound without spreading it, soundmap::DuctSpread).
-                const float spread = way.spread > 0.0f ? way.spread : way.length;
-                const float g = DistanceGain( UnitsToMetres( spread ), v.params.level, m_settings.distance );
-                const float detour = straightLen / std::max( straightLen, spread );
+                // Loudness by how far it goes and spreads (the same, except through ducts, which guide
+                // sound without spreading it: soundmap::DuctSpread) and by what the detour costs.
+                const float g = WayGain( metres, UnitsToMetres( way.length ), UnitsToMetres( way.spread > 0.0f ? way.spread : way.length ), v.params.level, m_settings.distance );
+                // A way that is the straight line itself (you see the sound through the doorway) is
+                // already heard as such: only what is hidden of it comes this way, or it would count
+                // twice (3 dB louder from the next room than from inside its own).
+                const float beside = std::clamp( ( way.length / straightLen - 1.02f ) / 0.13f, 0.0f, 1.0f );
+                const float share = 1.0f - occl * occl * ( 1.0f - beside );   // energies add up to the open sound's
                 Arrival& a = arr[ na++ ];
                 a.length = std::max( 1.0f, way.length );
                 a.weight = 1.0f;
                 a.dry = true;
                 for ( int b = 0; b < 3; b++ )
                 {
-                    const float amp = g * std::min( 1.0f, boost * std::pow( 10.0f, -way.loss[ b ] / 20.0f ) ) * detour;
-                    a.e[ b ] = amp * amp;
-                    wayTarget[ b ] += amp * amp;
+                    const float amp = g * std::min( 1.0f, boost * std::pow( 10.0f, -way.loss[ b ] / 20.0f ) );
+                    a.e[ b ] = amp * amp * share;
+                    wayTarget[ b ] += a.e[ b ];
                 }
                 Vec3 point = way.from;
                 const Vec3 toFrom = way.from - m_listener.position;
@@ -2113,8 +2138,8 @@ namespace pbs
             {
                 const float travel = std::max( metres, v.prop.wayCount > 0 ? UnitsToMetres( v.prop.ways[ 0 ].length ) : 0.0f );
                 const float fade = DistanceFade( travel, v.params.level, m_settings.distance );
-                const float d = UnitsToMetres( len ), area = std::max( 0.05f, v.prop.entryArea );
-                const float d2 = std::max( d * d, area / 6.2831853f );
+                const float away = UnitsToMetres( len ), area = std::max( 0.05f, v.prop.entryArea );
+                const float d2 = std::max( away * away, area / 6.2831853f );
                 const float boost = kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
                 Arrival& a = arr[ na++ ];
                 a.dir = to * ( 1.0f / len );
@@ -2202,6 +2227,12 @@ namespace pbs
             for ( int i = 0; i < na; i++ )
                 if ( arr[ i ].dry && ( i < wayFirst || i >= wayEnd ) ) e += arr[ i ].e[ b ];
             amp[ b ] = std::sqrt( e );
+        }
+        if ( m_heardNow )
+        {
+            const float dry = amp[ 1 ] * mediumGain;
+            m_heardNow[ v.slot ].gain.store( std::sqrt( dry * dry + reverbHeard * reverbHeard ), std::memory_order_relaxed );
+            m_heardNow[ v.slot ].generation.store( v.generation, std::memory_order_release );
         }
         // Our three-band tone (gain and two shelves, as the way render had); flat needs no design.
         const float peak = std::max( { amp[ 0 ], amp[ 1 ], amp[ 2 ] } ), low = std::min( { amp[ 0 ], amp[ 1 ], amp[ 2 ] } );

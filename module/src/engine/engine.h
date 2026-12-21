@@ -265,7 +265,8 @@ namespace pbs
         void ResetMixState();                               // audio thread: after a non-finite block, every shared filter and reverb starts clean
         RoomBus* RoomBusFor( int region );                  // audio thread: the reverb ringing for a room (set one up if needed)
         void RenderRoomBuses( float* left, float* right );  // audio thread
-        float Loudness( float volume, int level, bool loops, Vec3 position ) const;
+        float Loudness( float volume, int level, bool loops, Vec3 position, float reaches = 1.0f ) const;
+        float HeardLoudness( size_t slot ) const;
         void MarkStopping( uint32_t slot );
 
         EngineConfig m_config;
@@ -317,6 +318,12 @@ namespace pbs
         // thread makes the slot a new effect before the next sound uses it. Round 14.
         std::unique_ptr<std::atomic<bool>[]> m_poisoned;
         uint32_t m_repairedVoices = 0;
+        // Per slot: how much of its voice reaches you right now, its volume left out (distance, walls,
+        // the way round, its share of your room's reverb). The audio thread writes it, the game thread
+        // picks the quietest voice by it when every one is taken (beta9; it went by distance alone, so
+        // a sound behind two walls could push out one you heard).
+        struct HeardNow { std::atomic<uint32_t> generation{ 0 }; std::atomic<float> gain{ 0.0f }; };
+        std::unique_ptr<HeardNow[]> m_heardNow;
         std::atomic<uint32_t> m_nonFiniteBlocks{ 0 };
         IPLAudioSettings m_audioSettings{};
 

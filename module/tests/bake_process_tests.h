@@ -245,11 +245,11 @@ namespace bakeprocess
         // The map without its timings: they are packed too, and differ from run to run.
         std::vector<uint8_t> steady;
         {
-            SoundMap s = m;
-            s.stats.seconds = 0.0;
-            for ( double& t : s.stats.phaseSeconds ) t = 0.0;
-            s.stats.peakBytes = s.stats.processPeakBytes = 0;
-            s.Pack( steady );
+            SoundMap untimed = m;
+            untimed.stats.seconds = 0.0;
+            for ( double& t : untimed.stats.phaseSeconds ) t = 0.0;
+            untimed.stats.peakBytes = untimed.stats.processPeakBytes = 0;
+            untimed.Pack( steady );
         }
         std::mt19937 rng( 12 );
         int loaded = 0;

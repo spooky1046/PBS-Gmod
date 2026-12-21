@@ -2614,6 +2614,7 @@ namespace
 #include "acoustics_tests.h"       // round 12, stage B (ray reverb, ducts)
 #include "handover_tests.h"        // round 13 (the game thread when a bake or a file becomes the map in use)
 #include "ultra_tests.h"           // round 13 (Ultra: adaptive cube sizes)
+#include "walk_tests.h"            // beta9 (walks through doorways, as heard)
 
 int main( int argc, char** argv )
 {
@@ -2705,6 +2706,14 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "walk": the walks through doorways, every step printed.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "walk" )
+    {
+        walks::TestDoorwayWalk( true );
+        walks::TestGiveWay();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {
@@ -2752,6 +2761,8 @@ int main( int argc, char** argv )
     TestRoomReverb();
     TestEngine();
     TestDirections();
+    walks::TestDoorwayWalk();
+    walks::TestGiveWay();
     TestDeafness();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );

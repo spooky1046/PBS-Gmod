@@ -40,4 +40,21 @@ namespace pbs
     // fall-off: what is left of a sound's reverb that far away (its room's reverberant energy is
     // the same everywhere in it, but a sound out of hearing range is out of hearing range).
     float DistanceFade( float metres, int soundLevel, const DistanceSettings& settings );
+
+    // Linear gain of a sound that comes some other way than straight (through the rooms, along a
+    // vent, off a wall): it travels `length` metres and spreads as open air would over `spread`
+    // metres (the same, except through ducts: soundmap/propagation.h, DuctSpread), while the
+    // straight line is `straight` metres long.
+    //  - The distance law by the length, plus what a duct's mouth adds by spreading more than the
+    //    way is long; in a duct, only the little it does spread.
+    //  - At least the spreading that a detour costs physically (20 log10( way / straight ), from
+    //    kNearMetres on): the law is flat close by, and for loud sounds a long way out. The larger
+    //    of the two costs, not both (until beta8 they added up, so footsteps and voices round a
+    //    corner or out of a vent lost it twice), and at most kMaxDetourDb beyond the law: a long way
+    //    round through real rooms also gathers what their walls reflect along it.
+    //  - The fade-out at the edge of the audible range by the length alone: how far it has
+    //    travelled, not how thinly it spread.
+    constexpr float kNearMetres = 2.0f;
+    constexpr float kMaxDetourDb = 10.0f;   // hypothesis, to tune by ear
+    float WayGain( float straight, float length, float spread, int soundLevel, const DistanceSettings& settings );
 }

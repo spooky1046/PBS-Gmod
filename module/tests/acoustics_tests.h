@@ -201,8 +201,7 @@ namespace r12acoustics
         for ( int w = 0; w < p.wayCount; w++ )
         {
             const Way& way = p.ways[ w ];
-            const float spread = way.spread > 0.0f ? way.spread : way.length;
-            const float amp = DistanceGain( UnitsToMetres( spread ), level, ds ) * std::min( 1.0f, 1.41f * std::pow( 10.0f, -way.loss[ band ] / 20.0f ) ) * straight / std::max( straight, spread );
+            const float amp = WayGain( UnitsToMetres( straight ), UnitsToMetres( way.length ), UnitsToMetres( way.spread ), level, ds ) * std::min( 1.0f, 1.41f * std::pow( 10.0f, -way.loss[ band ] / 20.0f ) );
             e += double( amp ) * amp;
         }
         return 10.0 * std::log10( std::max( 1e-18, e ) );
@@ -314,6 +313,24 @@ namespace r12acoustics
             Check( ways && pa.ways[ 0 ].spread > pa.ways[ 0 ].length, Fmt( "room to room through a vent: spreading %.1f m for a %.1f m way (level 75: %.1f -> %.1f dB, level 140: %.1f -> %.1f dB)",
                 ways ? UnitsToMetres( pa.ways[ 0 ].spread ) : 0.0f, ways ? UnitsToMetres( pa.ways[ 0 ].length ) : 0.0f, ways ? WayDb( pb, l, src, 75, 1 ) : 0.0, ways ? WayDb( pa, l, src, 75, 1 ) : 0.0,
                 ways ? WayDb( pb, l, src, 140, 1 ) : 0.0, ways ? WayDb( pa, l, src, 140, 1 ) : 0.0 ) );
+            // How much quieter than an open way of the same length: what the small mouth catches
+            // (20 log10 of the spreading over the length), once. Until beta8 a level-75 sound paid it
+            // more than twice (by the steeper distance law, the detour and the range fade: 24 dB).
+            const double expected = ways ? 20.0 * std::log10( pa.ways[ 0 ].spread / pa.ways[ 0 ].length ) : 0.0;
+            const double cost75 = ways ? WayDb( pb, l, src, 75, 1 ) - WayDb( pa, l, src, 75, 1 ) : 0.0, cost140 = ways ? WayDb( pb, l, src, 140, 1 ) - WayDb( pa, l, src, 140, 1 ) : 0.0;
+            Check( ways && std::fabs( cost75 - expected ) < 3.0 && std::fabs( cost140 - expected ) < 3.0,
+                Fmt( "the vent's mouth costs a voice %.1f dB and a gunshot %.1f dB (physics: %.1f dB)", cost75, cost140, expected ) );
+            // The reverberant sound: what the first room puts into its mouth comes out of the other,
+            // less the duct's 0.15 dB/m.
+            if ( ways )
+            {
+                const Region* duct = nullptr;
+                for ( const Region& r : ducts.regions ) if ( r.duct ) duct = &r;
+                const double source = pa.sourceRoomReverberant[ 1 ], mouth = pa.neighborReverberant[ 1 ];
+                const double lossDb = 10.0 * std::log10( source / std::max( 1e-12, mouth ) ), beforeDb = 10.0 * std::log10( pb.sourceRoomReverberant[ 1 ] / std::max( 1e-12f, pb.neighborReverberant[ 1 ] ) );
+                Check( duct && lossDb > 0.5 && lossDb < 4.0, Fmt( "the first room's reverb comes out of the vent %.1f dB down (as a small room: %.1f dB); your room gets %.1f dB of it (was %.1f)",
+                    lossDb, beforeDb, 10.0 * std::log10( std::max( 1e-12f, pa.reverberant[ 1 ] ) / source ), 10.0 * std::log10( std::max( 1e-12f, pb.reverberant[ 1 ] ) / pb.sourceRoomReverberant[ 1 ] ) ) );
+            }
         }
         // Ordinary rooms: no ducts, and every way spreads over its length, as before.
         {

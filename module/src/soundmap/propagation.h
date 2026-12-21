@@ -13,7 +13,8 @@
 //    reverberant energy 16 pi / A times the direct sound at 1 m (A: the room's absorption area,
 //    m^2 sabins, per band); each opening of area S passes S / A_next of it on to the next room
 //    (coupled rooms, the standard balance for a partition with full transmission). A corridor of
-//    stretches thus carries sound on, losing a few dB per stretch, the more absorbent the more.
+//    stretches thus carries sound on, losing a few dB per stretch, the more absorbent the more. A
+//    vent carries what goes in at one mouth to the other, less the duct model's loss (beta9).
 //
 // Pure functions of the map, the door states and two points: cheap enough to run for every sound
 // on a worker thread several times a second.

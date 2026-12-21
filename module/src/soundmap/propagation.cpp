@@ -441,6 +441,26 @@ namespace pbs::soundmap
             std::priority_queue<Item> queue;
             queue.push( { energy[ size_t( rs ) * 3 + 1 ], rs } );
             std::vector<bool> done( regionCount, false );
+            // Through a duct (beta9) the energy isn't shared out over a room's absorption: what goes
+            // in at one mouth runs along it and comes out at the next, less the duct's loss per metre
+            // and per bend (as its ways). A duct's energy here is that at the opening it came in by.
+            // Until then a vent took its share like a small room (2.6 dB more on a 13 m one).
+            auto along = [ & ]( int region, int from, int to, int band ) -> float
+            {
+                const Duct* d = DuctOf( region );
+                if ( !d || from < 0 ) return 1.0f;
+                const size_t np = d->portals.size();
+                size_t i = np, j = np;
+                for ( size_t k = 0; k < np; k++ )
+                {
+                    if ( d->portals[ k ] == from ) i = k;
+                    if ( d->portals[ k ] == to ) j = k;
+                }
+                if ( i >= np || j >= np || i == j ) return 1.0f;
+                const DuctLeg& leg = d->between[ i * np + j ];
+                const float db = leg.ok ? kDuctLossDbPerM[ band ] * leg.length * kMetresPerUnit + kDuctBendDbPer90[ band ] * leg.turn / 90.0f : 0.0f;
+                return std::pow( 10.0f, -db / 10.0f );
+            };
             while ( !queue.empty() )
             {
                 const auto [ e, r ] = queue.top();
@@ -461,10 +481,13 @@ namespace pbs::soundmap
                     // A joint inside one space (a hallway's stretches) is no opening: nearly all of
                     // it passes (the cut faces are no absorbers, corners.md F9), but each cell still
                     // takes its own step so the level falls along a long hallway.
-                    const bool internal = Internal( p );
+                    const bool internal = Internal( p ), intoDuct = IsDuct( q );
                     for ( int b = 0; b < 3; b++ )
-                        next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * passes( p, b ) *
-                                    ( internal ? std::min( 1.0f, p.area / m_cellAbsorption[ size_t( q ) * 3 + size_t( b ) ] ) : p.area / Absorption( q, b ) );
+                    {
+                        const float share = intoDuct ? std::min( 1.0f, p.area / std::max( 0.01f, m_map.regions[ size_t( q ) ].crossSection ) )
+                                          : internal ? std::min( 1.0f, p.area / m_cellAbsorption[ size_t( q ) * 3 + size_t( b ) ] ) : p.area / Absorption( q, b );
+                        next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * along( r, entry[ size_t( r ) ], pi, b ) * passes( p, b ) * share;
+                    }
                     if ( next[ 1 ] > energy[ size_t( q ) * 3 + 1 ] && next[ 1 ] > 1e-8f )
                     {
                         for ( int b = 0; b < 3; b++ ) energy[ size_t( q ) * 3 + size_t( b ) ] = next[ b ];
@@ -484,7 +507,8 @@ namespace pbs::soundmap
             {
                 const Portal& p = m_map.portals[ size_t( out.reverberantEntry ) ];
                 out.neighborRegion = p.a == rl ? p.b : p.a;
-                for ( int b = 0; b < 3; b++ ) out.neighborReverberant[ b ] = energy[ size_t( out.neighborRegion ) * 3 + size_t( b ) ];
+                for ( int b = 0; b < 3; b++ )   // at the opening it is heard from (a duct's: past its loss)
+                    out.neighborReverberant[ b ] = energy[ size_t( out.neighborRegion ) * 3 + size_t( b ) ] * along( out.neighborRegion, entry[ size_t( out.neighborRegion ) ], out.reverberantEntry, b );
                 out.entryCenter = p.center;
                 out.entryHalfWidth = std::max( 48.0f, 0.5f * p.width );
                 out.entryVia = p.center + p.normal * ( out.neighborRegion == p.b ? out.entryHalfWidth : -out.entryHalfWidth );   // normal: a -> b
