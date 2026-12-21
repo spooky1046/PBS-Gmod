@@ -85,6 +85,7 @@ rules and the gotchas. Then:
 - [docs/REQUESTED_FEATURES.md](docs/REQUESTED_FEATURES.md): every feature the owner asked for, with status.
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is open and what comes next.
 - [docs/HISTORY.md](docs/HISTORY.md): how it got here.
+- [docs/STATUS.md](docs/STATUS.md): how good it is right now.
 
 ## Licence and credits
 

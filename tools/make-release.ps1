@@ -55,5 +55,24 @@ Set-Content -LiteralPath (Join-Path $out "SHA256SUMS.txt") -Value $lines -Encodi
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-Compress-Archive -Path $out -DestinationPath $zip
+# Python's zipfile at deflate level 9 makes a smaller zip than Compress-Archive (19.9 against 20.1 MiB
+# at beta8, and the owner's project chat takes at most 20 MiB), with forward-slash paths.
+# Compress-Archive is the fallback when Python can't run.
+$zipped = $false
+$python = Get-Command python -ErrorAction SilentlyContinue
+if ($python) {
+    $zipCode = "import os, sys, zipfile`n" +
+        "src, dst = sys.argv[1], sys.argv[2]`n" +
+        "base = os.path.dirname(src)`n" +
+        "with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:`n" +
+        "    for root, dirs, files in os.walk(src):`n" +
+        "        dirs.sort()`n" +
+        "        for f in sorted(files):`n" +
+        "            p = os.path.join(root, f)`n" +
+        "            z.write(p, os.path.relpath(p, base).replace(os.sep, '/'))`n"
+    & $python.Source -I -c $zipCode $out $zip
+    $zipped = ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath $zip)
+    if (-not $zipped -and (Test-Path -LiteralPath $zip)) { Remove-Item -LiteralPath $zip -Force }
+}
+if (-not $zipped) { Compress-Archive -Path $out -DestinationPath $zip }
 Write-Host "Release $version`: $out ($($lines.Count) files checked), $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"

@@ -30,7 +30,8 @@ friends, built with `tools/make-release.ps1`.
 4. `docs/REQUESTED_FEATURES.md`: every feature the owner has asked for, with its status.
 5. `docs/ROADMAP.md`: what is open, known problems and the plan for what comes next.
 6. `docs/HISTORY.md`: how the project got here (versions, big decisions, lessons).
-7. `docs/README.md`: an index of every other document, most of them historical plans and test
+7. `docs/STATUS.md`: how good it is right now (heard, measured, not yet checked).
+8. `docs/README.md`: an index of every other document, most of them historical plans and test
    reports.
 
 ## Quick start (Windows 10/11 x64)
@@ -121,9 +122,11 @@ These come from months of working with the owner. They matter as much as the cod
   The loopback recorder hears all game audio, so use `pbs.Meter()` for PBS-only levels.
 - `near` and `far` are macros in Windows headers; don't use them as names.
 - Two test programs running at once must not share temp files (they use per-process names now).
-- The release zip must stay under 20 MiB to share it in the owner's project chat;
-  `Compress-Archive` made 20.1 MiB at beta8, while Python's `zipfile` at deflate level 9 made
-  19.9 MiB.
+- The release zip must stay under 20 MiB to share it in the owner's project chat.
+  `make-release.ps1` zips with Python's `zipfile` at deflate level 9 (19.9 MiB at beta8;
+  `Compress-Archive`, its fallback, made 20.1 MiB). GitHub releases have no such limit.
+- Binaries record only their PDB's file name (`/PDBALTPATH` in `module/CMakeLists.txt`), so a
+  shipped DLL doesn't carry the build folder and the builder's user name. Keep it that way.
 
 ## Where things are
 

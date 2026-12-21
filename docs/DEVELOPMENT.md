@@ -217,9 +217,12 @@ Reading the owner's workshop folder is allowed; never change it. Extract only in
 addon, `bin/` (`gmcl_pbs_win64.dll`, `pbs_baker.exe`, `phonon.dll`), `licenses/`, `version.txt` and
 `SHA256SUMS.txt` (the installer checks every file against it), and zips it.
 
-**Zip size:** releases are shared through a chat that takes files up to 20 MiB. At beta8,
-`Compress-Archive` made 20.1 MiB; re-zipping the same folder with Python's `zipfile` at deflate
-level 9 made 19.9 MiB (with forward-slash paths). Switching the script to that is on the roadmap.
+**Zip size:** releases are shared through a chat that takes files up to 20 MiB. The script zips
+with Python's `zipfile` at deflate level 9 and forward-slash paths (19.9 MiB at beta8), and falls
+back to `Compress-Archive` (20.1 MiB at beta8) when Python can't run.
+
+**GitHub releases:** the repository is `spooky1046/PBS-Gmod`. Each release is a tag
+`v<version>` with the zip attached and short notes on what changed and what to listen for.
 
 **The player installer** (`installer/Install.bat`, `installer/install.ps1`, `installer/README.txt`):
 Full install (host or solo), module only (joining a host who has the full install), or uninstall.

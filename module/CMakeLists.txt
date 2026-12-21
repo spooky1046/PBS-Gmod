@@ -12,6 +12,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 string(REPLACE "/Ob1" "/Ob2" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
 string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
 
+# The binaries name their PDB by file name only, not by its full path, so a shipped DLL or exe
+# doesn't carry the folder it was built in (with the builder's user name). Debuggers still find
+# the PDB next to the binary or through a symbol path.
+add_link_options(/PDBALTPATH:%_PDB%)
+
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "PBS targets the 64-bit GMod client only (gmcl_pbs_win64.dll).")
 endif()

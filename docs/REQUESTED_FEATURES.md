@@ -22,7 +22,7 @@ variables; all of them are also in the settings window (F10).
 
 ## Summary
 
-123 requests in sections 1 to 14: 106 Done, 12 Partial, 1 Open, 2 Replaced and
+125 requests in sections 1 to 14: 107 Done, 12 Partial, 2 Open, 2 Replaced and
 2 Dropped. Section 15 lists the owner's working preferences. The open and partial items that
 matter most:
 
@@ -234,6 +234,8 @@ other real-life sound effects were missing.
 | A friend got "no module" when baking | 11-30 | Partial | The bake now says why the module didn't load (commit "Bake and load say why the module isn't there"). The cause on the friend's PC is unknown (likely the 32-bit client or no installer); needs the friend's `pbs_status`. |
 | Small, frequent test drops | 10-11 | Done | 0.6.0-m6 to 2.0.0-beta8 (`docs/HISTORY.md`). |
 | Put the project on GitHub, set it up so any AI can pick it up, document the plan and every requested feature | 12-21 | Done | This repository: `AGENTS.md`, `README.md`, `docs/`. |
+| An honest page on how good PBS is | 12-21 | Done | `docs/STATUS.md`. |
+| Releases on GitHub | 12-21 | Open | The beta8 zip is rebuilt without the build folder's path in the DLL; it waits on the owner's choice of a private or public repository. |
 
 ## 15. How the owner wants work done
 

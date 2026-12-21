@@ -15,6 +15,7 @@ decided and why. They may describe code that has changed since; the code wins.
 | `REQUESTED_FEATURES.md` | Every feature and decision the owner asked for, with status and evidence. |
 | `ROADMAP.md` | Open bugs, what needs the owner, planned improvements, how a round of work goes. |
 | `HISTORY.md` | How the project got here, version by version, and the lessons. |
+| `STATUS.md` | How good PBS is right now: what the owner heard, what is measured, what nobody has heard yet. |
 | `FEATURES.md` | The player-facing feature list written for 2.0.0-beta1 (still accurate for the basics; later betas added more, see `REQUESTED_FEATURES.md`). |
 
 ## Historical: plans and questions
