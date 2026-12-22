@@ -127,7 +127,9 @@ These come from months of working with the owner. They matter as much as the cod
 - Two test programs running at once must not share temp files (they use per-process names now).
 - The release zip must stay under 20 MiB to share it in the owner's project chat.
   `make-release.ps1` zips with Python's `zipfile` at deflate level 9 (19.9 MiB at beta8;
-  `Compress-Archive`, its fallback, made 20.1 MiB). GitHub releases have no such limit.
+  `Compress-Archive`, its fallback, made 20.1 MiB). It leaves out the in-game tests (`pbs/tests` and
+  the parts of `pbs_init.lua` between `-- <tests>` and `-- </tests>`): new test files go between
+  those marks. GitHub releases have no such limit.
 - Binaries record only their PDB's file name (`/PDBALTPATH` in `module/CMakeLists.txt`), so a
   shipped DLL doesn't carry the build folder and the builder's user name. Keep it that way.
 

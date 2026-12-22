@@ -34,6 +34,14 @@ foreach ($f in @("Install.bat", "README.txt")) {
     [IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding $false))
 }
 Copy-Item -LiteralPath (Join-Path $repo "addon\physically_based_sound") -Destination (Join-Path $out "addon") -Recurse
+# The in-game tests are for tools/run-ingame-test.ps1 (which uses the repositorys addon), not for players:
+# out go pbs/tests and the parts of pbs_init.lua between "-- <tests>" and "-- </tests>".
+$lua = Join-Path $out "addon\physically_based_sound\lua"
+Remove-Item -LiteralPath (Join-Path $lua "pbs\tests") -Recurse -Force
+$init = Join-Path $lua "autorun\pbs_init.lua"
+$text = [IO.File]::ReadAllText($init) -replace "(?ms)^[ \t]*-- <tests>.*?-- </tests>[^\n]*\n", ""
+if ($text -match "pbs/tests|<tests>|</tests>") { throw "pbs_init.lua still names the tests after leaving them out" }
+[IO.File]::WriteAllText($init, $text, (New-Object System.Text.UTF8Encoding $false))
 $build = Join-Path $repo "module\build\$Config"
 foreach ($f in @("gmcl_pbs_win64.dll", "pbs_baker.exe")) {
     $p = Join-Path $build $f

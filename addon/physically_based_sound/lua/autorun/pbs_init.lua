@@ -22,6 +22,7 @@ AddCSLuaFile( "pbs/client/cl_settings.lua" )
 AddCSLuaFile( "pbs/client/cl_benchmark.lua" )
 AddCSLuaFile( "pbs/client/cl_nearmiss.lua" )
 AddCSLuaFile( "pbs/client/cl_glide.lua" )
+-- <tests> (make-release.ps1 leaves these parts and pbs/tests out of what players get)
 AddCSLuaFile( "pbs/tests/cl_m1_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_m2ab_test.lua" )
@@ -55,6 +56,7 @@ if ( string.find( file.Read( "pbs_test/mapswitch.json", "DATA" ) or "", "\"bare\
 	if ( CLIENT ) then include( "pbs/tests/cl_mapswitch_test.lua" ) else include( "pbs/tests/sv_mapswitch_test.lua" ) end
 	return
 end
+-- </tests>
 
 PBS = PBS or {}
 PBS.VERSION = "2.0.0-beta11"
@@ -80,6 +82,7 @@ if ( CLIENT ) then
 	include( "pbs/client/cl_benchmark.lua" )
 	include( "pbs/client/cl_nearmiss.lua" )
 	include( "pbs/client/cl_glide.lua" )
+	-- <tests>
 	include( "pbs/tests/cl_m1_test.lua" )
 	include( "pbs/tests/cl_m2_test.lua" )
 	include( "pbs/tests/cl_m2ab_test.lua" )
@@ -102,6 +105,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_pill_test.lua" )
 	include( "pbs/tests/cl_vanilla_test.lua" )
 	include( "pbs/tests/cl_lastword_test.lua" )
+	-- </tests>
 else
 	include( "pbs/server/sv_impacts.lua" )
 	include( "pbs/server/sv_ringing.lua" )
@@ -110,6 +114,7 @@ else
 	include( "pbs/server/sv_doors.lua" )
 	include( "pbs/server/sv_status.lua" )
 	include( "pbs/server/sv_bakeshare.lua" )
+	-- <tests>
 	include( "pbs/tests/sv_m1_test.lua" )
 	include( "pbs/tests/sv_m2_test.lua" )
 	include( "pbs/tests/sv_m2ab_test.lua" )
@@ -135,4 +140,5 @@ else
 	include( "pbs/tests/sv_mover_test.lua" )
 	include( "pbs/tests/sv_pill_test.lua" )
 	include( "pbs/tests/sv_vanilla_test.lua" )
+	-- </tests>
 end
