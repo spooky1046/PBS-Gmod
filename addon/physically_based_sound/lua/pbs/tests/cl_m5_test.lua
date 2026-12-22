@@ -64,9 +64,10 @@ local function Run()
 	Write( { phase = "reverb", indoorMid = Mean( summary.indoor ), outdoorMid = Mean( summary.outdoor ), indoor = summary.indoor, outdoor = summary.outdoor,
 		rays = GetConVar( "pbs_reverb_rays" ):GetInt(), bounces = GetConVar( "pbs_reverb_bounces" ):GetInt(), rate = GetConVar( "pbs_reverb_rate" ):GetFloat() } )
 
-	-- Experimental props: a big slab between you and a spot blocks it; moved aside, it doesn't.
+	-- Things: a big slab between you and a spot blocks it; moved aside, it doesn't.
 	if ( config.props != false ) then
-		RunConsoleCommand( "pbs_props", "1" )
+		local wasObjects = GetConVar( "pbs_objects" ):GetString()
+		RunConsoleCommand( "pbs_objects", "1" )
 		Wait( 0.5 )
 		net.Start( "pbs_m5" ) net.WriteString( "prop" ) net.SendToServer()
 		local prop
@@ -89,7 +90,7 @@ local function Run()
 		else
 			Write( { phase = "props", error = "no prop" } )
 		end
-		RunConsoleCommand( "pbs_props", "0" )
+		RunConsoleCommand( "pbs_objects", wasObjects )
 	end
 
 	-- Sound around corners (experimental): bake, then sounds behind walls near the listener.

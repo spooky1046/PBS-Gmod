@@ -26,7 +26,7 @@ local cv = {
 	pathing = CreateClientConVar( "pbs_pathing", "1", true, false, "Experimental: sound finds its way around corners (bakes each map once, then cached)." ),
 	pathingSpacing = CreateClientConVar( "pbs_pathing_spacing", "3", true, false, "Metres between pathing probes (smaller = finer, slower bake).", 1, 10 ),
 	pathingForce = CreateClientConVar( "pbs_pathing_force", "0", false, false, "Tests: pathing on for this session without changing the saved setting." ),
-	props = CreateClientConVar( "pbs_props", "0", true, false, "Experimental: physics props (crates, barrels, contraption parts) block and reflect sound." ),
+	objects = CreateClientConVar( "pbs_objects", "1", true, false, "Cars, props and contraptions block sound: 0 = off, 1 = normal, 2 = strong.", 0, 2 ),
 	reverbSpots = CreateClientConVar( "pbs_reverb_spots", "0", true, false, "Experimental: loud sounds (shots, explosions, hard impacts) get the reverb of where they are, not only of where you are." ),
 	reverbSpotsForce = CreateClientConVar( "pbs_reverb_spots_force", "0", false, false, "Tests: reverb spots on for this session without changing the saved setting." ),
 	farEcho = CreateClientConVar( "pbs_far_echo", "1", true, false, "Gunfire and explosions echo back from distant buildings, cliffs and hills (0 = off, 1 = natural, 2 = strong).", 0, 2 ),
@@ -48,7 +48,10 @@ if ( savedVersion < 5 ) then RunConsoleCommand( "pbs_pathing", "1" ) end
 -- Version 6: speed of sound on for far loud sounds by default (round 8, answer 20b).
 if ( savedVersion < 6 and GetConVar( "pbs_speed_of_sound" ) and GetConVar( "pbs_speed_of_sound" ):GetInt() == 0 ) then RunConsoleCommand( "pbs_speed_of_sound", "1" ) end
 -- Version 7 (beta10): the Light preset keeps the new effects off.
-if ( savedVersion > 0 and savedVersion < 7 and cv.samples:GetInt() == 8 and cv.reverbRays:GetInt() == 1024 ) then RunConsoleCommand( "pbs_early", "0" ) end
+if ( savedVersion > 0 and savedVersion < 7 and cv.samples:GetInt() == 8 and cv.reverbRays:GetInt() == 1024 ) then
+	RunConsoleCommand( "pbs_early", "0" )
+	RunConsoleCommand( "pbs_objects", "0" )
+end
 if ( savedVersion < 7 ) then RunConsoleCommand( "pbs_settings_version", "7" ) end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
@@ -86,6 +89,7 @@ function Map.PushSettings()
 		bending = bending,
 		cornerSearch = cv.cornerSearch:GetInt(),
 		early = PBS.cvars.early:GetInt(),
+		things = cv.objects:GetFloat(),
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
@@ -114,7 +118,9 @@ for name, c in pairs( cv ) do
 	if ( name != "auto" ) then cvars.AddChangeCallback( c:GetName(), function() Map.PushSettings() end, "pbs_map" ) end
 end
 cvars.AddChangeCallback( "pbs_early", function() Map.PushSettings() end, "pbs_map" )
-cvars.AddChangeCallback( "pbs_props", function() if ( Map.state.phase == "active" ) then Map.RefreshObjects() end end, "pbs_map_props" )
+cvars.AddChangeCallback( "pbs_objects", function( _, old, new )
+	if ( Map.state.phase == "active" and ( ( tonumber( old ) or 0 ) > 0 ) != ( ( tonumber( new ) or 0 ) > 0 ) ) then Map.RefreshObjects() end
+end, "pbs_map_objects" )
 
 --
 -- Reading the BSP
@@ -309,6 +315,7 @@ function Map.Clear()
 	job = nil
 	if ( PBS.module and PBS.module.MapClear ) then PBS.module.MapClear() end
 	Map.objects = {}
+	Map.things.list, Map.things.at, Map.things.count = {}, {}, 0
 	SetPhase( "idle", "", 0 )
 end
 
@@ -346,25 +353,137 @@ end )
 hook.Add( "PBS_EngineStopped", "pbs_map", function()
 	job = nil
 	Map.objects = {}
+	Map.things.list, Map.things.at, Map.things.count = {}, {}, 0
 	SetPhase( "idle", "", 0 )
 end )
 
 --
--- Moving geometry: brush entities whose model the module kept (doors, trains, breakables)
--- and prop doors.
+-- Moving geometry: brush entities whose model the module kept (doors, trains, breakables),
+-- prop doors, and things (cars, props, parts of contraptions: below).
 --
-Map.objects = {}   -- entIndex -> { pos, ang }
+Map.objects = {}   -- entIndex -> { ent, pos, ang, thing }
 
 local function Pose( ent )
 	return ent:GetPos(), ent:GetAngles()
 end
 
--- Experimental props: only ones big enough to matter, and not too many (each one that moves
--- is rebuilt in the reverb scene).
-local MAX_PROPS = 96
-local function IsProp( ent )
-	local c = ent:GetClass()
-	return ( c == "prop_physics" or c == "prop_physics_multiplayer" ) and ent:BoundingRadius() >= 24
+--
+-- Things: cars, props and parts of contraptions (beta10, plan P2). Whatever could block sound is
+-- listed when it appears. A few of the list are looked at each frame, and those near you go to
+-- the module, up to a number; with more than that around, the reach shrinks. They only block
+-- sound: the reverb leaves them out (rebuilding its scene for each one that moved made this too
+-- dear before).
+--
+local THINGS_MOST = 256       -- in the module at once (1.7 ms of background work a pass at 384)
+local THINGS_REACH = 2500     -- units
+local THING_SIZE = 24         -- units: its second-longest side; sound goes round anything smaller
+local Things = { list = {}, at = {}, step = 0, count = 0, reach = THINGS_REACH, crowded = false, nextMeasure = 0 }
+Map.things = Things
+
+-- What of an entity never changes: a model with a size worth it, and not alive.
+local NOT_THINGS = { prop_door_rotating = true, prop_vehicle_prisoner_pod = true }
+local function CouldBlock( ent )
+	if ( ent:EntIndex() <= 0 or NOT_THINGS[ ent:GetClass() ] or ent:IsPlayer() or ent:IsNPC() or ent:IsNextBot() or ent:IsWeapon() or ent:IsRagdoll() ) then return false end
+	if ( !string.EndsWith( string.lower( ent:GetModel() or "" ), ".mdl" ) ) then return false end
+	local size = ent:OBBMaxs() - ent:OBBMins()
+	local x, y, z = size.x, size.y, size.z
+	if ( x + y + z - math.max( x, y, z ) - math.min( x, y, z ) < THING_SIZE ) then return false end
+	-- A prop that moves by an animation (a map's gate) has the shape of its first frame only.
+	if ( string.StartWith( ent:GetClass(), "prop_dynamic" ) and ( ent:GetSequenceCount() or 0 ) > 1 ) then return false end
+	return true
+end
+
+-- The entity it all hangs on: a car for its seats, wheels and guns.
+function Map.RootOf( ent )
+	for _ = 1, 8 do
+		local parent = ent:GetParent()
+		if ( !IsValid( parent ) ) then break end
+		ent = parent
+	end
+	return ent
+end
+
+-- What a sound belongs to, for the module: a car doesn't block its own engine, nor the shots and
+-- voices of who sits in it. 0: nothing that is tracked.
+function Map.GroupOf( ent )
+	if ( Things.count == 0 or !IsValid( ent ) ) then return 0 end
+	if ( ent:IsWeapon() and IsValid( ent:GetOwner() ) ) then ent = ent:GetOwner() end
+	if ( ent:IsPlayer() and ent:InVehicle() and IsValid( ent:GetVehicle() ) ) then ent = ent:GetVehicle() end
+	return math.max( 0, Map.RootOf( ent ):EntIndex() )
+end
+
+local function ListThing( ent )
+	local index = ent:EntIndex()
+	if ( Things.at[ index ] or !CouldBlock( ent ) ) then return end
+	Things.list[ #Things.list + 1 ] = { ent = ent, index = index }
+	Things.at[ index ] = #Things.list
+end
+
+local function UnlistThing( index )
+	local at = Things.at[ index ]
+	if ( !at ) then return end
+	local last = #Things.list
+	Things.list[ at ] = Things.list[ last ]
+	Things.at[ Things.list[ at ].index ] = at
+	Things.list[ last ] = nil
+	Things.at[ index ] = nil
+end
+
+local function DropThing( index )
+	local o = Map.objects[ index ]
+	if ( !o or !o.thing ) then return end
+	Map.objects[ index ] = nil
+	Things.count = Things.count - 1
+	if ( PBS.module and PBS.module.ObjectRemove ) then PBS.module.ObjectRemove( index ) end
+end
+
+local function PlaceThing( ent, index )
+	local model = ent:GetModel()
+	local pos, ang = Pose( ent )
+	local group = Map.RootOf( ent ):EntIndex()
+	if ( !PBS.module.ObjectProp( index, model, group, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r ) ) then
+		-- A model PBS hasn't seen: reading its shape can take a few ms, so not one after the other.
+		local now = SysTime()
+		if ( now < Things.nextMeasure ) then return end
+		local h = Map.ModelHulls( model, 6 )
+		if ( h ) then PBS.module.ObjectShape( model, PBS.Materials.IndexOfSurfaceProp( h.surface ), h.hulls ) end
+		Things.nextMeasure = SysTime() + math.max( 0.05, 20 * ( SysTime() - now ) )
+		if ( !h or !PBS.module.ObjectProp( index, model, group, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r ) ) then
+			UnlistThing( index )   -- no shape to block with
+			return
+		end
+	end
+	Map.objects[ index ] = { ent = ent, pos = pos, ang = ang, thing = true, still = 0, group = group }
+	Things.count = Things.count + 1
+end
+
+local function StepThings()
+	local n = #Things.list
+	if ( n == 0 ) then return end
+	local eye = PBS.Engine.ListenerPos()
+	for _ = 1, math.Clamp( math.ceil( n * FrameTime() ), 1, 24 ) do   -- the whole list about once a second
+		Things.step = Things.step + 1
+		if ( Things.step > #Things.list ) then
+			Things.step = 1
+			if ( Things.crowded ) then Things.reach = math.max( 400, Things.reach * 0.85 )
+			elseif ( Things.count < 0.7 * THINGS_MOST ) then Things.reach = math.min( THINGS_REACH, Things.reach * 1.1 ) end
+			Things.crowded = false
+		end
+		local t = Things.list[ Things.step ]
+		if ( !t ) then return end
+		local ent, index = t.ent, t.index
+		local o = Map.objects[ index ]
+		local wanted = IsValid( ent ) and !ent:IsDormant() and ent:GetSolid() == SOLID_VPHYSICS and !ent:GetNoDraw()
+			and ent:GetPos():Distance( eye ) - ent:BoundingRadius() < Things.reach * ( o and 1.15 or 1 )
+		if ( !wanted ) then
+			DropThing( index )
+		elseif ( !o ) then
+			if ( Things.count < THINGS_MOST ) then PlaceThing( ent, index ) else Things.crowded = true end
+		elseif ( o.group != Map.RootOf( ent ):EntIndex() ) then
+			DropThing( index )   -- parented to something else since
+			PlaceThing( ent, index )
+		end
+	end
 end
 
 local function Track( ent )
@@ -377,25 +496,24 @@ local function Track( ent )
 	if ( brush ) then
 		if ( !Map.dynamicModels or !Map.dynamicModels[ brush ] ) then return end
 		PBS.module.ObjectModel( index, brush, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
-	elseif ( ent:GetClass() == "prop_door_rotating" or ( cv.props:GetBool() and IsProp( ent ) and Map.propCount < MAX_PROPS ) ) then
+	elseif ( ent:GetClass() == "prop_door_rotating" ) then
 		local h = Map.ModelHulls( model, 6 )
 		if ( !h ) then return end
 		PBS.module.ObjectHulls( index, PBS.Materials.IndexOfSurfaceProp( h.surface ), h.hulls, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
-		if ( ent:GetClass() != "prop_door_rotating" ) then Map.propCount = Map.propCount + 1 end
 	else
+		if ( cv.objects:GetBool() and PBS.module.ObjectProp ) then ListThing( ent ) end
 		return
 	end
 	Map.objects[ index ] = { ent = ent, pos = pos, ang = ang }
 end
-
-Map.propCount = 0
 
 function Map.RefreshObjects()
 	if ( PBS.module and PBS.module.ObjectRemove ) then
 		for index in pairs( Map.objects or {} ) do PBS.module.ObjectRemove( index ) end
 	end
 	Map.objects = {}
-	Map.propCount = 0
+	Things.list, Things.at, Things.step, Things.count, Things.reach, Things.crowded = {}, {}, 0, 0, THINGS_REACH, false
+	Map.ownVehicle = nil
 	Map.dynamicModels = {}
 	for _, m in ipairs( ( Map.state.stats and Map.state.stats.dynamic ) or {} ) do Map.dynamicModels[ m ] = true end
 	for _, ent in ipairs( ents.GetAll() ) do Track( ent ) end
@@ -406,9 +524,10 @@ PBS.Hook( "NetworkEntityCreated", "pbs_map_objects", function( ent ) timer.Simpl
 PBS.Hook( "EntityRemoved", "pbs_map_objects", function( ent, fullUpdate )
 	if ( fullUpdate ) then return end
 	local index = ent:EntIndex()
+	DropThing( index )
+	UnlistThing( index )
 	if ( Map.objects[ index ] ) then
 		Map.objects[ index ] = nil
-		if ( IsProp( ent ) ) then Map.propCount = math.max( 0, Map.propCount - 1 ) end
 		if ( PBS.module and PBS.module.ObjectRemove ) then PBS.module.ObjectRemove( index ) end
 	end
 end )
@@ -418,7 +537,9 @@ end )
 -- says is open (review 2026-11-08). It goes with the transmission and comes back with it.
 local TOGGLED = { func_brush = true, func_wall_toggle = true }
 PBS.Hook( "NotifyShouldTransmit", "pbs_map_objects", function( ent, should )
-	if ( !IsValid( ent ) or !TOGGLED[ ent:GetClass() ] ) then return end
+	if ( !IsValid( ent ) ) then return end
+	if ( !should ) then DropThing( ent:EntIndex() ) end   -- where it is now isn't known: it stops blocking
+	if ( !TOGGLED[ ent:GetClass() ] ) then return end
 	local index = ent:EntIndex()
 	if ( !should and Map.objects[ index ] ) then
 		Map.objects[ index ] = nil
@@ -431,20 +552,34 @@ end )
 -- Moving objects are looked at 20 times a second each (spread over the frames) and sent when
 -- they moved by more than half a unit or turned by more than half a degree. Asleep physics
 -- objects are skipped (each look makes a little Lua garbage: a position and an angle). The time
--- is tested first: an object not due this frame costs no call (round 14).
+-- is tested first: an object not due this frame costs no call (round 14). A thing that has stood
+-- still for half a second is looked at 4 times a second until it moves (beta10).
 PBS.Hook( "Think", "pbs_map_objects", function()
 	local now = SysTime()
+	if ( Map.state.phase == "active" and cv.objects:GetBool() and PBS.module.ObjectProp ) then
+		StepThings()
+		-- What you sit in blocks nothing for you: its cabin's muffling (pbs_vehicle_muffle) does that.
+		local ply = LocalPlayer()
+		local mine = IsValid( ply ) and ply:InVehicle() and Map.GroupOf( ply ) or 0
+		if ( mine != Map.ownVehicle ) then
+			Map.ownVehicle = mine
+			PBS.module.SetOwnVehicle( mine )
+		end
+	end
 	for index, o in pairs( Map.objects ) do
 		local ent = o.ent
 		if ( now >= ( o.next or 0 ) and IsValid( ent ) ) then
-			o.next = now + 0.05
-			local phys = ent:GetMoveType() == MOVETYPE_VPHYSICS and ent:GetPhysicsObject()
+			o.next = now + ( o.thing and o.still > 10 and 0.25 or 0.05 )
+			local phys = !o.thing and ent:GetMoveType() == MOVETYPE_VPHYSICS and ent:GetPhysicsObject()
 			if ( !( phys and IsValid( phys ) and phys:IsAsleep() and o.sent ) ) then
 				local pos, ang = Pose( ent )
 				local op, oa = o.pos, o.ang
 				if ( pos:DistToSqr( op ) > 0.25 or math.abs( math.AngleDifference( ang.p, oa.p ) ) + math.abs( math.AngleDifference( ang.y, oa.y ) ) + math.abs( math.AngleDifference( ang.r, oa.r ) ) > 0.5 ) then
 					o.pos, o.ang = pos, ang
 					PBS.module.ObjectMove( index, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+					o.still = 0
+				elseif ( o.thing ) then
+					o.still = o.still + 1
 				end
 				o.sent = true
 			end

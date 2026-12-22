@@ -475,7 +475,8 @@ function Engine.Play( name, pos, vel, opts )
 	end
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
 		volume, pitch / 100, level, flags, opts.loop == true, delayed, lowDb, highDb, send, cabinExempt,
-		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip, tailGateDb )
+		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip, tailGateDb,
+		!attach and PBS.Map and PBS.Map.GroupOf( opts.ent ) or 0 )
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle
 end

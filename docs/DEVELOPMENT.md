@@ -72,7 +72,7 @@ known. Anything else is new.
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
 returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 338 checks.
+`pbs_soundmap_tests` 346 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -92,6 +92,7 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `directions` | Only the one-direction-per-sound tests (round 11). |
 | `engine` | Only the engine test that plays through a sound map. |
 | `early` | Only the first bounces off the walls (beta10). |
+| `objects` | Only cars, props and contraptions that block sound (beta10). |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |
@@ -297,7 +298,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_pathing` | client | 1 | Experimental: sound finds its way around corners (bakes each map once, then cached). | `cl_map.lua` |
 | `pbs_pathing_spacing` | client | 3 | Metres between pathing probes (smaller = finer, slower bake). | `cl_map.lua` |
 | `pbs_pathing_force` | client | 0 | Tests: pathing on for this session without changing the saved setting. | `cl_map.lua` |
-| `pbs_props` | client | 0 | Experimental: physics props (crates, barrels, contraption parts) block and reflect sound. | `cl_map.lua` |
+| `pbs_objects` | client | 1 | Cars, props and contraptions block sound: 0 = off, 1 = normal, 2 = strong. | `cl_map.lua` |
 | `pbs_reverb_spots` | client | 0 | Experimental: loud sounds (shots, explosions, hard impacts) get the reverb of where they are, not only of where you are. | `cl_map.lua` |
 | `pbs_reverb_spots_force` | client | 0 | Tests: reverb spots on for this session without changing the saved setting. | `cl_map.lua` |
 | `pbs_far_echo` | client | 1 | Gunfire and explosions echo back from distant buildings, cliffs and hills (0 = off, 1 = natural, 2 = strong). | `cl_map.lua` |

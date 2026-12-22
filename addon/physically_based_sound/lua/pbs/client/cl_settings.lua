@@ -40,7 +40,8 @@ local OPTIONS = {
 	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion", kind = "check", label = "Walls block sound", cost = "medium", costText = "background thread, a few rays per sound" },
 	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion_thickness", kind = "check", label = "Thicker walls block more", cost = "low", costText = "one more ray per sound" },
 	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion_bend", kind = "check", label = "Sound bends round nearby corners", help = "Inside one room of the sound map, and everywhere on maps without one. Between rooms the sound map's doorways do it.", cost = "medium", costText = "background thread" },
-	{ tab = "travel", section = "Walls and corners", cvar = "pbs_props", kind = "check", label = "Props block sound", help = "Crates, barrels and contraption parts.", cost = "medium", costText = "rebuilt when props move; heavy with big contraptions" },
+	{ tab = "travel", section = "Walls and corners", cvar = "pbs_objects", kind = "choice", label = "Cars, props and contraptions block sound", choices = { { "Off", 0 }, { "Normal", 1 }, { "Strong", 2 } },
+		help = "Take cover behind a car or a wall of crates and what is behind it gets duller and a little quieter. Up to 256 things round you; never the vehicle you sit in.", cost = "low", costText = "background thread, up to 1.5 ms per pass with 64 sounds; its share of a frame isn't measured yet" },
 	{ tab = "travel", section = "Walls and corners", cvar = "pbs_corner_search", kind = "choice", label = "Corner search", choices = { { "Normal", 0 }, { "Thorough", 1 } }, help = "How hard PBS looks for the way round corners. Thorough checks more corners and follows longer chains of them (round a building, an S-bend).", cost = "medium", costText = "background thread, only for sounds behind corners" },
 	{ tab = "travel", section = "Walls and corners", cvar = "pbs_occlusion_samples", kind = "slider", label = "Rays per sound for walls", min = 1, max = 64, decimals = 0, advanced = true, cost = "medium", costText = "background thread, grows with the number" },
 	{ tab = "travel", section = "Distance", cvar = "pbs_speed_of_sound", kind = "choice", label = "Speed of sound", choices = { { "Off", 0 }, { "Far loud sounds (gunfire, explosions)", 1 }, { "Every sound", 2 } },
@@ -114,9 +115,9 @@ Settings.OPTIONS = OPTIONS
 
 -- Presets (Quick tab): what each sets. "Light" for weak PCs.
 local PRESETS = {
-	{ name = "Light", values = { pbs_occlusion_samples = 8, pbs_bake_quality = 0, pbs_early = 0, pbs_reverb_rays = 1024, pbs_reverb_bounces = 32, pbs_reverb_duration = 1.5, pbs_reverb_rate = 4 } },
-	{ name = "Balanced", values = { pbs_occlusion_samples = 16, pbs_bake_quality = 1, pbs_early = 1, pbs_reverb_rays = 4096, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 6 } },
-	{ name = "Detailed", values = { pbs_occlusion_samples = 32, pbs_bake_quality = 2, pbs_early = 2, pbs_reverb_rays = 8192, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 8 } },
+	{ name = "Light", values = { pbs_occlusion_samples = 8, pbs_bake_quality = 0, pbs_early = 0, pbs_objects = 0, pbs_reverb_rays = 1024, pbs_reverb_bounces = 32, pbs_reverb_duration = 1.5, pbs_reverb_rate = 4 } },
+	{ name = "Balanced", values = { pbs_occlusion_samples = 16, pbs_bake_quality = 1, pbs_early = 1, pbs_objects = 1, pbs_reverb_rays = 4096, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 6 } },
+	{ name = "Detailed", values = { pbs_occlusion_samples = 32, pbs_bake_quality = 2, pbs_early = 2, pbs_objects = 1, pbs_reverb_rays = 8192, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 8 } },
 }
 Settings.PRESETS = PRESETS   -- the benchmark tries each (cl_benchmark.lua)
 

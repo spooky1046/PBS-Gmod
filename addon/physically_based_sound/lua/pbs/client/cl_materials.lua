@@ -38,6 +38,7 @@ M.list = {
 	{ name = "flesh",    absorption = { 0.20, 0.30, 0.40 }, scattering = 0.10, transmission = { 0.050, 0.020, 0.010 }, reference = 0.30 },  -- PBS estimate: water-like body
 	{ name = "plastic",  absorption = { 0.05, 0.05, 0.05 }, scattering = 0.30, transmission = { 0.100, 0.050, 0.030 }, reference = 0.005 }, -- PBS estimate: thin shells, like generic
 	{ name = "sky",      absorption = { 1.00, 1.00, 1.00 }, scattering = 0.00, transmission = { 0.000, 0.000, 0.000 }, reference = 1.00 },  -- PBS: the sky swallows sound
+	{ name = "fence",    absorption = { 0.05, 0.05, 0.05 }, scattering = 0.50, transmission = { 0.640, 0.490, 0.360 }, reference = 1.00, open = true }, -- PBS estimate: chain link, grilles; as the module's own for brushes you can see through
 	{ name = "water",    absorption = { 0.01, 0.01, 0.02 }, scattering = 0.10, transmission = { 0.010, 0.005, 0.001 }, reference = 1.00 },  -- PBS estimate (M6: underwater)
 }
 
@@ -53,8 +54,8 @@ M.surfaceprops = {
 	plaster = "plaster", drywall = "plaster", sheetrock = "plaster",
 	wood = "wood", wood_crate = "wood", wood_plank = "wood", wood_panel = "wood", wood_box = "wood",
 	wood_furniture = "wood", wood_solid = "wood", wood_lowdensity = "wood", wood_dense = "wood", ladder = "metal",
-	metal = "metal", metalpanel = "metal", metal_box = "metal", metalvent = "metal", metalgrate = "metal",
-	chainlink = "metal", solidmetal = "metal", metal_barrel = "metal", floating_metal_barrel = "metal",
+	metal = "metal", metalpanel = "metal", metal_box = "metal", metalvent = "metal", metalgrate = "fence",
+	chainlink = "fence", solidmetal = "metal", metal_barrel = "metal", floating_metal_barrel = "metal",
 	canister = "metal", combine_metal = "metal", computer = "metal", metalvehicle = "metal", strider = "metal",
 	weapon = "metal", gunship = "metal", roller = "metal", popcan = "metal", paintcan = "metal",
 	glass = "glass", glassbottle = "glass", combine_glass = "glass",
@@ -70,7 +71,8 @@ M.surfaceprops = {
 -- Source MAT_ types (from util.GetSurfaceData) -> PBS material, when the name isn't listed.
 local function ByMatType( t )
 	if ( t == MAT_CONCRETE ) then return "concrete" end
-	if ( t == MAT_METAL or t == MAT_VENT or t == MAT_GRATE or t == MAT_COMPUTER ) then return "metal" end
+	if ( t == MAT_METAL or t == MAT_VENT or t == MAT_COMPUTER ) then return "metal" end
+	if ( t == MAT_GRATE ) then return "fence" end
 	if ( t == MAT_WOOD ) then return "wood" end
 	if ( t == MAT_GLASS ) then return "glass" end
 	if ( t == MAT_TILE ) then return "ceramic" end

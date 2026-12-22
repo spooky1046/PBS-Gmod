@@ -248,6 +248,7 @@ LUA_FUNCTION( Play )
     p.inWater = LUA->IsType( 22, Type::Bool ) && LUA->GetBool( 22 );
     p.groundDipDb = std::clamp( OptNumber( LUA, 23, 0.0f ), -15.0f, 0.0f );
     p.tailGateDb = std::clamp( OptNumber( LUA, 24, 0.0f ), 0.0f, 30.0f );
+    p.group = int( std::clamp( OptNumber( LUA, 25, 0.0f ), 0.0f, 65535.0f ) );
     pbs::PlayResult result;
     LUA->PushNumber( g_engine->Play( p, &result ) );
     static const char* const kResults[] = { "ok", "notready", "notloaded", "busy", "queuefull" };

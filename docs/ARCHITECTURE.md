@@ -155,6 +155,17 @@ once found is held and re-checked, and grows into a chain of up to 3 corners, 5 
 `pbs_corner_search 1`). `Play` gets a one-ray estimate on the game thread so a sound behind a wall
 never starts at full loudness.
 
+**Things** (beta10, `pbs_objects`): cars, props and parts of contraptions block sound too. `cl_map.lua`
+lists every entity that could (solid, second-longest side 24 units or more), looks at the list about
+once a second and hands the ones near you to the module, up to 256 (with more, the reach shrinks);
+what moves is followed 20 times a second, what stands still 4 times. Each model's shape is sent once
+(`ObjectShape`, `ObjectProp`). `Occlusion::ObjectSet` keeps them in a box tree and joins what touches
+into clusters, so a wall of crates is one thing to go round. An object has a group, its root entity:
+it never blocks sounds of its own group, and the vehicle you sit in blocks nothing for you. Going
+round a thing costs more than round a wall's corner (`ThingLossDb`: at most 3 / 6 / 12 dB for low,
+mid and high, twice that at `pbs_objects 2`), as no walls bring the sound round. The reverb leaves
+things out.
+
 ### The first bounce off the walls (`acoustics/early_reflections.h`, beta10)
 
 With a sound map, each sound near you (`pbs_early 1`, or all with `2`) also comes back once off up to

@@ -710,7 +710,7 @@ namespace pbs
             float reaches = 1.0f;
             if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
             {
-                const DirectPath path = m_occlusion->Estimate( m_gameListener.position, params.position );
+                const DirectPath path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group );
                 reaches = path.occlusion + ( 1.0f - path.occlusion ) * std::max( 0.5f, std::min( 1.0f, path.transmission[ 1 ] ) );
             }
             const float mine = Loudness( info.volume, info.level, info.loops, info.position, reaches );
@@ -760,7 +760,7 @@ namespace pbs
         if ( traced )
         {
             // One line now, so a sound behind a wall doesn't start at full loudness.
-            c.path = m_occlusion->Estimate( m_gameListener.position, params.position );
+            c.path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group );
             c.hasPath = true;
         }
         if ( m_propagator && params.level > 0 )
@@ -785,7 +785,7 @@ namespace pbs
             r = PlayResult::QueueFull;
             return kNoVoice;
         }
-        if ( m_occlusion ) m_occlusion->SetSource( slot, gen, params.position );
+        if ( m_occlusion ) m_occlusion->SetSource( slot, gen, params.position, params.group );
         if ( m_reflections && params.level > 0 ) m_reflections->SetPathSource( slot, gen, params.position, params.level );
 
         if ( victim >= 0 )

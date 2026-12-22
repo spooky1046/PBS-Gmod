@@ -85,7 +85,7 @@ See `docs/ROADMAP.md` for the plan.
 | Request | When | Status | Evidence |
 |---|---|---|---|
 | Sound through materials: muffled by material and wall thickness | 10-11 | Done | `acoustics/occlusion.h`, `cl_materials.lua` (`pbs_occlusion`, `pbs_occlusion_thickness`, `pbs_occlusion_samples`, `pbs_occlusion_floor`). gm_flatgrass 100 % and gm_construct 99.6 % trace agreement (`docs/M4_RESULTS.md`). |
-| Everything that gets in the way blocks sound: doors, props, contraptions | 10-11 | Done | Moving brush entities and doors (`cl_map.lua`, `sv_doors.lua`); props are experimental (`pbs_props`, off by default). |
+| Everything that gets in the way blocks sound: doors, props, contraptions | 10-11 | Done | Moving brush entities and doors (`cl_map.lua`, `sv_doors.lua`). beta10: cars, props and contraptions by default (`pbs_objects`), offline tests only so far. |
 | Materials editable | 10-11 corrections | Done | `data/pbs/materials.json` overrides (`cl_materials.lua`). |
 | Everything muffled under water, including sounds from above; sounds in the water with you strongly muffled "like IRL" | 10-12 round 8 | Done | Game water check used for the listener and each sound (`docs/DROP8_NOTES.md`); GWater2 water too (`pbs_compat_gwater2`). |
 | The water sound kept playing after leaving the water | 10-12 | Done | Engine-started client loops stay vanilla (commit "Engine-started client loops stay vanilla"). |

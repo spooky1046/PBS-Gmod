@@ -72,9 +72,10 @@ namespace pbs
         // Whether the segment a-b passes through the box (slabs), to skip a moving object's own tests
         // when a ray misses it: most are nowhere near a given ray (round 14: 120 props made a clear
         // line 80 times dearer).
-        bool SegmentMeetsBox( Vec3 a, Vec3 b, Vec3 mins, Vec3 maxs )
+        bool SegmentMeetsBox( Vec3 a, Vec3 b, Vec3 mins, Vec3 maxs, float& t0, float& t1 )
         {
-            float t0 = 0.0f, t1 = 1.0f;
+            t0 = 0.0f;
+            t1 = 1.0f;
             const float o[ 3 ] = { a.x, a.y, a.z }, d[ 3 ] = { b.x - a.x, b.y - a.y, b.z - a.z };
             const float lo[ 3 ] = { mins.x, mins.y, mins.z }, hi[ 3 ] = { maxs.x, maxs.y, maxs.z };
             for ( int i = 0; i < 3; i++ )
@@ -92,6 +93,139 @@ namespace pbs
                 if ( t0 > t1 ) return false;
             }
             return true;
+        }
+
+        bool SegmentMeetsBox( Vec3 a, Vec3 b, Vec3 mins, Vec3 maxs )
+        {
+            float t0, t1;
+            return SegmentMeetsBox( a, b, mins, maxs, t0, t1 );
+        }
+
+        bool InBox( Vec3 p, Vec3 mins, Vec3 maxs, float margin )
+        {
+            return p.x > mins.x - margin && p.x < maxs.x + margin && p.y > mins.y - margin && p.y < maxs.y + margin && p.z > mins.z - margin && p.z < maxs.z + margin;
+        }
+
+        constexpr float kTouching = 4.0f;    // units between two objects that stand as one
+        constexpr float kInside = 4.0f;      // units out of an object a sound still counts as in it
+        constexpr size_t kFewObjects = 8;    // so many are looked at one by one
+    }
+
+    void Occlusion::ObjectSet::Finish()
+    {
+        const size_t n = items.size();
+        std::vector<Vec3> mins( n ), maxs( n );
+        for ( size_t i = 0; i < n; i++ ) { mins[ i ] = items[ i ].mins; maxs[ i ] = items[ i ].maxs; items[ i ].clustered = false; }
+        if ( n > kFewObjects ) bvh.Build( mins, maxs );
+        // What touches what: swept along x, joined up. Doors and other parts of the map stay out of it.
+        std::vector<int> parent( n ), order;
+        for ( size_t i = 0; i < n; i++ )
+        {
+            parent[ i ] = int( i );
+            if ( items[ i ].model < 0 ) order.push_back( int( i ) );
+        }
+        auto root = [ & ]( int i )
+        {
+            while ( parent[ size_t( i ) ] != i ) { parent[ size_t( i ) ] = parent[ size_t( parent[ size_t( i ) ] ) ]; i = parent[ size_t( i ) ]; }
+            return i;
+        };
+        std::sort( order.begin(), order.end(), [ & ]( int a, int b ) { return items[ size_t( a ) ].mins.x < items[ size_t( b ) ].mins.x; } );
+        for ( size_t i = 0; i < order.size(); i++ )
+        {
+            const Object& a = items[ size_t( order[ i ] ) ];
+            for ( size_t j = i + 1; j < order.size(); j++ )
+            {
+                const Object& b = items[ size_t( order[ j ] ) ];
+                if ( b.mins.x > a.maxs.x + kTouching ) break;
+                if ( b.mins.y > a.maxs.y + kTouching || b.maxs.y < a.mins.y - kTouching || b.mins.z > a.maxs.z + kTouching || b.maxs.z < a.mins.z - kTouching ) continue;
+                parent[ size_t( root( order[ j ] ) ) ] = root( order[ i ] );
+            }
+        }
+        for ( size_t i = 0; i < n; i++ )
+        {
+            const size_t r = size_t( root( int( i ) ) );
+            if ( r == i ) continue;
+            const Object& o = items[ i ];
+            mins[ r ] = { std::min( mins[ r ].x, o.mins.x ), std::min( mins[ r ].y, o.mins.y ), std::min( mins[ r ].z, o.mins.z ) };
+            maxs[ r ] = { std::max( maxs[ r ].x, o.maxs.x ), std::max( maxs[ r ].y, o.maxs.y ), std::max( maxs[ r ].z, o.maxs.z ) };
+            items[ r ].clustered = items[ i ].clustered = true;
+        }
+        for ( size_t i = 0; i < n; i++ )
+        {
+            const size_t r = size_t( root( int( i ) ) );
+            items[ i ].clusterMins = mins[ r ];
+            items[ i ].clusterMaxs = maxs[ r ];
+        }
+    }
+
+    int Occlusion::ObjectSet::Find( int key ) const
+    {
+        for ( size_t i = 0; i < items.size(); i++ ) if ( items[ i ].key == key ) return int( i );
+        return -1;
+    }
+
+    template <class F> void Occlusion::EachCrossed( const Snapshot& s, Vec3 a, Vec3 b, F&& visit )
+    {
+        if ( !s.objects || s.objects->items.empty() ) return;
+        const std::vector<Object>& items = s.objects->items;
+        auto one = [ & ]( int i )
+        {
+            const Object& o = items[ size_t( i ) ];
+            if ( !SegmentMeetsBox( a, b, o.mins, o.maxs ) ) return;
+            if ( o.group != 0 && ( o.group == s.group || o.group == s.ownGroup ) ) return;
+            if ( std::find( s.inside.begin(), s.inside.end(), i ) != s.inside.end() ) return;
+            const geo::ModelGeometry* g = o.model > 0 ? &s.world->models[ size_t( o.model ) ] : o.hulls.get();
+            if ( g ) visit( o, *g );
+        };
+        if ( items.size() <= kFewObjects ) for ( size_t i = 0; i < items.size(); i++ ) one( int( i ) );
+        else s.objects->bvh.Query( a, b, one );
+    }
+
+    bool Occlusion::InsideObject( const Snapshot& s, Vec3 p )
+    {
+        bool in = false;
+        EachCrossed( s, p, p + Vec3{ 0.01f, 0.01f, 0.01f }, [ & ]( const Object& o, const geo::ModelGeometry& g )
+        {
+            const Vec3 lp = o.transform.ApplyInverse( p );
+            for ( size_t k = 0; k < g.solids.size() && !in; k++ ) in = g.solids[ k ].kind == geo::SolidKind::Block && geo::PointInside( g.solids[ k ], lp );
+        } );
+        return in;
+    }
+
+    bool Occlusion::OnlyThings( const Snapshot& s, Vec3 a, Vec3 b )
+    {
+        if ( !s.objects || s.objects->items.empty() || s.world->FirstHit( a, b ) < kEndSlack ) return false;
+        bool only = true;
+        EachCrossed( s, a, b, [ & ]( const Object& o, const geo::ModelGeometry& g )
+        {
+            if ( o.thing || !only ) return;
+            const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
+            float t0, t1;
+            for ( const geo::ConvexSolid& solid : g.solids )
+                if ( solid.kind == geo::SolidKind::Block && geo::ClipSegment( solid, la, lb, t0, t1 ) ) { only = false; return; }
+        } );
+        return only;
+    }
+
+    void Occlusion::Aim( Snapshot& s, Vec3 listener, Vec3 source, int group )
+    {
+        s.group = group;
+        s.inside.clear();
+        if ( !s.objects || !s.world ) return;
+        const std::vector<Object>& items = s.objects->items;
+        for ( size_t i = 0; i < items.size(); i++ )
+        {
+            const Object& o = items[ i ];
+            for ( const Vec3& p : { listener, source } )
+            {
+                if ( !InBox( p, o.mins, o.maxs, kInside ) ) continue;
+                const geo::ModelGeometry* g = o.model > 0 ? &s.world->models[ size_t( o.model ) ] : o.hulls.get();
+                if ( !g ) continue;
+                const Vec3 lp = o.transform.ApplyInverse( p );
+                bool in = false;
+                for ( size_t k = 0; k < g->solids.size() && !in; k++ ) in = g->solids[ k ].kind == geo::SolidKind::Block && geo::PointInside( g->solids[ k ], lp, kInside );
+                if ( in ) { s.inside.push_back( int( i ) ); break; }
+            }
         }
     }
 
@@ -188,8 +322,9 @@ namespace pbs
 
     early::Paths Occlusion::ComputeEarly( Vec3 listener, Vec3 source ) const
     {
-        const Snapshot s = Take();
+        Snapshot s = Take();
         if ( !s.world || !s.materials ) return {};
+        Aim( s, listener, source, 0 );
         std::vector<early::Surface> surfaces;
         for ( int turn = 0; turn < early::kTurns; turn++ ) early::FindSurfaces( *s.world, *s.materials, listener, surfaces, turn );
         return early::Reflect( *s.world, *s.materials, surfaces, listener, OutOfSolid( *s.world, listener, source ),
@@ -200,6 +335,13 @@ namespace pbs
     {
         const float n = 2.0f * std::max( 0.0f, excessMetres ) * hz / 343.0f;
         return std::clamp( 10.0f * std::log10( 3.0f + 20.0f * n ), 0.0f, 25.0f );
+    }
+
+    float ThingLossDb( float excessMetres, float turnDegrees, int band, float strength )
+    {
+        constexpr float kMost[ 3 ] = { 3.0f, 6.0f, 12.0f };
+        const float edge = std::max( 0.0f, EdgeLossDb( excessMetres, kBandHz[ band ] ) - 4.0f );
+        return std::min( edge, kMost[ band ] * strength ) * std::clamp( turnDegrees / 25.0f, 0.0f, 1.0f );
     }
 
     Occlusion::~Occlusion()
@@ -213,6 +355,7 @@ namespace pbs
         {
             std::lock_guard<std::mutex> lock( m_mutex );
             m_stop = false;
+            m_running = true;
         }
         m_thread = std::thread( [ this ] { Worker(); } );
     }
@@ -225,6 +368,8 @@ namespace pbs
         }
         m_cv.notify_all();
         if ( m_thread.joinable() ) m_thread.join();
+        std::lock_guard<std::mutex> lock( m_mutex );
+        m_running = false;
     }
 
     void Occlusion::SetWorld( std::shared_ptr<const geo::World> world, std::vector<AcousticMaterial> materials )
@@ -241,8 +386,9 @@ namespace pbs
         m_grateMaterial = int( materials.size() - 1 );
         m_world = std::move( world );
         m_materials = std::make_shared<const std::vector<AcousticMaterial>>( std::move( materials ) );
-        m_objects = std::make_shared<const std::unordered_map<int, Object>>();
+        m_objects = std::make_shared<const ObjectSet>();
         m_moved.clear();
+        m_shapes.clear();
         for ( auto& s : m_slots ) s.valid = false;
         m_worldFlag = m_world != nullptr;
     }
@@ -253,6 +399,7 @@ namespace pbs
         m_world.reset();
         m_objects.reset();
         m_moved.clear();
+        m_shapes.clear();
         for ( auto& s : m_slots ) s.valid = false;
         m_worldFlag = false;
     }
@@ -277,7 +424,7 @@ namespace pbs
         m_listener = ear;
     }
 
-    void Occlusion::SetSource( uint32_t slot, uint16_t generation, Vec3 position )
+    void Occlusion::SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group )
     {
         std::lock_guard<std::mutex> lock( m_mutex );
         if ( slot >= m_inputs.size() ) return;
@@ -285,6 +432,7 @@ namespace pbs
         if ( in.generation != generation )
         {
             m_slots[ slot ].valid = false;
+            in.group = group;
             m_newSource = true;   // a new sound: a pass now, not at the next tick (it may be waiting for it)
             m_cv.notify_all();
         }
@@ -303,9 +451,8 @@ namespace pbs
     {
         std::lock_guard<std::mutex> lock( m_mutex );
         if ( !m_world || model <= 0 || model >= int( m_world->models.size() ) || m_world->models[ size_t( model ) ].solids.empty() ) return;
-        const auto current = Objects();
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( current ? *current : std::unordered_map<int, Object>{} );
         Object o;
+        o.key = key;
         o.model = model;
         o.localMins = { 1e30f, 1e30f, 1e30f };
         o.localMaxs = { -1e30f, -1e30f, -1e30f };
@@ -315,11 +462,23 @@ namespace pbs
             o.localMaxs = { std::max( o.localMaxs.x, solid.maxs.x ), std::max( o.localMaxs.y, solid.maxs.y ), std::max( o.localMaxs.z, solid.maxs.z ) };
         }
         Place( o, transform );
-        ( *objects )[ key ] = o;
+        PutObject( std::move( o ) );
+    }
+
+    void Occlusion::PutObject( Object&& o )
+    {
+        m_moved.erase( o.key );
+        const auto current = Objects();
+        auto objects = std::make_shared<ObjectSet>();
+        if ( current ) objects->items = current->items;
+        const int at = objects->Find( o.key );
+        if ( at >= 0 ) objects->items[ size_t( at ) ] = std::move( o );
+        else objects->items.push_back( std::move( o ) );
+        objects->Finish();
         m_objects = objects;
     }
 
-    void Occlusion::SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform )
+    bool Occlusion::MakeShape( const std::vector<std::vector<Vec3>>& hulls, int material, Shape& out )
     {
         auto g = std::make_shared<geo::ModelGeometry>();
         for ( const auto& h : hulls )
@@ -327,90 +486,130 @@ namespace pbs
             geo::ConvexSolid s;
             if ( geo::SolidFromHull( h, -1, s ) ) g->solids.push_back( std::move( s ) );
         }
-        if ( g->solids.empty() ) return;
+        if ( g->solids.empty() ) return false;
         std::vector<Vec3> mins, maxs;
-        Object o;
-        o.localMins = { 1e30f, 1e30f, 1e30f };
-        o.localMaxs = { -1e30f, -1e30f, -1e30f };
+        out.mins = { 1e30f, 1e30f, 1e30f };
+        out.maxs = { -1e30f, -1e30f, -1e30f };
         for ( const auto& s : g->solids )
         {
             mins.push_back( s.mins );
             maxs.push_back( s.maxs );
-            o.localMins = { std::min( o.localMins.x, s.mins.x ), std::min( o.localMins.y, s.mins.y ), std::min( o.localMins.z, s.mins.z ) };
-            o.localMaxs = { std::max( o.localMaxs.x, s.maxs.x ), std::max( o.localMaxs.y, s.maxs.y ), std::max( o.localMaxs.z, s.maxs.z ) };
+            out.mins = { std::min( out.mins.x, s.mins.x ), std::min( out.mins.y, s.mins.y ), std::min( out.mins.z, s.mins.z ) };
+            out.maxs = { std::max( out.maxs.x, s.maxs.x ), std::max( out.maxs.y, s.maxs.y ), std::max( out.maxs.z, s.maxs.z ) };
         }
         g->bvh.Build( mins, maxs );
-        o.hulls = g;
-        o.material = material;
-        Place( o, transform );
+        out.hulls = g;
+        out.material = material;
+        return true;
+    }
 
+    void Occlusion::SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform )
+    {
+        Shape shape;
+        if ( !MakeShape( hulls, material, shape ) ) return;
+        Object o;
+        o.key = key;
+        o.hulls = shape.hulls;
+        o.material = material;
+        o.localMins = shape.mins;
+        o.localMaxs = shape.maxs;
+        Place( o, transform );
         std::lock_guard<std::mutex> lock( m_mutex );
-        if ( !m_world ) return;
-        const auto current = Objects();
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( current ? *current : std::unordered_map<int, Object>{} );
-        ( *objects )[ key ] = o;
-        m_objects = objects;
+        if ( m_world ) PutObject( std::move( o ) );
+    }
+
+    void Occlusion::SetShape( const std::string& name, const std::vector<std::vector<Vec3>>& hulls, int material )
+    {
+        Shape shape;
+        if ( !MakeShape( hulls, material, shape ) ) return;
+        std::lock_guard<std::mutex> lock( m_mutex );
+        if ( m_world ) m_shapes[ name ] = shape;
+    }
+
+    bool Occlusion::SetShapeObject( int key, const std::string& name, int group, const geo::Transform& transform )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        const auto it = m_shapes.find( name );
+        if ( !m_world || it == m_shapes.end() ) return false;
+        Object o;
+        o.key = key;
+        o.group = group;
+        o.thing = true;
+        o.hulls = it->second.hulls;
+        o.material = it->second.material;
+        o.localMins = it->second.mins;
+        o.localMaxs = it->second.maxs;
+        Place( o, transform );
+        PutObject( std::move( o ) );
+        return true;
+    }
+
+    void Occlusion::SetOwnGroup( int group )
+    {
+        std::lock_guard<std::mutex> lock( m_mutex );
+        m_ownGroup = group;
     }
 
     void Occlusion::MoveObject( int key, const geo::Transform& transform )
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        if ( !m_objects || !m_objects->count( key ) ) return;
+        if ( !m_objects || m_objects->Find( key ) < 0 ) return;
         m_moved[ key ] = transform;   // folded in by the next reader (Objects)
     }
 
     void Occlusion::RemoveObject( int key )
     {
         std::lock_guard<std::mutex> lock( m_mutex );
+        m_moved.erase( key );
         const auto current = Objects();
-        if ( !current || !current->count( key ) ) return;
-        auto objects = std::make_shared<std::unordered_map<int, Object>>( *current );
-        objects->erase( key );
+        const int at = current ? current->Find( key ) : -1;
+        if ( at < 0 ) return;
+        auto objects = std::make_shared<ObjectSet>();
+        objects->items = current->items;
+        objects->items.erase( objects->items.begin() + at );
+        objects->Finish();
         m_objects = objects;
     }
 
-    std::shared_ptr<const std::unordered_map<int, Occlusion::Object>> Occlusion::Objects() const
+    std::shared_ptr<const Occlusion::ObjectSet> Occlusion::Objects() const
     {
         if ( m_moved.empty() ) return m_objects;
         if ( m_objects )
         {
-            auto objects = std::make_shared<std::unordered_map<int, Object>>( *m_objects );
-            for ( const auto& [ key, transform ] : m_moved )
-                if ( const auto it = objects->find( key ); it != objects->end() ) Place( it->second, transform );
+            auto objects = std::make_shared<ObjectSet>();
+            objects->items = m_objects->items;
+            for ( Object& o : objects->items )
+                if ( const auto it = m_moved.find( o.key ); it != m_moved.end() ) Place( o, it->second );
+            objects->Finish();
             m_objects = objects;
         }
         m_moved.clear();
         return m_objects;
     }
 
-    Occlusion::Snapshot Occlusion::Take() const
+    Occlusion::Snapshot Occlusion::Take( bool fold ) const
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        return { m_world, m_materials, Objects(), m_settings, m_grateMaterial };
+        return { m_world, m_materials, fold || !m_running ? Objects() : m_objects, m_settings, m_grateMaterial, m_ownGroup };
     }
 
     // 1 when nothing blocks the segment, 0 when something does.
     float Occlusion::Visibility( const Snapshot& s, Vec3 a, Vec3 b ) const
     {
         if ( s.world->FirstHit( a, b ) < kEndSlack ) return 0.0f;
-        if ( s.objects )
+        bool blocked = false;
+        EachCrossed( s, a, b, [ & ]( const Object& o, const geo::ModelGeometry& g )
         {
-            for ( const auto& [ key, o ] : *s.objects )
+            if ( blocked ) return;
+            const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
+            g.bvh.Query( la, lb, [ & ]( int i )
             {
-                const geo::ModelGeometry* g = o.model > 0 ? &s.world->models[ size_t( o.model ) ] : o.hulls.get();
-                if ( !g || !SegmentMeetsBox( a, b, o.mins, o.maxs ) ) continue;
-                const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
-                bool blocked = false;
-                g->bvh.Query( la, lb, [ & ]( int i )
-                {
-                    float t0, t1;
-                    const geo::ConvexSolid& solid = g->solids[ size_t( i ) ];
-                    if ( !blocked && solid.kind == geo::SolidKind::Block && geo::ClipSegment( solid, la, lb, t0, t1 ) && t0 < kEndSlack ) blocked = true;
-                } );
-                if ( blocked ) return 0.0f;
-            }
-        }
-        return 1.0f;
+                float t0, t1;
+                const geo::ConvexSolid& solid = g.solids[ size_t( i ) ];
+                if ( !blocked && solid.kind == geo::SolidKind::Block && geo::ClipSegment( solid, la, lb, t0, t1 ) && t0 < kEndSlack ) blocked = true;
+            } );
+        } );
+        return blocked ? 0.0f : 1.0f;
     }
 
     void Occlusion::Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings ) const
@@ -431,25 +630,20 @@ namespace pbs
             if ( solid.kind == geo::SolidKind::Block ) intervals.push_back( { t0, t1, materialOf( solid.surface ) } );
             else if ( solid.kind == geo::SolidKind::Grate ) intervals.push_back( { t0, t1, s.grateMaterial } );
         } );
-        if ( s.objects )
+        EachCrossed( s, a, b, [ & ]( const Object& o, const geo::ModelGeometry& g )
         {
-            for ( const auto& [ key, o ] : *s.objects )
+            const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
+            g.bvh.Query( la, lb, [ & ]( int i )
             {
-                const geo::ModelGeometry* g = o.model > 0 ? &w.models[ size_t( o.model ) ] : o.hulls.get();
-                if ( !g || !SegmentMeetsBox( a, b, o.mins, o.maxs ) ) continue;
-                const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
-                g->bvh.Query( la, lb, [ & ]( int i )
+                const geo::ConvexSolid& solid = g.solids[ size_t( i ) ];
+                float t0, t1;
+                if ( solid.kind != geo::SolidKind::Water && geo::ClipSegment( solid, la, lb, t0, t1 ) )
                 {
-                    const geo::ConvexSolid& solid = g->solids[ size_t( i ) ];
-                    float t0, t1;
-                    if ( solid.kind != geo::SolidKind::Water && geo::ClipSegment( solid, la, lb, t0, t1 ) )
-                    {
-                        const int m = ( o.material >= 0 && o.material < int( materials.size() ) ) ? o.material : materialOf( solid.surface );
-                        intervals.push_back( { t0, t1, m } );
-                    }
-                } );
-            }
-        }
+                    const int m = ( o.material >= 0 && o.material < int( materials.size() ) ) ? o.material : materialOf( solid.surface );
+                    intervals.push_back( { t0, t1, m } );
+                }
+            } );
+        } );
 
         // Terrain is an open surface: pair the crossings into stretches below the ground.
         {
@@ -591,7 +785,7 @@ namespace pbs
         // vertical edges at the line's height) just outside it, plus points over its top above both
         // where the line enters and where it leaves the brush (a roof or wall-top bend then lands at
         // the straight azimuth). Doorways and corners far away fall between the fanned rays; these don't.
-        auto addEdges = [ & ]( Vec3 mins, Vec3 maxs, float t0, float t1 )
+        auto addEdges = [ & ]( Vec3 mins, Vec3 maxs, float t0, float t1, bool amongOthers )
         {
             const Vec3 at = listener + ( source - listener ) * t0;
             const Vec3 atOut = listener + ( source - listener ) * t1;
@@ -608,38 +802,45 @@ namespace pbs
                 for ( const Vec3& c : corners )
                 {
                     const float l = Length( c - listener ) + Length( source - c );
-                    if ( l < direct + kBendMaxDetour ) { one.push_back( { l, c, c } ); edges.push_back( c ); }
+                    // Beside one crate of a wall of them is inside the next: not worth a try.
+                    if ( l >= direct + kBendMaxDetour || ( amongOthers && InsideObject( s, c ) ) ) continue;
+                    one.push_back( { l, c, c } );
+                    edges.push_back( c );
                 }
             }
         };
         s.world->TraceSolids( listener, source, [ & ]( const geo::ConvexSolid& solid, float t0, float t1 )
         {
-            if ( solid.kind == geo::SolidKind::Block ) addEdges( solid.mins, solid.maxs, t0, t1 );
+            if ( solid.kind == geo::SolidKind::Block ) addEdges( solid.mins, solid.maxs, t0, t1, false );
         } );
-        // Doors and props that cross the line: the corners of their boxes (in the world) too.
-        if ( s.objects )
+        // Doors and props that cross the line: the corners of their boxes (in the world) too, and of
+        // all that stands together with them.
+        Vec3 lastCluster{ 1e9f, 1e9f, 1e9f };
+        EachCrossed( s, listener, source, [ & ]( const Object& o, const geo::ModelGeometry& g )
         {
-            for ( const auto& [ key, o ] : *s.objects )
+            const Vec3 la = o.transform.ApplyInverse( listener ), lb = o.transform.ApplyInverse( source );
+            const bool single = g.solids.size() == 1 && !o.clustered;
+            bool crossed = false;
+            g.bvh.Query( la, lb, [ & ]( int i )
             {
-                const geo::ModelGeometry* g = o.model > 0 ? &s.world->models[ size_t( o.model ) ] : o.hulls.get();
-                if ( !g || !SegmentMeetsBox( listener, source, o.mins, o.maxs ) ) continue;
-                const Vec3 la = o.transform.ApplyInverse( listener ), lb = o.transform.ApplyInverse( source );
-                g->bvh.Query( la, lb, [ & ]( int i )
+                const geo::ConvexSolid& solid = g.solids[ size_t( i ) ];
+                float t0, t1;
+                if ( solid.kind != geo::SolidKind::Block || !geo::ClipSegment( solid, la, lb, t0, t1 ) ) return;
+                Vec3 mn{ 1e9f, 1e9f, 1e9f }, mx{ -1e9f, -1e9f, -1e9f };
+                for ( int c = 0; c < 8; c++ )
                 {
-                    const geo::ConvexSolid& solid = g->solids[ size_t( i ) ];
-                    float t0, t1;
-                    if ( solid.kind != geo::SolidKind::Block || !geo::ClipSegment( solid, la, lb, t0, t1 ) ) return;
-                    Vec3 mn{ 1e9f, 1e9f, 1e9f }, mx{ -1e9f, -1e9f, -1e9f };
-                    for ( int c = 0; c < 8; c++ )
-                    {
-                        const Vec3 w = o.transform.Apply( { ( c & 1 ) ? solid.maxs.x : solid.mins.x, ( c & 2 ) ? solid.maxs.y : solid.mins.y, ( c & 4 ) ? solid.maxs.z : solid.mins.z } );
-                        mn = { std::min( mn.x, w.x ), std::min( mn.y, w.y ), std::min( mn.z, w.z ) };
-                        mx = { std::max( mx.x, w.x ), std::max( mx.y, w.y ), std::max( mx.z, w.z ) };
-                    }
-                    addEdges( mn, mx, t0, t1 );
-                } );
-            }
-        }
+                    const Vec3 w = o.transform.Apply( { ( c & 1 ) ? solid.maxs.x : solid.mins.x, ( c & 2 ) ? solid.maxs.y : solid.mins.y, ( c & 4 ) ? solid.maxs.z : solid.mins.z } );
+                    mn = { std::min( mn.x, w.x ), std::min( mn.y, w.y ), std::min( mn.z, w.z ) };
+                    mx = { std::max( mx.x, w.x ), std::max( mx.y, w.y ), std::max( mx.z, w.z ) };
+                }
+                crossed = true;
+                addEdges( mn, mx, t0, t1, !single );
+            } );
+            float t0, t1;
+            if ( !crossed || single || Length( o.clusterMins - lastCluster ) < 0.01f || !SegmentMeetsBox( listener, source, o.clusterMins, o.clusterMaxs, t0, t1 ) ) return;
+            lastCluster = o.clusterMins;
+            addEdges( o.clusterMins, o.clusterMaxs, t0, t1, false );
+        } );
         std::sort( one.begin(), one.end(), []( const Cand& a, const Cand& b ) { return a.length < b.length; } );
         int checks = 0;
         const Cand* found = nullptr;
@@ -812,6 +1013,12 @@ namespace pbs
                     totalDb[ k ] += std::min( EdgeLossDb( UnitsToMetres( excess ), kBandHz[ k ] ), soundmap::TurnLossCapDb( t, k ) );
             }
         }
+        if ( OnlyThings( s, listener, source ) )
+        {
+            float turned = 0.0f;
+            for ( size_t i = 0; i < n; i++ ) turned += turn( i == 0 ? listener : cs[ i - 1 ], cs[ i ], i + 1 < n ? cs[ i + 1 ] : source );
+            for ( int k = 0; k < 3; k++ ) totalDb[ k ] = ThingLossDb( UnitsToMetres( r.bendLength - direct ), turned, k, s.settings.things );
+        }
         // Each edge: diffraction by the detour, at most the turn's cap (no step at the shadow line).
         for ( int k = 0; k < 3; k++ ) r.bend[ k ] = std::pow( 10.0f, -std::min( 40.0f, totalDb[ k ] ) / 20.0f );
         r.bendFrom = cs[ 0 ];
@@ -911,9 +1118,10 @@ namespace pbs
         }
     }
 
-    DirectPath Occlusion::Estimate( Vec3 listener, Vec3 source ) const
+    DirectPath Occlusion::Estimate( Vec3 listener, Vec3 source, int group ) const
     {
-        const Snapshot s = Take();
+        Snapshot s = Take( false );   // the game's thread: the worker folds the moves in, 40 times a second
+        Aim( s, listener, source, group );
         return ComputeWith( s, listener, source, 1 );
     }
 
@@ -927,9 +1135,10 @@ namespace pbs
         return world && world->InWater( p );
     }
 
-    DirectPath Occlusion::Compute( Vec3 listener, Vec3 source ) const
+    DirectPath Occlusion::Compute( Vec3 listener, Vec3 source, int group ) const
     {
-        const Snapshot s = Take();
+        Snapshot s = Take();
+        Aim( s, listener, source, group );
         DirectPath r = ComputeWith( s, listener, source, s.settings.samples );
         if ( s.world && s.settings.bending && r.occlusion < 1.0f )
         {
@@ -942,7 +1151,8 @@ namespace pbs
 
     DirectPath Occlusion::ComputeHold( Vec3 listener, Vec3 source, BendHold& hold, bool full ) const
     {
-        const Snapshot s = Take();
+        Snapshot s = Take();
+        Aim( s, listener, source, 0 );
         DirectPath r = ComputeWith( s, listener, source, s.settings.samples );
         if ( s.world && s.settings.bending && r.occlusion < 1.0f )
         {
@@ -988,7 +1198,7 @@ namespace pbs
         {
             std::lock_guard<std::mutex> lock( m_mutex );
             st.worldLoaded = m_world != nullptr;
-            st.objects = m_objects ? int( m_objects->size() ) : 0;
+            st.objects = m_objects ? int( m_objects->items.size() ) : 0;
         }
         st.updates = m_updates.load();
         st.lastPassMs = m_lastPassMs.load();
@@ -1034,7 +1244,7 @@ namespace pbs
                 m_cv.wait_for( lock, wait, [ this ] { return m_stop || m_newSource; } );
                 m_newSource = false;
                 if ( m_stop ) return;
-                s = { m_world, m_materials, Objects(), m_settings, m_grateMaterial, m_soundMap, m_doorOpen, m_builtPropagator };
+                s = { m_world, m_materials, Objects(), m_settings, m_grateMaterial, m_ownGroup, m_soundMap, m_doorOpen, m_builtPropagator };
                 listener = m_listener;
                 inputs = m_inputs;
             }
@@ -1111,6 +1321,7 @@ namespace pbs
             };
             auto run = [ & ]( size_t i )
             {
+                Aim( s, listener, inputs[ i ].position, inputs[ i ].group );
                 bounces( i );   // first: a shot's own bounce is only a few ms behind it
                 const SourceInput& in = inputs[ i ];
                 soundmap::Propagation prop;

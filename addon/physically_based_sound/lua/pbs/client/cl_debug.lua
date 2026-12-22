@@ -42,6 +42,9 @@ local function Build()
 		local o = PBS.module.OcclusionStats()
 		lines[ #lines + 1 ] = string.format( "occlusion: %s, %d sounds, pass %.2f ms (worst %.2f), %d rays each", GetConVar( "pbs_occlusion" ):GetBool() and "on" or "OFF",
 			o.sources or 0, o.lastPassMs or 0, o.maxPassMs or 0, GetConVar( "pbs_occlusion_samples" ):GetInt() )
+		local t = PBS.Map and PBS.Map.things
+		lines[ #lines + 1 ] = GetConVar( "pbs_objects" ):GetFloat() == 0 and "cars and props: OFF"
+			or string.format( "cars and props: %d of %d block sound, up to %.0f m away", t and t.count or 0, t and #t.list or 0, ( t and t.reach or 0 ) / 40 )
 		if ( stats.soundMap ) then
 			lines[ #lines + 1 ] = GetConVar( "pbs_early" ):GetInt() == 0 and "wall slaps: OFF"
 				or string.format( "wall slaps: %d bounces off %d surfaces round you, %.2f ms a pass", o.earlyPaths or 0, o.earlySurfaces or 0, o.earlyMs or 0 )

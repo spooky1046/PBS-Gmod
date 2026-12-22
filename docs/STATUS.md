@@ -71,7 +71,8 @@ Details and where to look are in `docs/ROADMAP.md`.
 - Friends: one friend got "no module" when baking; the cause on their PC is unknown. Voice chat
   going quiet during deafness, bake sharing and players without PBS were never tried with a second
   real player.
-- Built for beta10 but only tested offline: the first bounce off the walls round you.
+- Built for beta10 but only tested offline: the first bounce off the walls round you; cars, props
+  and contraptions blocking sound.
 - Not built yet: a Max preset.
 - Some addons are only partly covered: Nuke Pack 4 (stays vanilla), GWarheads, GMissiles and
   ActMod (not tested).

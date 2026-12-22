@@ -64,6 +64,8 @@ namespace pbs
         int cornerSearch = 0;
         // The first bounce off the walls (early_reflections.h), with a sound map: EarlyMode.
         int early = EARLY_OFF;
+        // How much cars, props and contraptions muffle what is behind them (ThingLossDb): 1 normal, 2 strong.
+        float things = 1.0f;
     };
 
     struct DirectPath
@@ -82,6 +84,13 @@ namespace pbs
     // Loss in dB of bending round an edge with a detour of excessMetres, at a frequency
     // (Maekawa 1968, thin barrier: 10 log10( 3 + 20 N ), N = 2 * detour / wavelength), at most 25 dB.
     float EdgeLossDb( float excessMetres, float hz );
+
+    // Loss in dB of the way round a car, a prop or a contraption (not a wall or a door): in the open
+    // no walls bring the sound round to you as they do at a corner (TurnLossCapDb), so an edge costs
+    // more. 4 dB under a single edge's (Maekawa), as sound comes over it and round both sides at
+    // once; at most 3 / 6 / 12 dB (low, mid, high) times `strength`, and all of that only 25 degrees
+    // into its shadow, so nothing steps at the edge. The most it takes is to be tuned by ear.
+    float ThingLossDb( float excessMetres, float turnDegrees, int band, float strength );
 
     struct OcclusionStats
     {
@@ -113,7 +122,8 @@ namespace pbs
         void SetSettings( const OcclusionSettings& settings );
 
         void SetListener( Vec3 ear );
-        void SetSource( uint32_t slot, uint16_t generation, Vec3 position );
+        // group: what the sound belongs to (see SetShapeObject), taken when a new generation starts.
+        void SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group = 0 );
         void ClearSource( uint32_t slot );
 
         // Moving geometry: a brush model of the map (doors, trains) or a set of hulls, placed
@@ -122,12 +132,19 @@ namespace pbs
         void SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform );
         void MoveObject( int key, const geo::Transform& transform );
         void RemoveObject( int key );
+        // Cars, props and contraptions (beta10): the shape of a model once, then any number of objects
+        // with it. group: the entity it belongs to (a car's body and all that is parented to it; 0 =
+        // none). A thing never blocks the sounds of its own group, and the vehicle you sit in
+        // (SetOwnGroup) blocks nothing: its cabin's muffling stands for it.
+        void SetShape( const std::string& name, const std::vector<std::vector<Vec3>>& hulls, int material );
+        bool SetShapeObject( int key, const std::string& name, int group, const geo::Transform& transform );   // false: SetShape first
+        void SetOwnGroup( int group );
 
         // A one-line estimate, safe on any thread (used when a sound starts).
-        DirectPath Estimate( Vec3 listener, Vec3 source ) const;
+        DirectPath Estimate( Vec3 listener, Vec3 source, int group = 0 ) const;
         bool InWater( Vec3 p ) const;   // any thread
         // Full computation for one source, bending included (tests).
-        DirectPath Compute( Vec3 listener, Vec3 source ) const;
+        DirectPath Compute( Vec3 listener, Vec3 source, int group = 0 ) const;
 
         // Like Compute, but it keeps the corner(s) found on the previous call while their legs stay
         // clear, and grows the chain when the listener walks past a new corner (the worker's
@@ -164,27 +181,55 @@ namespace pbs
     private:
         struct Object
         {
+            int key = 0, group = 0;
             int model = -1;                                    // brush model, or -1 for hulls
-            std::shared_ptr<geo::ModelGeometry> hulls;         // when model < 0
+            std::shared_ptr<const geo::ModelGeometry> hulls;   // when model < 0
             int material = -1;                                 // overrides the surfaces' materials
             geo::Transform transform;
             // Round 14: its solids' box in its own space, and that box placed by the transform (in
             // the world, a unit wider): a ray that misses it skips the object's own tests.
             Vec3 localMins, localMaxs, mins, maxs;
+            // The box round it and everything that touches it (a wall of crates, a contraption): the
+            // way round is round all of it. Its own box when it stands alone.
+            Vec3 clusterMins, clusterMaxs;
+            bool clustered = false;
+            bool thing = false;                                // SetShapeObject: not a door or a part of the map
         };
         static void Place( Object& o, const geo::Transform& transform );
+        // All of them, read-only once made (beta10: a list with a box tree; a ray looked at every
+        // object before, too dear for a few hundred props).
+        struct ObjectSet
+        {
+            std::vector<Object> items;
+            geo::Bvh bvh;
+            void Finish();   // the tree and the clusters, once the items are in place
+            int Find( int key ) const;
+        };
+        struct Shape { std::shared_ptr<const geo::ModelGeometry> hulls; Vec3 mins, maxs; int material = -1; };
+        static bool MakeShape( const std::vector<std::vector<Vec3>>& hulls, int material, Shape& out );
+        void PutObject( Object&& o );   // m_mutex held: adds it, or replaces the one with its key
 
         struct Snapshot
         {
             std::shared_ptr<const geo::World> world;
             std::shared_ptr<const std::vector<AcousticMaterial>> materials;
-            std::shared_ptr<const std::unordered_map<int, Object>> objects;
+            std::shared_ptr<const ObjectSet> objects;
             OcclusionSettings settings;
             int grateMaterial = 0;
+            int ownGroup = 0;                // the vehicle you sit in
             std::shared_ptr<const soundmap::SoundMap> soundMap;
             std::vector<float> doorOpen;
             std::shared_ptr<const soundmap::Propagator> builtPropagator;
+            // For the sound at hand (Aim): what it belongs to, and the objects either end is inside of.
+            int group = 0;
+            std::vector<int> inside;
         };
+        static void Aim( Snapshot& s, Vec3 listener, Vec3 source, int group );
+        // Calls visit( object, its geometry ) for the objects whose box the line a-b passes, without
+        // those that don't count for the sound at hand.
+        template <class F> static void EachCrossed( const Snapshot& s, Vec3 a, Vec3 b, F&& visit );
+        static bool InsideObject( const Snapshot& s, Vec3 p );
+        static bool OnlyThings( const Snapshot& s, Vec3 a, Vec3 b );   // no wall and no door on the line a-b
 
         struct Slot
         {
@@ -205,11 +250,12 @@ namespace pbs
             bool active = false;
             uint16_t generation = 0;
             Vec3 position;
+            int group = 0;
         };
 
-        Snapshot Take() const;
+        Snapshot Take( bool fold = true ) const;
         // m_mutex held: the objects with every recorded move in them (one copy for all of them).
-        std::shared_ptr<const std::unordered_map<int, Object>> Objects() const;
+        std::shared_ptr<const ObjectSet> Objects() const;
         // floor: keep the settings' least for a blocked sound (energy that reaches you some other
         // way); off when the sound map carries that energy itself (ways through the openings).
         DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, bool floor = true ) const;
@@ -235,7 +281,10 @@ namespace pbs
         mutable std::mutex m_mutex;          // guards everything below up to the slots
         std::shared_ptr<const geo::World> m_world;
         std::shared_ptr<const std::vector<AcousticMaterial>> m_materials;
-        mutable std::shared_ptr<const std::unordered_map<int, Object>> m_objects;
+        mutable std::shared_ptr<const ObjectSet> m_objects;
+        std::unordered_map<std::string, Shape> m_shapes;
+        int m_ownGroup = 0;
+        bool m_running = false;              // the worker folds the moves in
         // Moves not yet in m_objects (round 14): MoveObject copied the whole table for each move
         // (8 us at 200 objects, for every door and prop that moves, up to 20 times a second each);
         // now it records the transform and the next reader (Objects) folds them all in at once.

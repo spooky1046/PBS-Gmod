@@ -93,8 +93,9 @@ namespace pbs
                 return &materials[ m >= 0 && size_t( m ) < materials.size() ? size_t( m ) : 0 ];
             }
 
-            // Sky brushes are solid in the map, but nothing comes back from the sky.
-            bool Sky( const AcousticMaterial& m ) { return m.name == "sky" || m.absorption[ 1 ] >= 0.99f; }
+            // Sky brushes are solid in the map, but nothing comes back from the sky; nor off a fence or
+            // leaves (open).
+            bool Swallows( const AcousticMaterial& m ) { return m.open || m.name == "sky" || m.absorption[ 1 ] >= 0.99f; }
         }
 
         void FindSurfaces( const geo::World& world, const std::vector<AcousticMaterial>& materials, Vec3 listener, std::vector<Surface>& surfaces, int turn )
@@ -107,7 +108,7 @@ namespace pbs
                 const Hit h = Trace( world, listener, listener + dir * kReach );
                 if ( !h.valid ) continue;
                 const AcousticMaterial* m = MaterialOf( world, materials, h.surface );
-                if ( !m || Sky( *m ) ) continue;
+                if ( !m || Swallows( *m ) ) continue;
                 const Vec3 at = listener + dir * ( kReach * h.t );
                 Surface* known = nullptr;
                 for ( Surface& s : surfaces )
@@ -166,7 +167,7 @@ namespace pbs
                 if ( !h.valid || Dot( h.normal, s.normal ) < 0.99f ) continue;
                 if ( std::fabs( Dot( s.normal, listener + way * ( past * h.t ) ) - s.dist ) > 2.0f ) continue;
                 const AcousticMaterial* m = MaterialOf( world, materials, h.surface );
-                if ( !m || Sky( *m ) ) continue;
+                if ( !m || Swallows( *m ) ) continue;
                 // Both legs clear, a unit off the surface; the last 8 units to the sound don't count
                 // (the thing that makes it is there).
                 const Vec3 off = at + s.normal;

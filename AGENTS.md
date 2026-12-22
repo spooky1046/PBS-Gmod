@@ -48,11 +48,11 @@ cd tools/luacheck; npm install; node check.mjs       # Lua syntax and globals ch
 ```
 
 All three must be green before you call anything done. Now: `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 338 checks, luacheck 74 files, 0 errors. Two compiler warnings (C4456) are
+`pbs_soundmap_tests` 346 checks, luacheck 74 files, 0 errors. Two compiler warnings (C4456) are
 old and known. `phonon.dll` must sit next to any exe you run; the build copies it there, so
 don't copy an exe somewhere else on its own.
 
-`pbs_soundmap_tests.exe` has scene modes (`bake`, `rooms`, `corners`, `directions`, `engine`, `early`,
+`pbs_soundmap_tests.exe` has scene modes (`bake`, `rooms`, `corners`, `directions`, `engine`, `early`, `objects`,
 `handover`, `ultra`) and modes for real maps, such as `map <bsp> [voxel]`,
 `ultra <bsp> <fast|normal|accurate|ultra|doors|estimate>`, `format`, `frametime`, `handover <bsp>`
 and `life`. `docs/DEVELOPMENT.md` lists them all.

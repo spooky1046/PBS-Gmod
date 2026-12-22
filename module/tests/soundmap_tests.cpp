@@ -2807,6 +2807,7 @@ namespace
 #include "ultra_tests.h"           // round 13 (Ultra: adaptive cube sizes)
 #include "walk_tests.h"            // beta9 (walks through doorways, as heard)
 #include "early_tests.h"           // beta10 (the first bounce off the walls)
+#include "object_tests.h"          // beta10 (cars, props and contraptions)
 
 int main( int argc, char** argv )
 {
@@ -2910,6 +2911,13 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "objects": only cars, props and contraptions that block sound.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "objects" )
+    {
+        objecttests::TestObjects();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed ? 1 : 0;
+    }
     // "early": only the first bounces off the walls.
     if ( argc > 1 && std::string( argv[ 1 ] ) == "early" )
     {
@@ -2971,6 +2979,7 @@ int main( int argc, char** argv )
     TestDirections();
     walks::TestDoorwayWalk();
     walks::TestGiveWay();
+    objecttests::TestObjects();
     earlytests::TestSurfaces();
     earlytests::TestEarlyInEngine();
     TestDeafness();

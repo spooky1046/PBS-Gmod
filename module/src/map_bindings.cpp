@@ -788,6 +788,7 @@ namespace pbs
             s.bending = TableBool( LUA, 1, "bending", s.bending );
             s.cornerSearch = std::clamp( int( TableNumber( LUA, 1, "cornerSearch", float( s.cornerSearch ) ) ), 0, 1 );
             s.early = std::clamp( int( TableNumber( LUA, 1, "early", float( s.early ) ) ), int( EARLY_OFF ), int( EARLY_ALL ) );
+            s.things = std::clamp( TableNumber( LUA, 1, "things", s.things ), 0.0f, 4.0f );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
         }
@@ -959,6 +960,35 @@ namespace pbs
             return 0;
         }
 
+        // pbs.ObjectShape( name, material, hulls ): a model's shape, for any number of ObjectProp.
+        LUA_FUNCTION( ObjectShape )
+        {
+            LUA->CheckType( 3, Type::Table );
+            const std::string name = LUA->CheckString( 1 );
+            const int material = int( LUA->CheckNumber( 2 ) ) - 1;
+            if ( Occ() ) Occ()->SetShape( name, ReadHulls( LUA, 3 ), material );
+            return 0;
+        }
+
+        // pbs.ObjectProp( key, shape, group, x, y, z, pitch, yaw, roll ) -> bool: a car, prop or part of a
+        // contraption that blocks sound (the reverb leaves it out). false: ObjectShape first.
+        LUA_FUNCTION( ObjectProp )
+        {
+            const int key = int( LUA->CheckNumber( 1 ) );
+            const std::string shape = LUA->CheckString( 2 );
+            const int group = int( LUA->CheckNumber( 3 ) );
+            LUA->PushBool( Occ() && Occ()->SetShapeObject( key, shape, group, ArgTransform( LUA, 4 ) ) );
+            return 1;
+        }
+
+        // pbs.SetOwnVehicle( group ): the vehicle you sit in blocks nothing for you (0 = none).
+        LUA_FUNCTION( SetOwnVehicle )
+        {
+            const int group = int( LUA->CheckNumber( 1 ) );
+            if ( Occ() ) Occ()->SetOwnGroup( group );
+            return 0;
+        }
+
         // pbs.ObjectMove( key, x, y, z, pitch, yaw, roll )
         LUA_FUNCTION( ObjectMove )
         {
@@ -1036,7 +1066,7 @@ namespace pbs
             { "SoundWhy", SoundWhy }, { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings }, { "HearThrough", HearThrough },
             { "OcclusionStats", OcclusionStatsLua }, { "SetReverbSettings", SetReverbSettings }, { "ReverbStats", ReverbStats }, { "ReverbImpulse", ReverbImpulse }, { "ReverbImpulseResult", ReverbImpulseResult },
             { "SetPathingSettings", SetPathingSettings }, { "BakeStatus", BakeStatusLua }, { "PathOf", PathOf },
-            { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },
+            { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectShape", ObjectShape }, { "ObjectProp", ObjectProp }, { "SetOwnVehicle", SetOwnVehicle }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },
         };
         for ( const Entry& e : functions )
         {

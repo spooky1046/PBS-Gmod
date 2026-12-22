@@ -74,6 +74,8 @@ namespace pbs
         // fades up to this many dB further after the onset, and the room's reverb carries the tail
         // instead (0 = untouched). How much of it applies follows the room's reverb time.
         float tailGateDb = 0.0f;
+        // The thing it comes from (Occlusion::SetShapeObject): a car doesn't block its own engine.
+        int group = 0;
     };
 
     // A person or NPC, as a capsule (Source units): they block a little of what passes them.
