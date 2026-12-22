@@ -1,6 +1,6 @@
 # History
 
-How PBS got to 2.0.0-beta8, and the lessons that shaped it. Dates are 2026. The detailed plans
+How PBS got to 2.0.0-beta10, and the lessons that shaped it. Dates are 2026. The detailed plans
 and results of each step are in `docs/` (see `docs/README.md`); the commit log has the rest.
 
 ## The start: a plan, then milestones M0 to M5 (October 11-12)
@@ -55,7 +55,7 @@ unbaked maps. `docs/PBS2_PLAN.md` designed the sound map: voxelised air, rooms b
 portals, a portal-graph search at runtime, a reverb per room heard from its doorways, Steam Audio
 kept for HRTF.
 
-## 2.0 betas (October 18 to December 15)
+## 2.0 betas (October 18 to December 22)
 
 | Version | Date | What it brought | Key numbers |
 |---|---|---|---|
@@ -68,6 +68,7 @@ kept for HRTF.
 | 2.0.0-beta7 | 11-24 | Paired narrow door leaves (elevators), small sealed pockets left out, better Ultra estimate. | gm_boreas sealed rooms 35 to 3. |
 | (fix) | 11-30 | A friend got "no module" when baking: the bake now says why the module didn't load. | |
 | 2.0.0-beta8 | 12-14 | Round 14 reviews: 16 bugs (Ultra's fine pass never ran on gm_construct, NaN could silence voices, dropped stop commands, crafted bake files, relay id reuse) and speed-ups. | Starting a sound in another room 2167 to 73 us (gm_construct), 142.6 ms to 36 us (gm_boreas); Ultra peak 4.9 to 2.8 GB; PBS overhead 1.4 ms in a busy scene (2.3 ms in round 8). |
+| 2.0.0-beta10 | 12-22 | Round 15, first part of the overhaul (`docs/ROUND15_PLAN.md`, `docs/BETA10_NOTES.md`; there was no beta9): early reflections, cars and props blocking sound, Glide's engines through PBS, new maps baking by themselves; LVS and WAC fixes, the A/B key, better bakes (bake version 11). Offline tests only. | 554 offline checks. 97 workshop maps baked offline: Fast median 0.8 s, 86 under 20 s. Early reflections: at most 0.6 ms of a 5.33 ms audio block. |
 
 ## Lessons worth keeping
 

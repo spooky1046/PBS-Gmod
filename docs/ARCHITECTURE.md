@@ -226,7 +226,7 @@ chosen level replaces it. Estimates of time and peak memory come from a quick ai
 learns this PC's speed in `data/pbs/bake_rates.txt`.
 
 **Versions**: `kBakeVersion` (`bake_process.h`) marks bake output changes, so old bakes ask to
-rebake (8 at beta8); `kFormatVersion` (`sound_map.h`) is the payload layout. Every file read is
+rebake (8 at beta8, 11 at beta10); `kFormatVersion` (`sound_map.h`) is the payload layout. Every file read is
 bounds-checked and size-capped, because a bake can come from another player.
 
 **Loading** (`handover.h`): a saved or shared bake is read, unpacked, linked and its `Propagator`

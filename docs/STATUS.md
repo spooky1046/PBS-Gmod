@@ -1,4 +1,4 @@
-# How good is PBS right now (2.0.0-beta8, December 2026)
+# How good is PBS right now (2.0.0-beta10, December 2026)
 
 An honest picture of where PBS stands, for the owner and for whoever works on it next. Every claim
 says how it is known: **heard** (the owner's own words after listening), **measured** (a test or

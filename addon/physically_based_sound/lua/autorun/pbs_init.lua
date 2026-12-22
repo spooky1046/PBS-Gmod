@@ -57,7 +57,7 @@ if ( string.find( file.Read( "pbs_test/mapswitch.json", "DATA" ) or "", "\"bare\
 end
 
 PBS = PBS or {}
-PBS.VERSION = "2.0.0-beta8"
+PBS.VERSION = "2.0.0-beta10"
 
 if ( CLIENT ) then include( "pbs/client/cl_active.lua" ) end
 include( "pbs/sh_rules.lua" )
