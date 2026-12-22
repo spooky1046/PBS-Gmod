@@ -436,6 +436,45 @@ namespace ultra
         return soundmap::Bake( in, m, error );
     }
 
+    // Fast, Normal and Accurate on a map too big for their cube size (beta12).
+    void TestBigMapZones()
+    {
+        std::puts( "maps too big for the cube size asked: small cubes in and round buildings all the same (beta12)" );
+        std::string error;
+        BakeSettings set;                    // Normal, with room for a quarter of the field at 24 units
+        set.voxel = 24.0f;
+        set.maxAirVoxels = 300000;
+        BakeSettings plain = set;
+        plain.bigMapZones = false;
+        Field f;
+        MakeField( f, 1500.0f );
+        SoundMap zoned, one;
+        const bool ok = BakeField( f, one, plain, 0, error ) && BakeField( f, zoned, set, 0, error );
+        const float open = zoned.coarseScale > 0 ? zoned.voxel * float( zoned.coarseScale ) : 0.0f;
+        Check( ok && one.coarseScale == 0 && one.voxel > 1.1f * 24.0f && zoned.coarseScale >= 2 && zoned.voxel <= 1.1f * 24.0f && open >= one.voxel - 0.01f && open <= 48.01f &&
+                   zoned.stats.airVoxels <= uint64_t( 1.1 * double( set.maxAirVoxels ) ),
+            Fmt( "asked 24: one size gives %.1f everywhere (%llu k cubes); now %.1f in and round the building, %.1f in the open air (%llu k; %d k allowed) %s", one.voxel, (unsigned long long)one.stats.airVoxels / 1000,
+                 zoned.voxel, open, (unsigned long long)zoned.stats.airVoxels / 1000, int( set.maxAirVoxels / 1000 ), error.c_str() ) );
+        const int a = zoned.RegionAt( f.inA ), b = zoned.RegionAt( f.inB ), c = zoned.RegionAt( f.inC ), out = zoned.RegionAt( f.field );
+        Check( a >= 0 && b >= 0 && c >= 0 && a != b && a != out && b != out && DoorPortal( zoned, 1 ) && DoorPortal( zoned, 2 ) && DoorPortal( zoned, 3 ) && Reaches( zoned, a, out ) && Reaches( zoned, c, out ),
+            Fmt( "its rooms (%d, %d, %d), outdoors %d, all %u doors linked, and the room behind the vent is reached", a, b, c, out, zoned.stats.doorsLinked ) );
+
+        // Nothing but open air, and nothing but building: one size, as without it.
+        Field bare, roofed;
+        MakeField( bare, 1500.0f, false );
+        roofed.s.Shell( { -1500, -1500, 0 }, { 1500, 1500, 1500 } );
+        roofed.s.Finish();
+        roofed.people = { roofed.field };
+        SoundMap m[ 4 ];
+        const bool made = BakeField( bare, m[ 0 ], set, 0, error ) && BakeField( bare, m[ 1 ], plain, 0, error ) && BakeField( roofed, m[ 2 ], set, 0, error ) && BakeField( roofed, m[ 3 ], plain, 0, error );
+        Check( made && m[ 0 ].coarseScale == 0 && m[ 2 ].coarseScale == 0 && m[ 0 ].voxel == m[ 1 ].voxel && m[ 2 ].voxel == m[ 3 ].voxel && m[ 0 ].stats.airVoxels == m[ 1 ].stats.airVoxels && m[ 2 ].stats.airVoxels == m[ 3 ].stats.airVoxels,
+            Fmt( "a bare field and one huge hall bake at one size, as before (%.1f and %.1f) %s", m[ 0 ].voxel, m[ 2 ].voxel, error.c_str() ) );
+        // A map that fits is not touched.
+        set.maxAirVoxels = 20000000;
+        SoundMap fits;
+        Check( BakeField( f, fits, set, 0, error ) && fits.coarseScale == 0 && fits.voxel == 24.0f, Fmt( "a map that fits bakes at the size asked (%.1f)", fits.voxel ) );
+    }
+
     void TestUltraSeams()
     {
         std::puts( "Ultra: the seams (walls, a door and a courtyard across a zone's border)" );
@@ -858,6 +897,7 @@ namespace ultra
             BakeSettings accurate;   // as cl_soundmap.lua bakes Accurate (16 asked), with the same budget
             accurate.voxel = 16.0f;
             accurate.maxAirVoxels = budget;
+            accurate.bigMapZones = false;   // at one size: the open air's (with zones it is as fine or coarser)
             BakeSettings ultra;
             ultra.adaptive = true;
             ultra.voxel = 12.0f;

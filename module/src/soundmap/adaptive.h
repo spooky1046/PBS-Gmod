@@ -131,6 +131,25 @@ namespace pbs::soundmap
     // Ultra: the whole bake (Bake calls it when in.settings.adaptive).
     bool BakeAdaptive( const BakeInput& in, SoundMap& out, std::string& error );
 
+    // Steps 2-7 above with the sizes picked: `coarse` units in the open air, about `fineWanted` in the
+    // zones, whose pass may take fineBudget air cubes. zoned: whether the zones were made (without
+    // them, `out` is the coarse pass).
+    struct ZonePlan
+    {
+        float coarse = 0.0f, fineWanted = 12.0f;
+        uint64_t fineBudget = 0;
+        bool finest = true;                         // 8 units or so where that is cheap (Ultra)
+        double countSeconds = 0.0;                  // what picking them took
+    };
+    bool BakeZones( const BakeInput& in, const ZonePlan& plan, SoundMap& out, std::string& error, bool& zoned );
+
+    // Fast, Normal and Accurate on a map too big for their cube size (beta12): `voxel` is what the whole
+    // map would get (PickBakeVoxel). The same number of cubes, but small ones where it matters: the zones
+    // at the size asked or finer, the open air a little coarser than `voxel`, at most twice the size
+    // asked. False: the map is all building, or has none (it bakes at `voxel`).
+    constexpr float kZonesAbove = 1.1f;             // times the size asked: closer than that, it isn't worth two passes
+    bool PlanZones( const BakeInput& in, float voxel, ZonePlan& plan );
+
     // The cube sizes Ultra picks (also for the estimates: bake.cpp EstimateAir, cl_soundmap.lua
     // UltraSizes). The open air: Accurate's size for the map (bake.h PickBakeVoxel with
     // settings.accurateVoxel and the same budget), so Ultra's open air is never coarser than Accurate's,
@@ -149,7 +168,8 @@ namespace pbs::soundmap
     // at most kCheapShare of the budget; else
     // the coarsest at most 10 % past fineWanted (WantedScale), or the next coarser ones, the first within
     // kFineShare of it; failing all, the coarsest (scale 2). zoneCoarseAir: the zones' air cubes at `coarse` units.
-    AdaptiveSizes PickFineVoxel( float coarse, float fineWanted, uint64_t budget, double zoneCoarseAir );
+    // finest: false leaves out the first of these.
+    AdaptiveSizes PickFineVoxel( float coarse, float fineWanted, uint64_t budget, double zoneCoarseAir, bool finest = true );
     int FinestScale( float coarse );                // the most fine cubes to a coarse one: at least 8 units, at most 16 (< 2: none)
     int WantedScale( float coarse, float fineWanted );
     bool NextFine( float coarse, AdaptiveSizes& sizes );   // the next coarser fine size (false: none)
@@ -182,5 +202,14 @@ namespace pbs::soundmap
     // whole or without their giant parts. zoneAir: the zones' air cubes at `cell` units; parts: the
     // covered parts (asked for only then); dropped: per part, empty when none stays coarse.
     AdaptiveSizes PickZoneSizes( float coarse, float fineWanted, uint64_t budget, double zoneAir, float cell, uint64_t coveredCells,
-                                 const std::function<const std::vector<CoveredPart>&()>& parts, std::vector<char>& dropped );
+                                 const std::function<const std::vector<CoveredPart>&()>& parts, std::vector<char>& dropped, bool finest = true );
+
+    // The zones of a quick count (bake.cpp EstimateAir), in its cells of `cell` units.
+    struct ZoneCount
+    {
+        float cell = 0.0f;
+        double air = 0.0, zoneAir = 0.0;            // air cells: all, and in the zones
+        uint64_t coveredCells = 0;
+        std::vector<CoveredPart> parts;
+    };
 }

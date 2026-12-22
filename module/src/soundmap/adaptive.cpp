@@ -184,7 +184,7 @@ namespace pbs::soundmap
         return true;
     }
 
-    AdaptiveSizes PickFineVoxel( float coarse, float fineWanted, uint64_t budget, double zoneCoarseAir )
+    AdaptiveSizes PickFineVoxel( float coarse, float fineWanted, uint64_t budget, double zoneCoarseAir, bool cheapFinest )
     {
         AdaptiveSizes s;
         s.coarse = coarse;
@@ -194,7 +194,7 @@ namespace pbs::soundmap
         auto take = [ & ]( int k ) { s.scale = k; s.fine = coarse / float( k ); return s; };
         // 8 or so where it is cheap, else the size wanted or the next coarser ones that fit; failing
         // that, the coarsest (the bake steps on, then bakes the open air alone).
-        if ( coarse / float( finest ) <= kCheapFineMax && fineAir( finest ) <= kCheapShare * double( budget ) ) return take( finest );
+        if ( cheapFinest && coarse / float( finest ) <= kCheapFineMax && fineAir( finest ) <= kCheapShare * double( budget ) ) return take( finest );
         for ( int k = WantedScale( coarse, fineWanted ); k >= 2; k-- )
             if ( fineAir( k ) <= kFineShare * double( budget ) ) return take( k );
         return take( 2 );
@@ -279,11 +279,11 @@ namespace pbs::soundmap
     }
 
     AdaptiveSizes PickZoneSizes( float coarse, float fineWanted, uint64_t budget, double zoneAir, float cell, uint64_t coveredCells,
-                                 const std::function<const std::vector<CoveredPart>&()>& parts, std::vector<char>& dropped )
+                                 const std::function<const std::vector<CoveredPart>&()>& parts, std::vector<char>& dropped, bool finest )
     {
         dropped.clear();
         const double r = double( cell ) / double( coarse ), zoneCoarseAir = zoneAir * r * r * r;
-        AdaptiveSizes s = PickFineVoxel( coarse, fineWanted, budget, zoneCoarseAir );
+        AdaptiveSizes s = PickFineVoxel( coarse, fineWanted, budget, zoneCoarseAir, finest );
         const int wanted = WantedScale( coarse, fineWanted );
         auto fits = [ & ]( int k ) { return zoneCoarseAir * double( k ) * k * k * kZoneFineSlack <= kFineShare * double( budget ); };
         if ( s.scale < 2 || ( s.scale >= wanted && fits( s.scale ) ) ) return s;
@@ -915,30 +915,74 @@ namespace pbs::soundmap
     //
     bool BakeAdaptive( const BakeInput& in, SoundMap& out, std::string& error )
     {
+        if ( !in.world ) { error = "no world"; return false; }
+        // 1. The open air's cube size: Accurate's for this map (its quick counts of the air, as Bake picks
+        // it with the same budget), so Ultra's open air is never coarser than Accurate's. Both passes then
+        // fit the budget (the memory), and together take at most about twice Accurate's air (the time).
+        if ( in.progress ) in.progress( "counting the air", 0.0f );
+        const BakeSettings& set = in.settings;
+        ZonePlan plan;
+        plan.fineWanted = std::clamp( set.voxel, 8.0f, 32.0f );
+        plan.fineBudget = std::max<uint64_t>( 1000000, set.maxAirVoxels );
+        BakeInput acc = in;
+        acc.settings.adaptive = false;
+        acc.settings.maxVoxel = std::max( 16.0f, set.maxVoxel );
+        acc.settings.voxel = std::clamp( set.accurateVoxel, 16.0f, acc.settings.maxVoxel );   // at least two 8-unit cubes a side
+        acc.settings.maxAirVoxels = plan.fineBudget;
+        plan.coarse = PickBakeVoxel( acc, plan.countSeconds );
+        bool zoned = false;
+        return BakeZones( in, plan, out, error, zoned );
+    }
+
+    bool PlanZones( const BakeInput& in, float voxel, ZonePlan& plan )
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const double budget = double( std::max<uint64_t>( 1, in.settings.maxAirVoxels ) );
+        const float asked = in.settings.voxel;
+        ZoneCount count;
+        const AirEstimate e = EstimateAir( in, voxel, 0, false, &count );
+        if ( !e.error.empty() || count.air <= 0.0 || count.zoneAir <= 0.0 ) return false;
+        auto parts = [ & ]() -> const std::vector<CoveredPart>& { return count.parts; };
+        // The open air no coarser than it must be: the first size from `voxel` on at which both passes
+        // take together what the one took. Zones no finer than 8 units (FinestScale).
+        const float most = std::max( voxel, std::min( std::max( 4.0f, in.settings.maxVoxel ), 2.0f * asked ) );
+        for ( float coarse = voxel; ; coarse = std::min( most, coarse * 1.04f ) )
+        {
+            const double r = double( count.cell ) / double( coarse ), left = budget - count.air * r * r * r;
+            const int wanted = WantedScale( coarse, asked );
+            if ( left > 0.0 && wanted >= 2 )
+            {
+                std::vector<char> dropped;
+                double rest = count.zoneAir;
+                const float fine = coarse / float( wanted );
+                const double f = double( count.cell ) / double( fine );
+                if ( count.zoneAir * f * f * f * kZoneFineSlack <= kFineShare * left || DropGiants( parts(), count.coveredCells, count.zoneAir, count.cell, fine, uint64_t( left ), dropped, rest ) )
+                {
+                    if ( rest <= 0.0 ) return false;   // nothing but giants (the air under a map's terrain)
+                    plan.coarse = coarse;
+                    plan.fineWanted = std::max( 8.0f, asked );
+                    plan.fineBudget = uint64_t( left );
+                    plan.finest = false;
+                    plan.countSeconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - start ).count();
+                    return true;
+                }
+            }
+            if ( coarse >= most ) return false;
+        }
+    }
+
+    bool BakeZones( const BakeInput& in, const ZonePlan& plan, SoundMap& out, std::string& error, bool& zoned )
+    {
         const auto start = std::chrono::steady_clock::now();
         auto since = []( std::chrono::steady_clock::time_point t ) { return std::chrono::duration<double>( std::chrono::steady_clock::now() - t ).count(); };
+        zoned = false;
         if ( !in.world ) { error = "no world"; return false; }
         const BakeSettings& set = in.settings;
         auto cancelled = [ & ] { return in.cancel && in.cancel->load( std::memory_order_relaxed ); };
         auto progress = [ & ]( const char* phase, float p ) { if ( in.progress ) in.progress( phase, std::clamp( p, 0.0f, 1.0f ) ); };
-        const uint64_t budget = std::max<uint64_t>( 1000000, set.maxAirVoxels );
-        const float fineWanted = std::clamp( set.voxel, 8.0f, 32.0f );
-
-        // 1. The open air's cube size: Accurate's for this map (its quick counts of the air, as Bake picks
-        // it with the same budget), so Ultra's open air is never coarser than Accurate's. Both passes then
-        // fit the budget (the memory), and together take at most about twice Accurate's air (the time).
-        progress( "counting the air", 0.0f );
-        const float maxVoxel = std::max( 16.0f, set.maxVoxel );
-        double countSeconds = 0.0;
-        float coarseVoxel = 16.0f;
-        {
-            BakeInput acc = in;
-            acc.settings.adaptive = false;
-            acc.settings.voxel = std::clamp( set.accurateVoxel, 16.0f, maxVoxel );   // at least two 8-unit cubes a side
-            acc.settings.maxVoxel = maxVoxel;
-            acc.settings.maxAirVoxels = budget;
-            coarseVoxel = PickBakeVoxel( acc, countSeconds );
-        }
+        const uint64_t budget = std::max<uint64_t>( set.adaptive ? 1000000 : 1, set.maxAirVoxels );
+        const float fineWanted = plan.fineWanted, maxVoxel = std::max( 16.0f, set.maxVoxel );
+        float coarseVoxel = plan.coarse;
         if ( cancelled() ) { error = "cancelled"; return false; }
 
         // 2. The coarse pass, over the whole map: the open air, and where the roofs are. If the count was
@@ -1016,7 +1060,7 @@ namespace pbs::soundmap
         bool partsMade = false;
         auto coveredParts = [ & ]() -> const std::vector<CoveredPart>& { if ( !partsMade ) { parts = CoveredParts( covered ); partsMade = true; } return parts; };
         std::vector<char> dropped;
-        AdaptiveSizes sizes = PickZoneSizes( coarseVoxel, fineWanted, budget, double( zoneAirAll ), coarseVoxel, coveredCells, coveredParts, dropped );
+        AdaptiveSizes sizes = PickZoneSizes( coarseVoxel, fineWanted, plan.fineBudget, double( zoneAirAll ), coarseVoxel, coveredCells, coveredParts, dropped, plan.finest );
         ZoneMask giants;   // the covered cells of giant parts left coarse
         if ( !dropped.empty() )
         {
@@ -1070,14 +1114,15 @@ namespace pbs::soundmap
             opt.extended = &extended;
             opt.rays = false;
             opt.doors = false;
-            if ( BakePass( pass, sizes.fine, opt, fine, error ) ) { fineDone = true; break; }
+            if ( BakePass( pass, sizes.fine, opt, fine, error ) ) { fineDone = zoned = true; break; }
             if ( error == "cancelled" ) return false;
             if ( ( error.rfind( "too big", 0 ) != 0 && error != "too many rooms" ) || !NextFine( coarseVoxel, sizes ) ) break;   // the open-air bake alone
         }
         error.clear();
         if ( cancelled() ) { error = "cancelled"; return false; }
+        if ( !fineDone && !set.adaptive ) return true;   // Bake makes the whole map at one size instead (PlanZones)
 
-        // 6. The stitch (without zones, or if the zones never fit: the coarse pass is the bake).
+        // 6. The stitch (without zones, or if the zones never fit: Ultra's coarse pass is the bake).
         progress( "stitching", 0.86f );
         if ( fineDone )
         {
@@ -1109,7 +1154,7 @@ namespace pbs::soundmap
             out.stats.indoorRooms += r.indoor ? 1 : 0;
         }
         for ( const Portal& p : out.portals ) out.stats.areaportals += p.areaportal ? 1 : 0;
-        out.stats.phaseSeconds[ 0 ] += countSeconds;   // the counts that picked the open air's size
+        out.stats.phaseSeconds[ 0 ] += plan.countSeconds;   // the counts that picked the open air's size
 
         // 7. Reverb measured with rays, on the whole map (room_rays.h), and the doors.
         if ( in.reverbRays > 0 )
@@ -1126,7 +1171,7 @@ namespace pbs::soundmap
         out.doors = in.doors;
         out.stats.doorways = AddDoorways( out, *in.world );
         out.stats.phaseSeconds[ 7 ] += since( t0 );
-        out.stats.seconds = since( start );
+        out.stats.seconds = since( start ) + plan.countSeconds;
         progress( "done", 1.0f );
         return true;
     }

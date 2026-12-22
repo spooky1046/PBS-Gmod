@@ -2918,6 +2918,7 @@ int main( int argc, char** argv )
     if ( argc == 2 && std::string( argv[ 1 ] ) == "ultra" )
     {
         ultra::TestUltraField();
+        ultra::TestBigMapZones();
         ultra::TestUltraSeams();
         ultra::TestUltraFile();
         ultra::TestUltraSizes();
@@ -2966,6 +2967,7 @@ int main( int argc, char** argv )
         r12acoustics::TestRayReverb();
         r12acoustics::TestDuctWays();
         ultra::TestUltraField();
+        ultra::TestBigMapZones();
         ultra::TestUltraSeams();
         ultra::TestUltraFile();
         ultra::TestUltraSizes();
@@ -3058,6 +3060,7 @@ int main( int argc, char** argv )
     r12acoustics::TestRayReverb();
     r12acoustics::TestDuctWays();
     ultra::TestUltraField();
+    ultra::TestBigMapZones();
     ultra::TestUltraSeams();
     ultra::TestUltraFile();
     ultra::TestUltraSizes();

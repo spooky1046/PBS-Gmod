@@ -2811,7 +2811,7 @@ namespace pbs::soundmap
         return BakeAt( in, voxel, out, error, &options );
     }
 
-    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels, bool zones )
+    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels, bool zones, ZoneCount* count )
     {
         const auto start = std::chrono::steady_clock::now();
         AirEstimate e;
@@ -2834,7 +2834,7 @@ namespace pbs::soundmap
             e.airVoxels = uint64_t( double( air.size() ) * 8.0 * kCoarseToFine );
             // Ultra's zones (round 13, adaptive.h): the covered air (a solid right above its run of
             // air), grown by the zone margin, as the bake makes them from its coarse pass.
-            if ( zones && e.complete && e.error.empty() && !air.empty() )
+            if ( ( zones || count ) && e.complete && e.error.empty() && !air.empty() )
             {
                 ZoneMask covered;
                 covered.Allocate( 1, g.nx, g.ny, g.nz );
@@ -2866,6 +2866,14 @@ namespace pbs::soundmap
                     return inZones;
                 };
                 uint64_t inZones = zoneAir( covered );
+                if ( count )
+                {
+                    count->cell = g.voxel;
+                    count->air = double( air.size() );
+                    count->zoneAir = double( inZones );
+                    count->coveredCells = coveredOnly.Count();
+                    count->parts = CoveredParts( coveredOnly );
+                }
                 // As the bake (adaptive.cpp BakeAdaptive): the open air at Accurate's size (from this
                 // count), the zones' size at it, and, when they fit only without them, their giant parts
                 // left coarse (adaptive.h PickZoneSizes).
@@ -2925,6 +2933,16 @@ namespace pbs::soundmap
         const float maxVoxel = std::max( 4.0f, in.settings.maxVoxel );
         double estimateSeconds = 0.0;
         float voxel = PickBakeVoxel( in, estimateSeconds );
+        // Too big for the size asked: small cubes in and round buildings all the same (beta12, adaptive.h).
+        ZonePlan plan;
+        if ( in.settings.bigMapZones && voxel > kZonesAbove * in.settings.voxel && PlanZones( in, voxel, plan ) )
+        {
+            plan.countSeconds += estimateSeconds;
+            bool zoned = false;
+            if ( BakeZones( in, plan, out, error, zoned ) && zoned ) return true;
+            if ( error == "cancelled" ) return false;
+            estimateSeconds = 0.0;   // the zones didn't fit after all: the whole map at one size
+        }
         for ( ;; )
         {
             out = SoundMap{};

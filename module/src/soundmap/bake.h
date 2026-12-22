@@ -112,6 +112,9 @@ namespace pbs::soundmap
         // air is baked as Accurate bakes the map (accurateVoxel asked, coarser where maxAirVoxels needs
         // it: never coarser than Accurate's), and the two are stitched where zones end.
         bool adaptive = false;
+        // Not Ultra, but the map is too big for `voxel`: small cubes in and round buildings, coarser ones
+        // in the open air, no more in all (beta12, adaptive.h PlanZones). false: one size, as before.
+        bool bigMapZones = true;
         float zoneMarginUnits = 96.0f;       // a zone: covered air grown by this much
         float accurateVoxel = 16.0f;         // Accurate's cube size asked (cl_soundmap.lua LEVELS[ 2 ])
     };
@@ -171,5 +174,5 @@ namespace pbs::soundmap
         // zoneMarginUnits), counted the same way.
         uint64_t zoneAirVoxels = 0;
     };
-    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels = 0, bool zones = false );
+    AirEstimate EstimateAir( const BakeInput& in, float voxel, uint64_t maxCoarseVoxels = 0, bool zones = false, struct ZoneCount* count = nullptr );
 }

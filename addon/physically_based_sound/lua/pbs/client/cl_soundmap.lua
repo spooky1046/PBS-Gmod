@@ -348,10 +348,18 @@ function SoundMap.LevelEstimate( q )
 	-- Too much air: the bake takes larger cubes, as many as fit (bake.cpp picks them from its own count).
 	local v = BakeVoxel( L, airAt, cap )
 	local air = airAt( v )
-	local seconds = R.baseSeconds + air * R.secondsPerAir + ( L.rays > 0 and R.raySeconds * L.rays / 2000 or 0 )
 	local bytes = BaseBytes() + air * R.bytesPerAir
+	-- ... and since beta12 cubes half that size in and round buildings, in a pass of their own, unless
+	-- the map is mostly buildings (adaptive.cpp PlanZones): the same memory, a little more time.
+	local fine
+	if ( v > L.voxel * 1.1 and e.zoneAir and e.zoneAir > 0 ) then
+		local function zonesAt( c ) return e.zoneAir * ( e.voxel / ( c / 2 ) ) ^ 3 * ZONE_SLACK end
+		local most = math.max( v, math.min( 64, 2 * L.voxel ) )
+		if ( airAt( most ) + zonesAt( most ) <= cap ) then fine, air = v / 2, math.min( cap, air + zonesAt( v ) ) end
+	end
+	local seconds = R.baseSeconds + air * R.secondsPerAir + ( L.rays > 0 and R.raySeconds * L.rays / 2000 or 0 )
 	local warn = free and ( bytes > free and "red" or bytes > free * 0.5 and "orange" ) or nil
-	return { voxel = v, air = air, seconds = seconds, bytes = bytes, warn = warn, coarser = v > L.voxel + 0.5 }
+	return { voxel = fine or v, coarseVoxel = fine and v, air = air, seconds = seconds, bytes = bytes, warn = warn, coarser = v > L.voxel + 0.5 }
 end
 
 local function Duration( s )
@@ -373,7 +381,7 @@ function SoundMap.EstimateText( q )
 	if ( SoundMap.estimate.failed ) then return L.name .. ": no estimate (" .. tostring( SoundMap.estimate.failed ) .. ")", nil end
 	local e = SoundMap.LevelEstimate( q )
 	local text = string.format( "%s: about %s, %s of memory", L.name, Duration( e.seconds ), Size( e.bytes ) )
-	if ( e.coarseVoxel ) then text = text .. string.format( " (%d-unit cubes in and round buildings, %d in the open air)", math.Round( e.voxel ), math.Round( e.coarseVoxel ) )
+	if ( e.coarseVoxel ) then text = text .. string.format( " (about %d-unit cubes in and round buildings, %d in the open air)", math.Round( e.voxel ), math.Round( e.coarseVoxel ) )
 	elseif ( e.coarser ) then text = text .. string.format( " (map too big: %d-unit cubes)", math.Round( e.voxel ) ) end
 	if ( e.warn == "red" ) then text = text .. ": more than is free now"
 	elseif ( e.warn == "orange" ) then text = text .. ": over half of the free memory" end
