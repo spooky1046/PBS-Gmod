@@ -78,6 +78,7 @@ namespace pbs
             bool estimateDone = false;
             uint64_t estimateAir = 0;
             uint64_t estimateZoneAir = 0;  // of it in Ultra's zones (round 13)
+            uint64_t estimateLoaded = 0;   // the map as the baker reads it, bytes (0: counted in the game)
             float estimateVoxel = 0.0f;
             double estimateSeconds = 0.0;
             std::string estimateError;
@@ -327,6 +328,7 @@ namespace pbs
             job->record.voxelAsked = input.settings.voxel;
             if ( g_source.mapSeeds )
                 for ( const Vec3& seed : g_source.mapSeeds() ) input.seeds.push_back( seed );
+            if ( g_source.teleports ) input.teleports = g_source.teleports();
             if ( g_source.skyCameras ) input.skyCameras = g_source.skyCameras();
             if ( g_source.areaPortals ) input.areaPortals = g_source.areaPortals();
             if ( input.seeds.empty() ) { LUA->PushBool( false ); LUA->PushString( "no seeds" ); return 2; }
@@ -614,6 +616,7 @@ namespace pbs
             }
             if ( g_source.mapSeeds )
                 for ( const Vec3& seed : g_source.mapSeeds() ) job->input.seeds.push_back( seed );
+            if ( g_source.teleports ) job->input.teleports = g_source.teleports();
             if ( g_source.skyCameras ) job->input.skyCameras = g_source.skyCameras();
             if ( job->input.seeds.empty() ) { LUA->PushBool( false ); LUA->PushString( "no seeds" ); return 2; }
             job->key = KeyFor( *world );
@@ -629,7 +632,7 @@ namespace pbs
                 SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
                 const auto t0 = std::chrono::steady_clock::now();
                 job->input.world = world.get();
-                uint64_t air = 0, zoneAir = 0;
+                uint64_t air = 0, zoneAir = 0, loaded = 0;
                 float voxel = 0.0f;
                 std::string error;
                 bool ok = false, done = false;
@@ -647,6 +650,7 @@ namespace pbs
                             ok = result == soundmap::BakerResult::Done && last.step == "done";
                             air = last.airVoxels;
                             zoneAir = last.zoneAirVoxels;
+                            loaded = last.loadedBytes;
                             voxel = last.voxel;
                             if ( !ok && error.empty() ) error = result == soundmap::BakerResult::Cancelled ? "cancelled" : "the estimate failed";
                         }
@@ -663,6 +667,7 @@ namespace pbs
                 std::lock_guard<std::mutex> lock( g_sm.mutex );
                 g_sm.estimateAir = ok ? air : 0;
                 g_sm.estimateZoneAir = ok ? zoneAir : 0;
+                g_sm.estimateLoaded = ok ? loaded : 0;
                 g_sm.estimateVoxel = ok ? voxel : 0.0f;
                 g_sm.estimateSeconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
                 g_sm.estimateError = ok ? "" : error;
@@ -680,6 +685,7 @@ namespace pbs
             LUA->CreateTable();
             LUA->PushNumber( double( g_sm.estimateAir ) ); LUA->SetField( -2, "air" );
             LUA->PushNumber( double( g_sm.estimateZoneAir ) ); LUA->SetField( -2, "zoneAir" );
+            if ( g_sm.estimateLoaded > 0 ) { LUA->PushNumber( double( g_sm.estimateLoaded ) ); LUA->SetField( -2, "loaded" ); }   // the map in the baker, bytes
             LUA->PushNumber( g_sm.estimateVoxel ); LUA->SetField( -2, "voxel" );
             LUA->PushNumber( g_sm.estimateSeconds ); LUA->SetField( -2, "seconds" );
             if ( !g_sm.estimateError.empty() ) { LUA->PushString( g_sm.estimateError.c_str() ); LUA->SetField( -2, "error" ); }

@@ -1007,6 +1007,12 @@ namespace pbs
                 }
             return seeds;
         };
+        source.teleports = []()
+        {
+            std::vector<Vec3> at;
+            if ( g_map.bsp ) for ( const Vec3& p : g_map.bsp->teleports ) at.push_back( p + Vec3{ 0, 0, 16 } );
+            return at;
+        };
         source.skyCameras = []() { return g_map.bsp ? g_map.bsp->skyCameras : std::vector<Vec3>{}; };
         source.areaPortals = []() { return g_map.bsp ? g_map.bsp->areaPortals : std::vector<geo::AreaPortal>{}; };
         source.onChange = []( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built )

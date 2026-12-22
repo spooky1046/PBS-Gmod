@@ -25,6 +25,7 @@ namespace pbs
         std::function<std::wstring( const char* )> dataFolder;      // data/pbs/<sub>/ with a trailing slash
         std::function<uint64_t( const geo::World& )> checksum;
         std::function<std::vector<Vec3>()> mapSeeds;                 // places people can be, from the map file (spawn points, static props, brush entities)
+        std::function<std::vector<Vec3>()> teleports;                // where the map teleports people to (beta9)
         std::function<std::vector<Vec3>()> skyCameras;               // the 3D skybox's camera(s), from the map file
         std::function<std::vector<geo::AreaPortal>()> areaPortals;   // the map's own areaportals (round 12, A3), from the map file
         // The sound map in use changed (null: none): hand it to the engine, with its Propagator built

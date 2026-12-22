@@ -424,6 +424,23 @@ namespace bakeprocess
         const double off = real.stats.airVoxels ? guess / double( real.stats.airVoxels ) - 1.0 : 1.0;
         Check( ok && std::fabs( off ) < 0.25, Fmt( "counted at %.0f units in %.3f s: %.0f air cubes at 24 expected, %llu baked (%+.0f %%)", counted, took, guess,
                                                (unsigned long long)real.stats.airVoxels, off * 100.0 ) );
+
+        // The same count in the baker, which also says how much memory the map takes there: the memory
+        // shown before a bake starts from it (beta9; a fixed 64 MB was far too much on small maps).
+        const std::wstring exe = ExeDir() + L"pbs_baker.exe";
+        if ( GetFileAttributesW( exe.c_str() ) == INVALID_FILE_ATTRIBUTES ) return;   // TestBaker says so
+        const std::wstring dir = Scratch(), jobPath = dir + L"count.job", statusPath = dir + L"count.status";
+        BakeJob job;
+        job.estimate = true;
+        job.input = in;
+        job.key = SoundMapKey( 1 );
+        std::atomic<bool> cancel{ false };
+        BakeProcessStatus last;
+        const bool ran = WriteBakeJob( jobPath, job, error ) && RunBaker( exe, jobPath, L"-", statusPath, cancel, nullptr, last, error ) == BakerResult::Done;
+        Check( ran && last.airVoxels == air && last.loadedBytes > 500000 && last.loadedBytes <= last.peakBytes,
+               Fmt( "the baker counts the same air and says what the map takes in it: %.1f MB (its peak %.1f MB)", double( last.loadedBytes ) / 1e6, double( last.peakBytes ) / 1e6 ) );
+        DeleteFileW( jobPath.c_str() );
+        DeleteFileW( statusPath.c_str() );
     }
 
     //
@@ -466,6 +483,7 @@ namespace bakeprocess
         in.materials = materials;
         in.seeds = seeds;
         for ( const Vec3& p : bsp.spawnPoints ) in.people.push_back( p + Vec3{ 0, 0, 40 } );
+        for ( const Vec3& p : bsp.teleports ) in.teleports.push_back( p + Vec3{ 0, 0, 16 } );
         in.skyCameras = bsp.skyCameras;
         in.settings.voxel = voxel;
         in.settings.maxAirVoxels = 200000000;

@@ -599,6 +599,7 @@ namespace pbs::soundmap
                                 }
                 };
                 for ( const Vec3& p : in.people ) seededAt( p, linked );
+                for ( const Vec3& p : in.teleports ) seededAt( p, linked );
                 for ( const Vec3& p : in.seeds ) seededAt( p, seeded );
                 for ( size_t a = 0; a < nF; a++ ) pocket[ a ] = !linked[ a ] && ( !seeded[ a ] || fine.regions[ a ].volume < kPocketSeedM3 );
             }

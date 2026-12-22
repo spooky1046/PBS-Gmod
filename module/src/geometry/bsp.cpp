@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace pbs::geo
@@ -95,7 +96,7 @@ namespace pbs::geo
         }
 
         // The entity lump: { "key" "value" ... } blocks. Brush entities are kept, and the
-        // positions of the sky camera and the spawn points.
+        // positions of the sky camera, the spawn points and the teleport destinations.
         void ParseEntities( const LumpData& lump, std::vector<BrushEntity>& out, Bsp& bsp )
         {
             const char* p = reinterpret_cast<const char*>( lump.bytes.data() );
@@ -116,6 +117,9 @@ namespace pbs::geo
             // Round 12: whom the map's outputs turn on and off ("target,input,param,delay,times",
             // fields split by commas or, in newer maps, ESC), lower case; a name may end in '*'.
             std::vector<std::string> toggles;
+            // Beta9: the names trigger_teleport sends people to, and where every named entity is.
+            std::vector<std::string> teleportTargets;
+            std::unordered_map<std::string, Vec3> places;
             auto output = [ & ]( std::string_view v )
             {
                 const char sep = v.find( '\x1b' ) != std::string_view::npos ? '\x1b' : ',';
@@ -132,7 +136,7 @@ namespace pbs::geo
                 if ( p >= end ) break;
                 p++;
                 BrushEntity e;
-                bool brush = false;
+                bool brush = false, placed = false;
                 int portalNumber = -1;
                 std::string_view target;
                 std::string_view key, value;
@@ -144,7 +148,7 @@ namespace pbs::geo
                     if ( !readQuoted( key ) || !readQuoted( value ) ) break;
                     if ( key == "classname" ) e.classname = value;
                     else if ( key == "targetname" ) e.targetname = value;
-                    else if ( key == "origin" ) e.origin = ToVec( value );
+                    else if ( key == "origin" ) { e.origin = ToVec( value ); placed = true; }
                     else if ( key == "angles" ) e.angles = ToVec( value );
                     else if ( SameNoCase( key, "solidity" ) ) e.solidity = ToInt( value );   // Hammer writes "Solidity"
                     else if ( key == "portalnumber" ) portalNumber = ToInt( value );
@@ -167,8 +171,17 @@ namespace pbs::geo
                     a.target = std::string( target );
                     bsp.areaPortals.push_back( std::move( a ) );
                 }
+                else if ( e.classname == "trigger_teleport" && !target.empty() ) teleportTargets.push_back( Lower( target ) );
+                // point_teleport brings its target to itself.
+                else if ( placed && ( e.classname == "info_teleport_destination" || e.classname == "point_teleport" ) ) bsp.teleports.push_back( e.origin );
+                if ( placed && !e.targetname.empty() && e.classname != "info_teleport_destination" ) places.emplace( Lower( e.targetname ), e.origin );
                 if ( brush && e.model > 0 ) out.push_back( std::move( e ) );
             }
+            // A trigger_teleport may name any entity (granny_house_remake: info_targets).
+            std::sort( teleportTargets.begin(), teleportTargets.end() );
+            teleportTargets.erase( std::unique( teleportTargets.begin(), teleportTargets.end() ), teleportTargets.end() );
+            for ( const std::string& t : teleportTargets )
+                if ( const auto at = places.find( t ); at != places.end() ) bsp.teleports.push_back( at->second );
             if ( toggles.empty() ) return;
             std::sort( toggles.begin(), toggles.end() );
             toggles.erase( std::unique( toggles.begin(), toggles.end() ), toggles.end() );

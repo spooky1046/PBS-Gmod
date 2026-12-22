@@ -21,6 +21,7 @@
 //  - Terrain over a ground brush (TestUltraTerrain): the gap under it is no roofed wing (toska).
 //  - The estimate's constants (TestUltraEstimateRates): cl_soundmap.lua's copies are bake_process.h's (round 14).
 // Map mode (real maps, offline; doors: the map's brush doors in their Hammer pose):
+//   pbs_soundmap_tests ultra <bsp> memory (each level in pbs_baker.exe: the memory shown before against its peak)
 //   pbs_soundmap_tests ultra <bsp> <fast|normal|accurate|preview|ultra|ultra@N|doors|doors12|estimate> [list] (doors: Accurate and Ultra,
 //   the doors only one links; doors12: Accurate and a uniform 12-unit bake; estimate: the estimate job's count and Ultra's sizes
 //   and air predicted from it; ultra@N: Ultra with N as Accurate's size asked; list: the rooms without a doorway too)
@@ -1167,17 +1168,18 @@ namespace ultra
     // to spare: the larger pass's air at bytesPerAir, Ultra's fine pass at fineBytes times that with
     // what it keeps of the coarse pass.
     //
-    double ShownPeakBytes( bool ultra, double air, float counted, double zoneAir, uint64_t budget )
+    double ShownPeakBytes( bool ultra, double air, float counted, double zoneAir, uint64_t budget, double loaded = 0.0, float voxel = 16.0f )
     {
         const BakeRates r;
-        const float c = OpenAirVoxel( 16.0f, budget, AirAt( air, counted, 16.0f ) );
+        const double base = r.baseBytes + ( loaded > 0.0 ? loaded : r.loadedBytes );   // beta9: what the baker holds with this map read
+        const float c = OpenAirVoxel( voxel, budget, AirAt( air, counted, voxel ) );
         const double coarseAir = AirAt( air, counted, c ), coarseBytes = coarseAir * r.bytesPerAir;
-        if ( !ultra ) return r.baseBytes + coarseBytes;
+        if ( !ultra ) return base + coarseBytes;
         const AdaptiveSizes s = PickFineVoxel( c, kUltraFineVoxel, budget, AirAt( zoneAir, counted, c ) );
-        if ( s.scale < 2 ) return r.baseBytes + coarseBytes;
+        if ( s.scale < 2 ) return base + coarseBytes;
         const double fineAir = AirAt( zoneAir, counted, s.fine ) * kZoneFineSlack;
         const double held = r.heldPerAir * coarseAir + r.heldPerZoneAir * AirAt( zoneAir, counted, c );
-        return r.baseBytes + std::max( coarseBytes, fineAir * r.bytesPerAir * r.fineBytes + held );
+        return base + std::max( coarseBytes, fineAir * r.bytesPerAir * r.fineBytes + held );
     }
 
     //
@@ -1207,17 +1209,66 @@ namespace ultra
         const BakeRates r;
         const size_t rates = lua.find( "SoundMap.RATES = {" ), held = lua.find( "local function UltraHeld(" );
         const double bytesPerAir = number( "bytesPerAir", rates ), baseBytes = number( "baseBytes", rates );
+        const double loadedBytes = number( "loadedBytes", rates );
         const double secondsPerAir = number( "secondsPerAir", rates ), baseSeconds = number( "baseSeconds", rates );
         const double fine = number( "local FINE_BYTES", 0 ), slack = number( "local ZONE_SLACK", 0 );
         const double perAir = number( "return", held ), perZone = number( "* coarseAir +", held );
         std::printf( "    %s (%zu bytes): RATES %g B, %g B base, %g s, %g s base; FINE_BYTES %g; UltraHeld %g, %g; ZONE_SLACK %g\n", path.c_str(), lua.size(),
             bytesPerAir, baseBytes, secondsPerAir, baseSeconds, fine, perAir, perZone, slack );
         Check( !lua.empty(), Fmt( "the addon's cl_soundmap.lua is read (%s)", path.c_str() ) );
-        Check( same( bytesPerAir, r.bytesPerAir ) && same( baseBytes, r.baseBytes ) && same( secondsPerAir, r.secondsPerAir ) && same( baseSeconds, r.baseSeconds ),
+        Check( same( bytesPerAir, r.bytesPerAir ) && same( baseBytes, r.baseBytes ) && same( loadedBytes, r.loadedBytes ) && same( secondsPerAir, r.secondsPerAir ) && same( baseSeconds, r.baseSeconds ),
             Fmt( "  SoundMap.RATES is BakeRates (%g B a cube, %g B base, %g s a cube, %g s base)", r.bytesPerAir, r.baseBytes, r.secondsPerAir, r.baseSeconds ) );
         Check( same( fine, r.fineBytes ), Fmt( "  FINE_BYTES is fineBytes (%g)", r.fineBytes ) );
         Check( same( perAir, r.heldPerAir ) && same( perZone, r.heldPerZoneAir ), Fmt( "  UltraHeld is heldPerAir and heldPerZoneAir (%g, %g)", r.heldPerAir, r.heldPerZoneAir ) );
         Check( same( slack, kZoneFineSlack ), Fmt( "  ZONE_SLACK is kZoneFineSlack (%g)", kZoneFineSlack ) );
+    }
+
+    //
+    // The memory shown before a bake against what pbs_baker.exe then peaks at, as in the game: the
+    // estimate and the four levels each in the baker's own process (pbs_soundmap_tests ultra <bsp> memory).
+    //
+    int MemoryMode( const std::string& path, const BakeInput& in )
+    {
+        const std::wstring exe = bakeprocess::ExeDir() + L"pbs_baker.exe", dir = bakeprocess::Scratch();
+        const std::wstring jobPath = dir + L"memory.job", outPath = dir + L"memory.dat", statusPath = dir + L"memory.status";
+        std::atomic<bool> cancel{ false };
+        std::string error;
+        auto run = [ & ]( BakeJob& job, BakeProcessStatus& last )
+        {
+            job.key = SoundMapKey( 1 );
+            const bool ok = WriteBakeJob( jobPath, job, error ) && RunBaker( exe, jobPath, outPath, statusPath, cancel, nullptr, last, error ) == BakerResult::Done && last.step == "done";
+            DeleteFileW( jobPath.c_str() ); DeleteFileW( outPath.c_str() ); DeleteFileW( statusPath.c_str() );
+            if ( !ok ) std::printf( "%s: the baker FAILED: %s\n", path.c_str(), error.c_str() );
+            return ok;
+        };
+        BakeJob count;
+        count.estimate = true;
+        count.input = in;
+        BakeProcessStatus counted;
+        if ( !run( count, counted ) ) return 1;
+        struct Level { const char* name; float voxel; bool gaps; uint64_t maxAir; int rays; bool adaptive; };
+        static const Level levels[] = { { "fast", 32, false, 40000000, 0, false }, { "normal", 24, true, 60000000, 0, false },
+                                        { "accurate", 16, true, 100000000, 2000, false }, { "ultra", 12, true, 100000000, 4000, true } };
+        for ( const Level& l : levels )
+        {
+            BakeJob job;
+            job.input = in;
+            job.input.settings.voxel = l.voxel;
+            job.input.settings.gapRescue = l.gaps;
+            job.input.settings.maxAirVoxels = l.maxAir;
+            job.input.settings.adaptive = l.adaptive;
+            job.input.reverbRays = l.rays;
+            BakeProcessStatus last;
+            if ( !run( job, last ) ) return 1;
+            const double air = double( counted.airVoxels ), zones = double( counted.zoneAirVoxels ), peak = double( std::max<uint64_t>( 1, last.peakBytes ) );
+            const float asked = l.adaptive ? 16.0f : l.voxel;
+            const double before = ShownPeakBytes( l.adaptive, air, counted.voxel, zones, l.maxAir, 0.0, asked );
+            const double shown = ShownPeakBytes( l.adaptive, air, counted.voxel, zones, l.maxAir, double( counted.loadedBytes ), asked );
+            std::printf( "MEMORY %s %s: loaded %.0f MB, air %.1f M at %.1f; if the map's own size weren't known %.0f MB (%+.0f %%), shown %.0f MB (%+.0f %%), peak %.0f MB\n", path.c_str(), l.name,
+                double( counted.loadedBytes ) / 1e6, double( last.airVoxels ) / 1e6, last.voxel, before / 1e6, ( before / peak - 1.0 ) * 100.0, shown / 1e6, ( shown / peak - 1.0 ) * 100.0, peak / 1e6 );
+            std::fflush( stdout );
+        }
+        return 0;
     }
 
     //
@@ -1259,6 +1310,7 @@ namespace ultra
         for ( const auto& e : bsp.brushEntities )
             if ( e.model > 0 && size_t( e.model ) < bsp.models.size() )
                 in.seeds.push_back( ( bsp.models[ size_t( e.model ) ].mins + bsp.models[ size_t( e.model ) ].maxs ) * 0.5f + e.origin );
+        for ( const Vec3& p : bsp.teleports ) in.teleports.push_back( p + Vec3{ 0, 0, 16 } );
         in.skyCameras = bsp.skyCameras;
         in.areaPortals = bsp.areaPortals;
         // The doors sv_doors.lua lists that a BSP shows (brush doors; prop doors come from the game).
@@ -1289,7 +1341,8 @@ namespace ultra
         // on toska, as before Ultra took Accurate's size).
         else if ( level.rfind( "ultra@", 0 ) == 0 ) { set.voxel = 12; set.maxAirVoxels = 100000000; in.reverbRays = 4000; set.adaptive = true; set.accurateVoxel = float( std::atof( level.c_str() + 6 ) ); }
         else if ( level == "estimate" ) { set.voxel = 12; set.maxAirVoxels = 100000000; }
-        else if ( level != "doors" && level != "doors12" ) { std::printf( "level: fast, normal, accurate, preview (beta5 Ultra), ultra, ultra@N, doors, doors12 or estimate\n" ); return 2; }
+        else if ( level == "memory" ) return MemoryMode( path, in );
+        else if ( level != "doors" && level != "doors12" ) { std::printf( "level: fast, normal, accurate, preview (beta5 Ultra), ultra, ultra@N, doors, doors12, memory or estimate\n" ); return 2; }
         // "estimate": the estimate job's count (bake_process.cpp EstimateAirCount, with Ultra's zones) and
         // Ultra's cube sizes and air as cl_soundmap.lua UltraSizes predicts them from it.
         if ( level == "estimate" )

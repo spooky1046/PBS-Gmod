@@ -28,7 +28,7 @@ namespace pbs::soundmap
     // out differently (old bakes keep working until a new one replaces them), kAcousticsVersion when
     // the reverb maths change in a way RecomputeAcoustics follows, kDoorsVersion when door linking
     // changes (linked at every load anyway).
-    inline constexpr uint32_t kBakeVersion = 10;       // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb; 6: func_brush "Solidity" key read, Ultra adaptive cubes; 7: paired narrow door leaves split rooms; 8: Ultra's fine pass runs on maps its brick table used to refuse; 9: narrow doorways and vents the cubes closed or folded away as specks; 10: thin walls and flat terrain between two cubes, no air outside the map)
+    inline constexpr uint32_t kBakeVersion = 11;       // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb; 6: func_brush "Solidity" key read, Ultra adaptive cubes; 7: paired narrow door leaves split rooms; 8: Ultra's fine pass runs on maps its brick table used to refuse; 9: narrow doorways and vents the cubes closed or folded away as specks; 10: thin walls and flat terrain between two cubes, no air outside the map; 11: halls only a teleport reaches)
     inline constexpr uint32_t kAcousticsVersion = 1;
     inline constexpr uint32_t kDoorsVersion = 1;
     // The cache file's settings field for sound maps: fixed at 4 (what beta4 wrote), so every bake
@@ -56,6 +56,7 @@ namespace pbs::soundmap
         std::string step;               // the bake's step; "done" or "failed" at the end
         float progress = 0.0f;
         uint64_t peakBytes = 0;         // the baker's peak memory so far
+        uint64_t loadedBytes = 0;       // what it held once the job and its world were read, before any work
         float voxel = 0.0f;
         uint64_t airVoxels = 0;         // estimate jobs: the air counted
         uint64_t zoneAirVoxels = 0;     // ... of it in Ultra's zones (round 13, adaptive.h)
@@ -80,6 +81,7 @@ namespace pbs::soundmap
 
     // The peak memory (commit) of this process so far.
     uint64_t ProcessPeakBytes();
+    uint64_t ProcessBytes();        // ... and what it holds now
 
     //
     // Estimates (round 12, stage C): time and peak memory of each quality level for this map,
@@ -93,15 +95,17 @@ namespace pbs::soundmap
         // 36-39 s; beta4 in game, a worker with EcoQoS: 1.4-1.7 us), after baseSeconds per map.
         double secondsPerAir = 1.5e-6;
         double bytesPerAir = 32.0;      // peak bytes per air cube (baker's peak commit: 28-43 on four maps)
-        double baseBytes = 64.0e6;      // the world and the job, whatever the air
+        double baseBytes = 20.0e6;      // whatever the map and its air (beta9: seven maps in the baker)
+        double loadedBytes = 44.0e6;    // the map as the baker reads it, when no estimate job said (BakeProcessStatus: 9-35 MB)
         double baseSeconds = 5.0;       // the job, the count, door splits, writing the file
         // Ultra (round 14): its fine pass costs fineBytes times bytesPerAir a cube (its zones' edges cut
         // bricks: 1.16 times the coarse pass's on gm_construct, 1.07 on toska; the larger, as a figure
         // shown too low is the risky one: gm_construct -10 %, toska +13 % against the bake's peak, where
-        // 1.1 had -14 % and +9 %), and keeps the coarse pass meanwhile: heldPerAir bytes a coarse cube of
+        // 1.1 had -14 % and +9 %; beta9: 1.25, as maps of rooms and halls need more, gm_bigmaze and
+        // de_school2 14-17 % over what 1.16 showed, gm_construct_north 8 % under), and keeps the coarse pass meanwhile: heldPerAir bytes a coarse cube of
         // air and heldPerZoneAir a coarse cube of the zones' air (cl_soundmap.lua FINE_BYTES and
         // UltraHeld; TestUltraEstimateRates checks they are the same).
-        double fineBytes = 1.16;
+        double fineBytes = 1.25;
         double heldPerAir = 4.0, heldPerZoneAir = 12.0;
     };
     // Air cubes at `voxel`, from a count at `countedVoxel` (volume scaling; within about 5 % on

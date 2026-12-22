@@ -121,6 +121,10 @@ namespace pbs::soundmap
         // Where people really are: spawn points, players. Seeds also hold static props, and a 3D
         // skybox is full of those (scale models), so only these tell the play area from a skybox.
         std::vector<Vec3> people;
+        // Where the map teleports people to (beta9): their air counts as the people's, so a hall only
+        // a teleport reaches is not left out as unreachable (cinema_unison); but one inside a 3D
+        // skybox doesn't make that the play area.
+        std::vector<Vec3> teleports;
         // The 3D skybox's camera (sky_camera): the sealed space around it (found by a coarse flood)
         // is left out: it is scenery seen from afar, no one can be in it. A box that holds one of
         // `people` (or, with none given, every seed) is the play area, not a skybox, and is never

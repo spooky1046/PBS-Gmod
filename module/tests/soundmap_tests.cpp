@@ -1109,6 +1109,7 @@ namespace
         in.materials = materials;
         in.seeds = seeds;
         for ( const Vec3& p : bsp.spawnPoints ) in.people.push_back( p + Vec3{ 0, 0, 40 } );
+        for ( const Vec3& p : bsp.teleports ) in.teleports.push_back( p + Vec3{ 0, 0, 16 } );
         in.skyCameras = bsp.skyCameras;
         in.settings.voxel = voxel;
         std::string lastStep;
@@ -1693,6 +1694,27 @@ namespace
             cut += geo::UnpackLump( kPackedA, rng() % sizeof( kPackedA ), 1 << 20, c ) ? 1 : 0;
         }
         Check( refused > 0 && cut == 0 && !geo::UnpackLump( kPackedA, sizeof( kPackedA ), 100, c ), Fmt( "damaged, cut off or too big: refused, no crash (%d of 4000 damaged ones)", refused ) );
+    }
+
+    // Beta9: where a map teleports people to, read from its entities.
+    void TestTeleports()
+    {
+        const std::string text =
+            "{\n\"classname\" \"worldspawn\"\n}\n"
+            "{\n\"origin\" \"1 2 3\"\n\"targetname\" \"HallA\"\n\"classname\" \"info_teleport_destination\"\n}\n"
+            "{\n\"origin\" \"4 5 6\"\n\"targetname\" \"Spot\"\n\"classname\" \"info_target\"\n}\n"
+            "{\n\"origin\" \"7 8 9\"\n\"targetname\" \"unused\"\n\"classname\" \"info_target\"\n}\n"
+            "{\n\"model\" \"*1\"\n\"target\" \"spot\"\n\"classname\" \"trigger_teleport\"\n}\n"
+            "{\n\"model\" \"*2\"\n\"target\" \"halla\"\n\"classname\" \"trigger_teleport\"\n}\n"
+            "{\n\"origin\" \"10 11 12\"\n\"target\" \"!player\"\n\"classname\" \"point_teleport\"\n}\n";
+        std::array<geo::LumpData, geo::kNumLumps> lumps;
+        lumps[ 0 ].bytes.assign( text.begin(), text.end() );
+        geo::Bsp bsp;
+        std::string error;
+        const bool ok = geo::ParseBsp( 20, lumps, bsp, error );
+        std::string got;
+        for ( const Vec3& p : bsp.teleports ) got += Fmt( " %.0f", p.x );
+        Check( got == " 1 10 4", Fmt( "teleport destinations: marked ones, named ones and point_teleports, each once (x%s; %s)", got.c_str(), ok ? "read" : error.c_str() ) );
     }
 
     // Beta9: a thin wall, a sheet of terrain and the map's own shell hold the air wherever the cubes
@@ -2408,7 +2430,7 @@ namespace
         {
             // C4: flooded from where people are first. A sealed place only a prop reaches, a third the
             // size of the people's, is left out; a sealed closet with a prop in it is kept.
-            auto bake = []( float share, SoundMap& m )
+            auto bake = []( float share, SoundMap& m, bool teleport = false )
             {
                 Scene s;
                 s.Shell( { 0, 0, 0 }, { 2000, 2000, 300 } );
@@ -2421,6 +2443,7 @@ namespace
                 in.people = { { 1000, 1000, 64 } };
                 in.seeds = { { 1000, 1000, 64 }, { 3600, 600, 64 }, { 100, 3100, 64 } };
                 in.settings.pocketShare = share;
+                if ( teleport ) in.teleports = { { 3600, 600, 16 } };
                 std::string error;
                 return soundmap::Bake( in, m, error );
             };
@@ -2429,6 +2452,9 @@ namespace
             Check( ok && m.RegionAt( { 3600, 600, 64 }, 0 ) < 0 && m.RegionAt( { 100, 3100, 64 }, 0 ) >= 0 && m.stats.pocketsLeftOut == 1 && all.RegionAt( { 3600, 600, 64 }, 0 ) >= 0,
                 Fmt( "a sealed place only a prop reaches, a third of the play area, is left out (%u places, %llu cubes); a closet is kept; with every seed kept: %llu air cubes against %llu",
                      m.stats.pocketsLeftOut, (unsigned long long)m.stats.pocketVoxelsLeftOut, (unsigned long long)all.stats.airVoxels, (unsigned long long)m.stats.airVoxels ) );
+            // Beta9: the same place with a teleport into it is part of the map (cinema_unison's halls).
+            SoundMap t;
+            Check( bake( 0.25f, t, true ) && t.RegionAt( { 3600, 600, 64 }, 0 ) >= 0 && t.stats.pocketsLeftOut == 0, Fmt( "a sealed place the map teleports people into is kept (%u left out)", t.stats.pocketsLeftOut ) );
         }
     }
 
@@ -2832,6 +2858,7 @@ int main( int argc, char** argv )
         TestClosedDoorways();
         TestThinWalls();
         TestPackedLumps();
+        TestTeleports();
         TestBigDoors();
         TestSkybox();
         TestBakeLadder();
@@ -2906,6 +2933,7 @@ int main( int argc, char** argv )
     TestClosedDoorways();
     TestThinWalls();
     TestPackedLumps();
+    TestTeleports();
     TestBigDoors();
     TestSkybox();
     TestBakeLadder();

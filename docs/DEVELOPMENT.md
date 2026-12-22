@@ -72,7 +72,7 @@ known. Anything else is new.
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
 returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 322 checks.
+`pbs_soundmap_tests` 325 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -95,6 +95,7 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |
 | `ultra <bsp> <level> [list]` | Bake a real map at a level: `fast`, `normal`, `accurate`, `preview`, `ultra`, `ultra@N`; or `doors` (Accurate against Ultra, the doors only one links), `doors12`, `estimate` (the estimate job's count and Ultra's predicted sizes). `list` also prints rooms without a doorway. |
+| `ultra <bsp> memory` | Every level in `pbs_baker.exe`, as in the game: the memory shown before the bake against its peak. |
 | `format <bsp> [voxel]` | File layouts, read and write times, grid memory, then a bake in `pbs_baker.exe` with its peak memory against the estimate. |
 | `frametime <bsp> [voxel] [threads]` | A stand-in game's frame times while a map bakes in the game process and in `pbs_baker.exe`. |
 | `handover <bsp> [voxel] [rays]` | How long the game thread is held when a bake or a saved file becomes the map in use. |

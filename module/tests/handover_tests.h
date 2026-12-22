@@ -405,6 +405,7 @@ namespace handover
             job.input.settings.gapRescue = true;
             job.input.reverbRays = rays;
             job.input.doors = doors;
+            for ( const Vec3& p : bsp.teleports ) job.input.teleports.push_back( p + Vec3{ 0, 0, 16 } );
             job.input.skyCameras = bsp.skyCameras;
             job.input.areaPortals = bsp.areaPortals;
             job.key = key;

@@ -17,7 +17,7 @@ namespace pbs::soundmap
     namespace
     {
         constexpr char kJobMagic[ 8 ] = { 'P', 'B', 'S', 'S', 'M', 'A', 'P', '1' };
-        constexpr uint32_t kJobVersion = 2;   // 2: the map's tree (beta9)
+        constexpr uint32_t kJobVersion = 3;   // 2: the map's tree (beta9); 3: teleport destinations
         constexpr uint32_t kJobEnd = 0x21444E45;   // "END!"
 
         // The settings and the record travel as raw bytes: the job only ever goes to the baker of the
@@ -189,6 +189,7 @@ namespace pbs::soundmap
         }
         w.PutArray( in.seeds );
         w.PutArray( in.people );
+        w.PutArray( in.teleports );
         w.PutArray( in.skyCameras );
         w.Put( uint32_t( in.doors.size() ) );
         for ( const Door& d : in.doors )
@@ -297,6 +298,7 @@ namespace pbs::soundmap
         }
         r.GetArray( in.seeds, 10000000 );
         r.GetArray( in.people, 1000000 );
+        r.GetArray( in.teleports, 1000000 );
         r.GetArray( in.skyCameras, 1000 );
         r.Get( n );
         if ( !r.ok || n > 1000000 ) { error = "the bake job is damaged (doors)"; return false; }
@@ -405,8 +407,9 @@ namespace pbs::soundmap
         // A step of several words ("reverb rays", Ultra's "rooms: air") travels with '_' for its spaces.
         std::string step = s.step.empty() ? "starting" : s.step;
         for ( char& c : step ) if ( c == ' ' ) c = '_';
-        const int n = std::snprintf( line, sizeof( line ), "%s %.4f %llu %.3f %llu %llu %s", step.c_str(), s.progress,
-                                     (unsigned long long)s.peakBytes, s.voxel, (unsigned long long)s.airVoxels, (unsigned long long)s.zoneAirVoxels, message.c_str() );
+        const int n = std::snprintf( line, sizeof( line ), "%s %.4f %llu %.3f %llu %llu %llu %s", step.c_str(), s.progress,
+                                     (unsigned long long)s.peakBytes, s.voxel, (unsigned long long)s.airVoxels, (unsigned long long)s.zoneAirVoxels,
+                                     (unsigned long long)s.loadedBytes, message.c_str() );
         return n > 0 && WriteFileAtomic( path, line, size_t( std::min( n, int( sizeof( line ) - 1 ) ) ) );
     }
 
@@ -416,14 +419,15 @@ namespace pbs::soundmap
         if ( !ReadFileAll( path, bytes ) || bytes.empty() || bytes.size() > 4096 ) return false;
         const std::string text( bytes.begin(), bytes.end() );
         char step[ 64 ] = {};
-        unsigned long long peak = 0, air = 0, zone = 0;
+        unsigned long long peak = 0, air = 0, zone = 0, loaded = 0;
         int consumed = 0;
-        if ( std::sscanf( text.c_str(), "%63s %f %llu %f %llu %llu %n", step, &s.progress, &peak, &s.voxel, &air, &zone, &consumed ) < 6 ) return false;
+        if ( std::sscanf( text.c_str(), "%63s %f %llu %f %llu %llu %llu %n", step, &s.progress, &peak, &s.voxel, &air, &zone, &loaded, &consumed ) < 7 ) return false;
         s.step = step;
         for ( char& c : s.step ) if ( c == '_' ) c = ' ';
         s.peakBytes = peak;
         s.airVoxels = air;
         s.zoneAirVoxels = zone;
+        s.loadedBytes = loaded;
         s.message = consumed > 0 && size_t( consumed ) <= text.size() ? text.substr( size_t( consumed ) ) : "";
         return true;
     }
@@ -434,6 +438,14 @@ namespace pbs::soundmap
         pmc.cb = sizeof( pmc );
         if ( !GetProcessMemoryInfo( GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>( &pmc ), sizeof( pmc ) ) ) return 0;
         return uint64_t( pmc.PeakPagefileUsage );
+    }
+
+    uint64_t ProcessBytes()
+    {
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof( pmc );
+        if ( !GetProcessMemoryInfo( GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>( &pmc ), sizeof( pmc ) ) ) return 0;
+        return uint64_t( pmc.PagefileUsage );
     }
 
     void FinishForFile( SoundMap& map, const cache::Key& key, const BakeRecord& record, std::vector<uint8_t>& payload )
@@ -453,6 +465,7 @@ namespace pbs::soundmap
     bool RunBakeJob( const BakeJob& job, const std::wstring& outPath, const std::wstring& statusPath, std::string& error )
     {
         BakeProcessStatus st;
+        st.loadedBytes = ProcessBytes();
         auto last = std::chrono::steady_clock::now() - std::chrono::seconds( 1 );
         auto report = [ & ]( const char* step, float p, bool force )
         {

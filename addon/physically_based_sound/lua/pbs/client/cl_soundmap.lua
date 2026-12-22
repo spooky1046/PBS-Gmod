@@ -32,7 +32,9 @@ SoundMap.LEVELS = {
 -- at 16 and 24, Fazbear's at 16, gm_flatgrass at 32: 28-43 bytes and, at low priority as it runs in
 -- game, about 1.5 us per air cube after some 5 s per map), then from this PC's own bakes
 -- (data/pbs/bake_rates.txt).
-SoundMap.RATES = { secondsPerAir = 1.5e-6, bytesPerAir = 32, baseBytes = 64e6, baseSeconds = 5, raySeconds = 2 }
+-- baseBytes comes on top of the map as the baker reads it: the estimate says how much that is here,
+-- loadedBytes stands in for it until then.
+SoundMap.RATES = { secondsPerAir = 1.5e-6, bytesPerAir = 32, baseBytes = 20e6, loadedBytes = 44e6, baseSeconds = 5, raySeconds = 2 }
 local RATES_FILE = "pbs/bake_rates.txt"
 do
 	local saved = util.JSONToTable( file.Read( RATES_FILE, "DATA" ) or "" )
@@ -97,11 +99,17 @@ function SoundMap.Memory()
 	return PBS.module.SoundMapMemory()
 end
 
+-- The bake's memory before its first cube of air.
+local function BaseBytes()
+	local e, R = SoundMap.estimate, SoundMap.RATES
+	return R.baseBytes + ( e and e.loaded or R.loadedBytes )
+end
+
 -- The most air a level may bake on this PC now: its own cap, and about 3/4 of the free memory.
 local function MaxAir( L, free )
 	local R = SoundMap.RATES
 	local cap = L.maxAir
-	if ( free ) then cap = math.min( cap, math.max( 10e6, ( free * 0.75 - R.baseBytes ) / R.bytesPerAir ) ) end
+	if ( free ) then cap = math.min( cap, math.max( 10e6, ( free * 0.75 - BaseBytes() ) / R.bytesPerAir ) ) end
 	return cap
 end
 
@@ -291,7 +299,8 @@ local ZONE_SLACK = 1.15
 -- air) and the fine pass's seeds (12 bytes a coarse cube of the zones' air), measured as the fine pass
 -- starts: 205 MB on gm_construct (whose fine pass, 62 M cubes, is the larger: 2.8 GB), 213 MB on toska.
 -- The module's tests read these constants and check them against its own (TestUltraEstimateRates).
-local FINE_BYTES = 1.16
+-- Round 15: 1.25, as maps of rooms and halls need more (gm_bigmaze, de_school2).
+local FINE_BYTES = 1.25
 local function UltraHeld( coarseAir, zoneCoarseAir ) return 4 * coarseAir + 12 * zoneCoarseAir end
 function SoundMap.UltraSizes( coarse, zoneAirAt, wanted, cap )
 	local finest = math.min( 16, math.floor( coarse / 8 + 1e-4 ) )
@@ -330,7 +339,7 @@ function SoundMap.LevelEstimate( q )
 		local air = coarseAir + fineAir
 		local seconds = R.baseSeconds + air * R.secondsPerAir + ( L.rays > 0 and R.raySeconds * L.rays / 2000 or 0 )
 		local fineBytes = fineAir > 0 and fineAir * R.bytesPerAir * FINE_BYTES + UltraHeld( coarseAir, e.zoneAir * ( e.voxel / coarse ) ^ 3 ) or 0
-		local bytes = R.baseBytes + math.max( coarseAir * R.bytesPerAir, fineBytes )
+		local bytes = BaseBytes() + math.max( coarseAir * R.bytesPerAir, fineBytes )
 		local warn = free and ( bytes > free and "red" or bytes > free * 0.5 and "orange" ) or nil
 		return { voxel = fine, coarseVoxel = coarse, air = air, seconds = seconds, bytes = bytes, warn = warn, coarser = fine > L.voxel * 1.1 + 0.5 }
 	end
@@ -338,7 +347,7 @@ function SoundMap.LevelEstimate( q )
 	local v = BakeVoxel( L, airAt, cap )
 	local air = airAt( v )
 	local seconds = R.baseSeconds + air * R.secondsPerAir + ( L.rays > 0 and R.raySeconds * L.rays / 2000 or 0 )
-	local bytes = R.baseBytes + air * R.bytesPerAir
+	local bytes = BaseBytes() + air * R.bytesPerAir
 	local warn = free and ( bytes > free and "red" or bytes > free * 0.5 and "orange" ) or nil
 	return { voxel = v, air = air, seconds = seconds, bytes = bytes, warn = warn, coarser = v > L.voxel + 0.5 }
 end
@@ -384,7 +393,7 @@ local function LearnRates( info )
 	end
 	if ( peakAir < 1e6 ) then peakAir, held = info.airVoxels, 0 end
 	R.secondsPerAir = 0.5 * R.secondsPerAir + 0.5 * math.max( 0.1e-6, ( info.seconds - R.baseSeconds ) / info.airVoxels )
-	R.bytesPerAir = 0.5 * R.bytesPerAir + 0.5 * math.max( 1, ( info.processPeakBytes - R.baseBytes - held ) / peakAir )
+	R.bytesPerAir = 0.5 * R.bytesPerAir + 0.5 * math.max( 1, ( info.processPeakBytes - BaseBytes() - held ) / peakAir )
 	file.CreateDir( "pbs" )
 	file.Write( RATES_FILE, util.TableToJSON( { secondsPerAir = R.secondsPerAir, bytesPerAir = R.bytesPerAir } ) )
 end

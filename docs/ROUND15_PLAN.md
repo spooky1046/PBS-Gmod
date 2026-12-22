@@ -16,6 +16,7 @@ All of it passes the offline tests. **None of it has been tried in the game yet.
 | Narrow doorways carry sound at Fast | The bake's cubes closed them | [V] 8 of 8 positions |
 | Thin walls block | A wall thinner than a quarter of a cube vanished when it fell between two cubes. `ph_no1office` baked as one outdoor "room"; it has 15 rooms now | [V] offline, your maps |
 | Rooms no longer sound like outdoors by mistake | Air leaked out of the map. `gm_7eleven_night` baked twice the air it should; `clue` and `cinema_theatron` were mostly emptiness | [V] your maps |
+| Halls you teleport into have a sound map | The bake threw away big closed-off places as unreachable. `cinema_unison` got 54 rooms; it gets 91 now | [V] your maps |
 | `gm_construct_north` gets a sound map | PBS couldn't read compressed maps | [V] same result as a separately unpacked copy |
 | LVS tanks, planes and cars go through walls and rooms | LVS's own sound hook kept its sounds from PBS after the first play | Read in the code [V], in the game [H] |
 | LVS and WAC engines and LVS explosions aren't delayed or pitch-bent twice | Both they and PBS did it | Read in the code [V], in the game [H] |
@@ -38,16 +39,17 @@ its cost shown. Light keeps the new effects off.
 
 ## 3. Baking
 
-I baked 95 of your workshop maps offline. Half of them take under 2 seconds at Fast and about 4
-at Normal; the slowest took 103 seconds [V].
+I baked 97 of your workshop maps offline. Half of them take under 1 second at Fast and about 2
+at Normal; the slowest took 67 seconds [V]. In the game a bake is slower, as it stays out of the
+game's way.
 
 | # | What changes for you | Why |
 |---|---|---|
-| B1 | **A new map works at once.** PBS makes a quick bake by itself while you load in, then improves it in the background. | 74 of 92 maps finish Fast in under 20 seconds [V] |
-| B2 | **Big maps get small cubes where it matters**, near buildings, at every quality level. | About 1 in 5 maps is too big for the cube size you pick, so doorways and rooms get blurred. The worst uses 60-unit cubes instead of 32 [V] |
+| B1 | **A new map works at once.** PBS makes a quick bake by itself while you load in, then improves it in the background. | 86 of 97 maps finish Fast in under 20 seconds [V] |
+| B2 | **Big maps get small cubes where it matters**, near buildings, at every quality level. | At Normal, about 1 in 5 maps is too big for the cube size you pick (1 in 9 at Fast), so doorways and rooms get blurred. The worst uses 64-unit cubes instead of 32 [V] |
 | B3 | **More real doors work**: rows of doors side by side, and doors inside what the bake takes for one room. The door count stops including drawers and boxes. | `cinema_theatron` links 6 of its 11 doors at Normal [V] |
 | B4 | **Areas no one can reach are left out.** | `ph_ratrun_sewers` still bakes a hidden space round its tunnels as outdoors at Normal [V] |
-| B5 | **Right estimates, no hitch.** Memory within 10 %, and the one 0.7 second freeze at the end of a bake found. | Estimates read 4-13 % low [V] |
+| B5 | **Right estimates, no hitch.** Ultra's memory figure within 10 %, and the one 0.7 second freeze at the end of a bake found. | Ultra's figure is up to 18 % low; the other levels are fixed [V] |
 
 ## 4. Mod compatibility
 

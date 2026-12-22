@@ -64,7 +64,8 @@ Details and where to look are in `docs/ROADMAP.md`.
   scene (not yet checked by ear).
 - Some doors don't link to a doorway (mostly cabinets; about 8 real doors on Fazbear's Forgotten),
   so they don't block sound when shut.
-- Bake memory estimates read about 4-13 % low.
+- Bake memory estimates were rebuilt for beta9 (offline: Accurate within 10 %, Ultra within 18 %);
+  not checked in the game yet.
 - One unexplained 669 ms hitch near the end of a bake on gm_mallparking_plus (before beta6's
   loading changes; not seen since, not re-tested).
 - Friends: one friend got "no module" when baking; the cause on their PC is unknown. Voice chat

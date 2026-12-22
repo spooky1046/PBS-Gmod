@@ -105,6 +105,7 @@ namespace pbs::soundmap
                 for ( const auto& s : m_world.solids ) grow( s.mins, s.maxs );
                 for ( const Vec3& v : m_world.terrain.vertices ) grow( v, v );
                 for ( const Vec3& s : in.seeds ) grow( s, s );
+                for ( const Vec3& s : in.teleports ) grow( s, s );
                 if ( lo.x > hi.x ) { lo = { -1024, -1024, -1024 }; hi = { 1024, 1024, 1024 }; }
                 const float pad = 2.0f * voxel;
                 origin = { lo.x - pad, lo.y - pad, lo.z - pad };
@@ -962,9 +963,11 @@ namespace pbs::soundmap
             const bool people = ( !in.people.empty() || zoneSeeded ) && set.pocketShare > 0.0f;
             if ( zoneSeeded ) for ( const auto& c : pass->zoneSeeds ) tryAir( c[ 0 ], c[ 1 ], c[ 2 ] );
             if ( people ) for ( const Vec3& p : in.people ) place( p );
+            if ( people ) for ( const Vec3& p : in.teleports ) place( p );
             if ( air.empty() || !people )
             {
                 for ( const Vec3& s : in.seeds ) place( s );
+                for ( const Vec3& s : in.teleports ) place( s );
                 if ( air.empty() ) { error = "no air around the spawn points"; return false; }
                 if ( const int st = grow( 0, 0 ) ) return fail( st );
             }
