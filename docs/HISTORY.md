@@ -1,6 +1,6 @@
 # History
 
-How PBS got to 2.0.0-beta12, and the lessons that shaped it. Dates are 2026. The detailed plans
+How PBS got to 2.0.0-beta13, and the lessons that shaped it. Dates are 2026. The detailed plans
 and results of each step are in `docs/` (see `docs/README.md`); the commit log has the rest.
 
 ## The start: a plan, then milestones M0 to M5 (October 11-12)
@@ -71,6 +71,7 @@ kept for HRTF.
 | 2.0.0-beta10 | 12-22 | Round 15, first part of the overhaul (`docs/ROUND15_PLAN.md`, `docs/BETA10_NOTES.md`; there was no beta9): early reflections, cars and props blocking sound, Glide's engines through PBS, new maps baking by themselves; LVS and WAC fixes, the A/B key, better bakes (bake version 11). Offline tests only. | 554 offline checks. 97 workshop maps baked offline: Fast median 0.8 s, 86 under 20 s. Early reflections: at most 0.6 ms of a 5.33 ms audio block. |
 | 2.0.0-beta11 | 12-22 | Replaces beta10, whose first bounces could click loudly (Steam Audio's buffers were not cleared). Doors part the room they stand in whatever other way leads round it, rows of doors link, an honest door count (bake version 12; `docs/BETA11_NOTES.md`). Offline tests only. | 559 offline checks. cinema_theatron links 11 of 11 doors (6 before), gm_cloak 100 of 151 (87); bake times unchanged. |
 | 2.0.0-beta12 | 12-22 | Rest of the baking plan (small cubes round buildings on big maps at every level, the emptiness round a map left out, less memory; bake version 13) and add-ons: sounds played straight from a file, Viewfinder's camcorder and the game's player filters, loops taken over once their file is read (`docs/BETA12_NOTES.md`). The Lua checker now finds unknown names. Offline tests only. | 573 offline checks. gm_boreas Normal 34 to 17-unit cubes, 25 to 31 s; de_school2 Ultra 798 to 622 MB. |
+| 2.0.0-beta13 | 12-22 | Sounds at an entity's feet no longer step through the floor to a listener below (an old bug, found while testing the next part); walls and floors carry sound (plan P3, `docs/BETA13_NOTES.md`). Offline tests only. | 585 offline checks. Steps upstairs heard as if there were no floor: 4442 of 5257 places on three real maps before, 17 now. A look at the walls takes 0.2 to 0.4 ms there. |
 
 ## Lessons worth keeping
 

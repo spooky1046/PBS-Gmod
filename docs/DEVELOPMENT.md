@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (beta12): `pbs_tests` 217 checks,
-`pbs_soundmap_tests` 356 checks.
+returns 0 only when nothing failed. In December 2026 (beta13): `pbs_tests` 217 checks,
+`pbs_soundmap_tests` 368 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -93,6 +93,8 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `engine` | Only the engine test that plays through a sound map. |
 | `early` | Only the first bounces off the walls (beta10). |
 | `objects` | Only cars, props and contraptions that block sound (beta10). |
+| `walls` | Only walls and floors that carry sound, and sounds that touch them (beta13). |
+| `walls <bsp> [voxel]` | A real map: what a look at the walls costs, and how many steps on the floors above are in plain hearing. |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |

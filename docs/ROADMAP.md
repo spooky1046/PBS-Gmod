@@ -1,11 +1,11 @@
 # Roadmap
 
-What is open after 2.0.0-beta12 (December 2026) and the plan for what comes next. Each item says
+What is open after 2.0.0-beta13 (December 2026) and the plan for what comes next. Each item says
 what it is, why it matters, where to look and how to tell it is done. Items marked [H] are
 hypotheses that need checking first; the rest were measured or read in the code.
 
 Round 15 (December 2026) is under way: `docs/ROUND15_PLAN.md` is the approved plan. Its steps up to
-beta12 are built and checked offline only. Next is beta13: walls and floors that carry sound (P3),
+beta13 (walls and floors that carry sound, P3) are built and checked offline only. Next is beta14:
 distance you can hear (P4), better reverb (P5), and the rest of the add-ons (C3, C6, C7).
 
 Before starting any of this, read "How a round of work goes" at the end: the owner approves the

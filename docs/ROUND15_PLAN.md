@@ -1,8 +1,8 @@
 # Round 15 plan: the big overhaul (sound physics, baking, mod compatibility)
 
 **Approved on 2026-12-22** ("yes start"), with the recommended answers to questions 2 and 3, and no
-game tests for now. Questions 4 to 7 are still open. Built so far, up to beta12: section 1,
-P1, P2 and B2 to B5 (offline tests only), B1, C1, C2, C4 and C5 (mostly Lua check only).
+game tests for now. Questions 4 to 7 are still open. Built so far, up to beta13: section 1,
+P1 to P3 and B2 to B5 (offline tests only), B1, C1, C2, C4 and C5 (mostly Lua check only).
 
 **[V]** = verified: measured, or read in the code. **[H]** = a guess I still have to prove.
 
@@ -74,7 +74,8 @@ Each step is a zip you can listen to, and the next one starts from what you say 
 2. **beta10**: early reflections (P1), moving things (P2), Glide (C1), quick bake (B1).
 3. **beta11** (out early, 2026-12-22): the click fix for beta10 and the doors (B3).
 4. **beta12**: the rest of baking (B2, B4, B5), direct file sounds (C2), camcorder and loops (C4, C5).
-5. **beta13**: walls and floors (P3), distance (P4), reverb (P5), the rest of the add-ons (C3, C6, C7).
+5. **beta13** (out early, 2026-12-22): walls and floors (P3) and the floor bug found on the way.
+6. **beta14**: distance (P4), reverb (P5), the rest of the add-ons (C3, C6, C7).
 
 Every change gets an offline test. Speed is measured in the game before and after each step.
 

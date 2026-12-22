@@ -187,6 +187,20 @@ the HRTF once for all sounds. Loudness: spreading from 1 m on, times what the ma
 less than 0.3 m of extra way is left out (it would only colour the sound), and from 20 m on the far
 echo takes over. A sound that has ended keeps its voice until its last bounce is out (up to 0.12 s).
 
+### Walls and floors that carry sound (`acoustics/wall_sound.h`, beta13)
+
+With a sound map (`pbs_wall_sound`), the occlusion worker looks round the listener with 128 rays when
+they moved 32 units or four times a second: which room lies behind the wall each ray meets, and what
+the wall (hollow ones included) lets through. For a sound in another room, the rays that end at its
+room give two things (`soundmap::WallSound`, sent along with its ways): the share of that room's
+reverberant field that comes through, with its direction and width, and, when the sound touches the
+floor between, the place on your ceiling right under it. The audio thread adds both as arrivals: the
+first for every sound, the second (its thump, with your room's reverb) only for steps and impacts
+(`SOUND_CONTACT`, set by `Engine.IsContact` and for physics impacts).
+
+A sound's place for the walls is worked out by `ProbePoint` in `occlusion.cpp`: it leaves the floor or
+wall it touches on its own side, never through it.
+
 ### Reverb without a sound map (`acoustics/reflections.h`, `acoustics/far_echo.h`)
 
 On a map with no sound map, Steam Audio's listener-centric reflections give the room reverb.

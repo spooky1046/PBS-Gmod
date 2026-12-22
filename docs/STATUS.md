@@ -1,4 +1,4 @@
-# How good is PBS right now (2.0.0-beta12, December 2026)
+# How good is PBS right now (2.0.0-beta13, December 2026)
 
 An honest picture of where PBS stands, for the owner and for whoever works on it next. Every claim
 says how it is known: **heard** (the owner's own words after listening), **measured** (a test or
@@ -31,7 +31,7 @@ before 2.0**.
 
 | Area | Result | How |
 |---|---|---|
-| Offline tests | 217 + 356 checks pass, Lua check clean (beta12) | `pbs_tests`, `pbs_soundmap_tests`, `tools/luacheck` (2026-12-22) |
+| Offline tests | 217 + 368 checks pass, Lua check clean (beta13) | `pbs_tests`, `pbs_soundmap_tests`, `tools/luacheck` (2026-12-22) |
 | Frame cost | PBS adds 1.4 ms a frame in a busy scene on gm_construct (2.3 ms in round 8; 0.7 cost 35.5 ms on Fazbear's Forgotten against 11.6-13.1 ms for beta1). With `pbs_enable 0` nothing of PBS runs. | `perf` in-game test, beta8 |
 | Starting a sound in another room | 73 microseconds on gm_construct, 36 on gm_boreas (was 2.2 ms and 143 ms) | Round 14 speed-up measurements (commit "2.0.0-beta8") |
 | Bake | gm_construct Accurate 31 s and 970 MB; Ultra 153 s and 2.8 GB; loading a saved bake 0.7 s without a stutter | `soundmap` in-game test, beta8 |
@@ -77,6 +77,8 @@ Details and where to look are in `docs/ROADMAP.md`.
 - Built with nothing but the Lua check so far: new maps baking by themselves and Glide's engines
   through PBS (beta10); sounds played straight from a file, the gamemode's say in a sound and loops
   taken over from the game (beta12). `lastword` and `files` are the in-game tests waiting for them.
+- Until beta13 most steps and shots upstairs ignored the floor between; fixed, checked offline on three
+  real maps, not heard yet. How strong the thump through the ceiling should be is a guess.
 - The strength of the camcorder filters is made from their descriptions, not compared with the game's.
 - Not built yet: a Max preset.
 - Some addons are only partly covered: Nuke Pack 4 (stays vanilla), GWarheads, GMissiles and
