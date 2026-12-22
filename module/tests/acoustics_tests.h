@@ -13,7 +13,7 @@ namespace r12acoustics
     inline double EyringBox( double lx, double ly, double lz, double alpha )
     {
         const double v = lx * ly * lz, s = 2.0 * ( lx * ly + lx * lz + ly * lz );
-        return 0.161 * v / ( -s * std::log( 1.0 - alpha ) + 4.0 * 0.0011 * v );
+        return 0.161 * v / ( -s * std::log( 1.0 - alpha ) + 4.0 * double( kAirEnergyPerMetre[ 1 ] ) * v );
     }
 
     // The bake of a scene with the ray reverb (Scene::Bake has no ray count).
@@ -120,7 +120,7 @@ namespace r12acoustics
             const Vec3 at{ L * 0.5f, L * 0.5f, 64 };
             const bool ok = s.Bake( plain, { at } ) && BakeRays( s, rays, { at }, 2000 );
             const double v = 30.0 * 30 * 3, sf = 900, sw = 4 * 30 * 3, area = 2 * sf + sw, a = ( sf * 0.02 + sf * 0.4 + sw * 0.05 ) / area;
-            const double eyring = 0.161 * v / ( -area * std::log( 1 - a ) + 4 * 0.0011 * v );
+            const double eyring = 0.161 * v / ( -area * std::log( 1 - a ) + 4 * double( kAirEnergyPerMetre[ 1 ] ) * v );
             const int r = ok ? rays.RegionAt( at ) : -1;
             const double ray = r >= 0 ? rays.regions[ size_t( r ) ].reverbTime[ 1 ] : 0.0;
             Check( ok && ray > 1.1 * eyring && ray < 1.9 * eyring, Fmt( "a low garage with an absorbing ceiling rings %.2f s by rays, longer than Eyring's %.2f s", ray, eyring ) );

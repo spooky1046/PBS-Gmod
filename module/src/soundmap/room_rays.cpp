@@ -18,8 +18,6 @@ namespace pbs::soundmap
     namespace
     {
         constexpr float kInf = std::numeric_limits<float>::infinity();
-        // Air absorption, intensity per metre: the same as step 7 (ISO 9613-1, 20 C, 50 %).
-        constexpr float kAirM[ 3 ] = { 0.0003f, 0.0011f, 0.0076f };
         constexpr float kDbPerNeper = 4.3429448f;   // 10 log10(e)
 
         // How a hit behaves: absorption per band, diffuse share, or the sky (the ray ends).
@@ -577,7 +575,7 @@ namespace pbs::soundmap
             for ( int b = 0; b < 3; b++ )
             {
                 const double a = std::clamp( absorbed[ b ] / events, 1e-4, 0.9999 );
-                out.statistics[ b ] = float( std::min( 20.0, 13.8155 / double( kSpeedOfSound ) * double( lbar ) / ( -std::log( 1.0 - a ) + double( kAirM[ b ] ) * double( lbar ) ) ) );
+                out.statistics[ b ] = float( std::min( 20.0, 13.8155 / double( kSpeedOfSound ) * double( lbar ) / ( -std::log( 1.0 - a ) + double( kAirEnergyPerMetre[ b ] ) * double( lbar ) ) ) );
             }
 
             // The decay curve: energy inside per bin (relative to the start), in dB. Its slope is fitted
@@ -609,7 +607,7 @@ namespace pbs::soundmap
                     out.decayFit[ b ] = out.statistics[ b ];
                     continue;
                 }
-                const float rate = -slope + kDbPerNeper * kAirM[ b ];   // dB per metre, with the air
+                const float rate = -slope + kDbPerNeper * kAirEnergyPerMetre[ b ];   // dB per metre, with the air
                 out.decayFit[ b ] = std::min( 20.0f, 60.0f / ( rate * kSpeedOfSound ) );
             }
             out.measured = true;

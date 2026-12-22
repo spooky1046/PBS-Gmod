@@ -73,7 +73,8 @@ namespace pbs::soundmap
             const Region& g = map.regions[ r ];
             for ( int b = 0; b < 3; b++ )
             {
-                const float own = g.surface * g.absorption[ b ] + g.openings;
+                // (The air in it too, as in its ring time: a big hall's highs are gone before they fill it.)
+                const float own = g.surface * g.absorption[ b ] + g.openings + 4.0f * kAirEnergyPerMetre[ b ] * g.volume;
                 m_cellAbsorption[ r * 3 + size_t( b ) ] = std::max( 0.5f, own );
                 if ( g.space >= 0 && size_t( g.space ) < n ) space[ size_t( g.space ) * 3 + size_t( b ) ] += own;
             }

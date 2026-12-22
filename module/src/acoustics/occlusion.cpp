@@ -554,10 +554,11 @@ namespace pbs
         if ( in.generation != generation )
         {
             m_slots[ slot ].valid = false;
-            in.group = group;
+            in.group = 0;
             m_newSource = true;   // a new sound: a pass now, not at the next tick (it may be waiting for it)
             m_cv.notify_all();
         }
+        if ( group >= 0 ) in.group = group;   // it can change: a friend who talks gets into a car
         in.active = true;
         in.generation = generation;
         in.position = position;

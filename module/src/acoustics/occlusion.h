@@ -129,8 +129,8 @@ namespace pbs
         void SetSettings( const OcclusionSettings& settings );
 
         void SetListener( Vec3 ear );
-        // group: what the sound belongs to (see SetShapeObject), taken when a new generation starts.
-        void SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group = 0 );
+        // group: what the sound belongs to (see SetShapeObject). -1: what it was (nothing, for a new generation).
+        void SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group = -1 );
         void ClearSource( uint32_t slot );
 
         // Moving geometry: a brush model of the map (doors, trains) or a set of hulls, placed

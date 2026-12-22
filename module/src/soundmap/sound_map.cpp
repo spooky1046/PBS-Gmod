@@ -1049,7 +1049,24 @@ namespace pbs::soundmap
     //
     bool SoundMap::RecomputeAcoustics( const std::vector<BakedMaterial>& now )
     {
-        if ( materials.empty() || regions.empty() ) return false;
+        if ( regions.empty() ) return false;
+        const bool oldAir = record.acousticsVersion < kAcousticsVersion;
+        if ( oldAir )
+        {
+            // Baked with the old air (kAirEnergyPerMetre). What the air takes adds to how fast a room
+            // dies away, 13.8 / (c T) per metre, so the difference is all there is to add. (Outdoors
+            // the time was then shortened by the sky's share.)
+            constexpr double kOldAir[ 3 ] = { 0.0003, 0.0011, 0.0076 };
+            for ( Region& g : regions )
+            {
+                const double sky = g.outdoor ? ( 1.0 - g.skyFraction ) * ( 1.0 - g.skyFraction ) : 1.0;
+                for ( int b = 0; b < 3; b++ )
+                    if ( g.reverbTime[ b ] > 1e-4f && sky > 1e-4 )
+                        g.reverbTime[ b ] = float( sky / ( sky / double( g.reverbTime[ b ] ) + ( double( kAirEnergyPerMetre[ b ] ) - kOldAir[ b ] ) * double( kSpeedOfSound ) / 13.8155 ) );
+            }
+            record.acousticsVersion = kAcousticsVersion;
+        }
+        if ( materials.empty() ) return oldAir;
         std::vector<std::array<float, 3>> was( materials.size() ), is( materials.size() );
         bool changed = false;
         for ( size_t m = 0; m < materials.size(); m++ )
@@ -1068,7 +1085,7 @@ namespace pbs::soundmap
                     break;
                 }
         }
-        if ( !changed ) return false;
+        if ( !changed ) return oldAir;
 
         // Per space, as the bake sums them (bake.cpp, step 7): air, walls, absorbed faces, sky, openings.
         const size_t n = regions.size();
@@ -1094,7 +1111,6 @@ namespace pbs::soundmap
             }
         }
         // Eyring, with the bake's air absorption and its outdoor scaling.
-        const double airM[ 3 ] = { 0.0003, 0.0011, 0.0076 };
         auto eyring = [ & ]( size_t sp, int band, double absorbed, bool outdoor, float skyFraction )
         {
             const double air0 = std::max( 1e-6, air[ sp ] );
@@ -1106,7 +1122,7 @@ namespace pbs::soundmap
             const double total = surface + openings;
             const double alpha = total > 0.0 ? ( absorbed * faceM2 + openings ) / total : 1.0;
             const double a = std::clamp( alpha, 1e-4, 0.9999 );
-            const double sabins = -total * std::log( 1.0 - a ) + 4.0 * airM[ band ] * volume;
+            const double sabins = -total * std::log( 1.0 - a ) + 4.0 * double( kAirEnergyPerMetre[ band ] ) * volume;
             double rt = sabins > 0.0 ? std::min( 20.0, 0.161 * volume / sabins ) : 0.0;
             if ( outdoor ) rt *= ( 1.0 - skyFraction ) * ( 1.0 - skyFraction );
             return rt;

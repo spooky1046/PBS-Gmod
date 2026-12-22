@@ -300,6 +300,16 @@ namespace bakeprocess
         const float want = ok ? soft.regions[ 0 ].reverbTime[ 1 ] : 0.0f, got = moved.regions.empty() ? 0.0f : moved.regions[ 0 ].reverbTime[ 1 ], was = hard.regions.empty() ? 0.0f : hard.regions[ 0 ].reverbTime[ 1 ];
         Check( ok && changed && !again && std::fabs( got - want ) <= 0.02f * want && std::fabs( moved.regions[ 0 ].absorption[ 1 ] - 0.3f ) < 1e-3f,
                Fmt( "concrete from 0.03 to 0.3 absorption at load: the room rings %.2f s (was %.2f; baked at 0.3: %.2f), a second time changes nothing", got, was, want ) );
+        // One baked before beta14 had the air of 250 Hz, 1 kHz and 4 kHz in it: put right at load.
+        SoundMap old = hard;
+        const float oldAir[ 3 ] = { 0.0003f, 0.0011f, 0.0076f };
+        for ( int b = 0; ok && b < 3; b++ ) old.regions[ 0 ].reverbTime[ b ] = 1.0f / ( 1.0f / hard.regions[ 0 ].reverbTime[ b ] - ( kAirEnergyPerMetre[ b ] - oldAir[ b ] ) * kSpeedOfSound / 13.8155f );
+        old.record.acousticsVersion = 1;
+        const float rang = ok ? old.regions[ 0 ].reverbTime[ 2 ] : 0.0f;
+        const bool righted = old.RecomputeAcoustics( {} ), twice = old.RecomputeAcoustics( {} );
+        float apart = 0.0f;
+        for ( int b = 0; ok && b < 3; b++ ) apart = std::max( apart, std::fabs( old.regions[ 0 ].reverbTime[ b ] / hard.regions[ 0 ].reverbTime[ b ] - 1.0f ) );
+        Check( ok && righted && !twice && apart < 0.001f, Fmt( "a bake from before beta14: its treble rang %.2f s and rings %.2f s now, as in a new bake", rang, ok ? old.regions[ 0 ].reverbTime[ 2 ] : 0.0f ) );
         // A beta4 file has no wall record: nothing to redo.
         SoundMap none = hard;
         none.materials.clear();

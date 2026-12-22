@@ -841,8 +841,8 @@ namespace pbs
             {
                 const double tauC = double( steam[ 1 ] ) / 13.8155, tauF = double( late[ 1 ] ) / 13.8155;
                 const double D = double( std::clamp( settings.transition, 0.1f, duration ) );
-                const double k = std::max( 1e-3, 1.0 / tauC - 1.0 / tauF );
-                feed = float( std::sqrt( kLateCalibration * tauF * k / std::max( 1e-9, std::exp( k * D ) - 1.0 ) ) );
+                const double k = 1.0 / tauC - 1.0 / tauF;   // (below 0: a big hall's air, which the response leaves out)
+                feed = float( std::sqrt( kLateCalibration * tauF * ( std::fabs( k * D ) < 1e-3 ? 1.0 / D : k / std::expm1( k * D ) ) ) );
             }
             // Steam's own parametric tail (10-15 dB too quiet, P6b) gives way to it.
             if ( on ) p.eq[ 0 ] = p.eq[ 1 ] = p.eq[ 2 ] = 1e-4f;
@@ -1005,7 +1005,6 @@ namespace pbs
     {
         constexpr int kRays = 96, kBounces = 16;
         constexpr float kReach = 16384.0f;   // units (~420 m)
-        constexpr float kAir[ 3 ] = { 0.0004f, 0.0011f, 0.01f };   // air absorption, 1/m (energy), per band
         uint32_t seed = 0x9E3779B9u;
         auto random = [ &seed ]() { seed = seed * 1664525u + 1013904223u; return float( seed >> 8 ) / float( 1 << 24 ); };
         double segments = 0.0, absorbed[ 3 ] = { 0.0, 0.0, 0.0 };
@@ -1069,7 +1068,7 @@ namespace pbs
             // A ray escaping (an opening, the sky) is absorbed for good.
             const double alpha = std::min( 0.99, ( absorbed[ k ] + double( escapes ) ) / double( events ) );
             // Eyring, per unit area: T = 0.161 V / (-S ln(1 - a) + 4 m V) = 0.04025 mfp / (-ln(1 - a) + m mfp).
-            eyring[ k ] = float( 0.04025 * double( mfp ) / ( -std::log( 1.0 - alpha ) + double( kAir[ k ] ) * double( mfp ) ) );
+            eyring[ k ] = float( 0.04025 * double( mfp ) / ( -std::log( 1.0 - alpha ) + double( kAirEnergyPerMetre[ k ] ) * double( mfp ) ) );
         }
         return true;
     }
@@ -1079,7 +1078,11 @@ namespace pbs
         for ( int b = 0; b < 3; b++ )
         {
             const float s = std::max( 0.05f, steam[ b ] );
-            out[ b ] = measured && eyring[ b ] > 0.0f ? s * std::clamp( eyring[ b ] / s, 1.0f, 1.7f ) : s;
+            // Steam's rays lose nothing to the air (measured: a 40 x 30 x 12 m hall 7.1 s in every band,
+            // where its treble lasts 1.0 s), so the two are compared without it and it is added after.
+            const float air = kAirEnergyPerMetre[ b ] * kSpeedOfSound / 13.8155f;   // 1/s
+            const float dry = measured && eyring[ b ] > 0.0f ? s * std::clamp( 1.0f / std::max( 0.01f, 1.0f / eyring[ b ] - air ) / s, 1.0f, 1.7f ) : s;
+            out[ b ] = 1.0f / ( 1.0f / dry + air );
         }
     }
 

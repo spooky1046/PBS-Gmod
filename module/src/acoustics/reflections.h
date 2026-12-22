@@ -209,7 +209,8 @@ namespace pbs
         // then Eyring per band. False in the open (most rays escape). Any thread; tests.
         static bool EstimateRoom( const geo::World& world, const std::vector<AcousticMaterial>& materials, Vec3 at, float eyring[ 3 ] );
         // The late tail's reverb time per band from Steam Audio's estimate and the room's Eyring time:
-        // Steam's x the shortfall, held between x1 and x1.7 (64 bounces fall 0-40 % short, reverb_rays.md).
+        // Steam's x the shortfall, held between x1 and x1.7 (64 bounces fall 0-40 % short, reverb_rays.md),
+        // and what the air takes.
         static void LateTimes( const float steam[ 3 ], const float eyring[ 3 ], bool measured, float out[ 3 ] );
 
         // Sends a unit click into the reverb on the audio thread and measures what comes out:

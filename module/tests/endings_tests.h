@@ -29,6 +29,20 @@ namespace endings
         return db;
     }
 
+    // How far a ringing tail falls at window i in 30 ms: three 10 ms windows before it against the three
+    // after. (One window against the next: a tail wobbles by 2 dB there with nothing done to it, since
+    // beta14, as its treble dies away first and what is left is a narrower noise.)
+    inline double Falls( const std::vector<double>& env, size_t i )
+    {
+        double before = 0.0, after = 0.0;
+        for ( size_t k = 0; k < 3; k++ )
+        {
+            before += std::pow( 10.0, env[ std::min( env.size() - 1, i + k ) ] / 10.0 );
+            after += std::pow( 10.0, env[ std::min( env.size() - 1, i + 3 + k ) ] / 10.0 );
+        }
+        return 10.0 * std::log10( std::max( 1e-30, before ) / std::max( 1e-30, after ) );
+    }
+
     // How long a sound is heard: first to last 1 ms window within 60 dB of the loudest.
     inline double HeardMs( const std::vector<float>& st, int rate )
     {
@@ -183,7 +197,7 @@ namespace endings
 
     // P6: Steam Audio's reverb (no sound map) of a closed box room, with PBS's late tail. Returns
     // 50 ms windows re the 50-200 ms level; the room's Eyring time, and PBS's ray estimate of it.
-    inline std::vector<double> SteamTail( Rig& rig, float L, float W, float H, float a, double& eyring, float& estimate, float& late )
+    inline std::vector<double> SteamTail( Rig& rig, float L, float W, float H, float a, double& eyring, double& eyringHigh, float& estimate, float& late, float& lateHigh )
     {
         const float Lu = L / kMetresPerUnit, Wu = W / kMetresPerUnit, Hu = H / kMetresPerUnit, t = 16.0f;
         auto w = std::make_shared<geo::World>();
@@ -207,7 +221,8 @@ namespace endings
         w->maxs = { Lu, Wu, Hu };
         const std::vector<AcousticMaterial> mats = { Concrete( a ) };
         const double V = double( L ) * W * H, S = 2.0 * ( double( L ) * W + double( L ) * H + double( W ) * H );
-        eyring = 0.161 * V / ( -S * std::log( 1.0 - a ) + 4.0 * 0.0011 * V );
+        eyring = 0.161 * V / ( -S * std::log( 1.0 - a ) + 4.0 * double( pbs::kAirEnergyPerMetre[ 1 ] ) * V );
+        eyringHigh = 0.161 * V / ( -S * std::log( 1.0 - a ) + 4.0 * double( pbs::kAirEnergyPerMetre[ 2 ] ) * V );
         ListenerState lis;
         lis.position = { L * 0.43f / kMetresPerUnit, W * 0.55f / kMetresPerUnit, std::min( 1.7f, H * 0.6f ) / kMetresPerUnit };
         float room[ 3 ] = {};
@@ -226,6 +241,7 @@ namespace endings
         float rt[ 3 ] = {};
         if ( !refl.SimulateNow( w, mats, lis, rt, error ) ) { refl.Shutdown(); return {}; }
         late = refl.Stats().lateTimes[ 1 ];
+        lateHigh = refl.Stats().lateTimes[ 2 ];
         std::vector<float> send( 256, 0.0f ), outL( 256 ), outR( 256 ), all;
         for ( int b = 0; b < int( 4.0f * float( rig.rate ) ) / 256; b++ )
         {
@@ -238,6 +254,19 @@ namespace endings
             for ( int i = 0; i < 256; i++ ) { all.push_back( outL[ size_t( i ) ] ); all.push_back( outR[ size_t( i ) ] ); }
         }
         refl.Shutdown();
+        // In the middle band, whose times these are (a click has as much treble as anything, which the
+        // air takes first, and bass, which rings longest).
+        const float w0 = 6.2831853f * 2500.0f / float( rig.rate ), alpha = std::sin( w0 ) / 2.8f, a0 = 1.0f + alpha;
+        for ( size_t ch = 0; ch < 2; ch++ )
+        {
+            float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+            for ( size_t i = ch; i < all.size(); i += 2 )
+            {
+                const float x = all[ i ], y = ( alpha * ( x - x2 ) + 2.0f * std::cos( w0 ) * y1 - ( 1.0f - alpha ) * y2 ) / a0;
+                x2 = x1; x1 = x; y2 = y1; y1 = y;
+                all[ i ] = y;
+            }
+        }
         auto env = Envelope( all, rig.rate / 20 );   // 50 ms windows
         double ref = -300;
         for ( size_t i = 1; i < std::min<size_t>( env.size(), 4 ); i++ ) ref = std::max( ref, env[ i ] );
@@ -389,7 +418,7 @@ namespace endings
         }
         const auto env = Envelope( all, rig.rate / 100 );
         biggestDrop = 0.0;
-        for ( size_t i = enter; i + 1 < std::min( env.size(), enter + 40 ); i++ ) biggestDrop = std::max( biggestDrop, env[ i ] - env[ i + 1 ] );
+        for ( size_t i = enter; i + 6 < std::min( env.size(), enter + 40 ); i++ ) biggestDrop = std::max( biggestDrop, Falls( env, i ) );
         rig.engine.SetSoundMap( nullptr );
         rig.Render( 0.1f );
     }
@@ -471,9 +500,9 @@ static void TestEndings()
         };
         for ( const Room& room : rooms )
         {
-            double eyring = 0.0;
-            float estimate = 0.0f, late = 0.0f;
-            const auto env = endings::SteamTail( rig, room.L, room.W, room.H, room.a, eyring, estimate, late );
+            double eyring = 0.0, eyringHigh = 0.0;
+            float estimate = 0.0f, late = 0.0f, lateHigh = 0.0f;
+            const auto env = endings::SteamTail( rig, room.L, room.W, room.H, room.a, eyring, eyringHigh, estimate, late, lateHigh );
             if ( env.empty() ) { Check( false, std::string( "P6: Steam Audio runs for the " ) + room.name ); continue; }
             // Biggest 50 ms drop from 0.1 s on while above -60 dB; the tail's decay from 0.5 s to
             // -50 dB (or 3.8 s), as a T60 by a least-squares line.
@@ -496,6 +525,7 @@ static void TestEndings()
             Check( std::fabs( double( estimate ) / eyring - 1.0 ) < 0.15, Fmt( "P6: PBS's ray walk finds the room's Eyring time within 15 %% (%.2f s vs %.2f s)", double( estimate ), eyring ) );
             Check( drop <= 6.0, std::string( "P6 " ) + room.name + Fmt( ": no drop over 6 dB in 50 ms (biggest %.1f dB at %.2f s; was a cliff of 50+ dB)", drop, ( double( dropAt ) + 1.0 ) * 0.05 ) );
             Check( std::fabs( t60 / eyring - 1.0 ) <= 0.2, std::string( "P6 " ) + room.name + Fmt( ": the tail decays within 20 %% of Eyring (T60 %.2f s vs %.2f s)", t60, eyring ) );
+            Check( std::fabs( double( lateHigh ) / eyringHigh - 1.0 ) <= 0.2, std::string( "P6 " ) + room.name + Fmt( ": its treble dies with the air (%.2f s, Eyring %.2f s)", double( lateHigh ), eyringHigh ) );
         }
     }
 
@@ -508,17 +538,18 @@ static void TestEndings()
         else
         {
             double biggest = 0.0;
-            for ( size_t i = crossTest; i + 1 < std::min( test.size(), crossTest + 60 ); i++ ) biggest = std::max( biggest, test[ i ] - test[ i + 1 ] - std::max( 0.0, control[ std::min( control.size() - 1, crossControl + ( i - crossTest ) ) ] - control[ std::min( control.size() - 1, crossControl + ( i - crossTest ) + 1 ) ] ) );
+            for ( size_t i = 0; crossTest + i + 6 < std::min( test.size(), crossTest + 60 ); i++ )
+                biggest = std::max( biggest, endings::Falls( test, crossTest + i ) - std::max( 0.0, endings::Falls( control, crossControl + i ) ) );
             const size_t at = 60;
             const double fromDoor = test[ std::min( test.size() - 1, crossTest + at ) ] - control[ std::min( control.size() - 1, crossControl + at ) ];
-            Check( biggest <= 2.0, Fmt( "F6: walking out of a ringing room, its tail never drops faster than 2 dB in 10 ms beyond its own decay (%.1f dB)", biggest ) );
+            Check( biggest <= 2.0, Fmt( "F6: walking out of a ringing room, its tail never drops by more than 2 dB at once beyond its own decay (%.1f dB)", biggest ) );
             Check( fromDoor < -6.0, Fmt( "F6: ... 0.6 s on it is heard from the doorway behind you, %.1f dB under staying in it", fromDoor ) );
         }
         int most = 0;
         double drop = 0.0;
         endings::TakeRingingBus( rig, burst, most, drop );
         Check( most >= 6, Fmt( "F6: a 7th room takes a ringing reverb: its tail rings on in a retiring bus (%.0f reverbs ringing; 5 before)", double( most ) ) );
-        Check( drop <= 1.5, Fmt( "F6: ... with no step (biggest 10 ms drop %.1f dB)", drop ) );
+        Check( drop <= 2.5, Fmt( "F6: ... with no step (it falls by at most %.1f dB at once, 0.9 of it its own decay)", drop ) );
     }
     rig.engine.Shutdown();
 }

@@ -2705,9 +2705,7 @@ namespace pbs::soundmap
                 spOpen[ size_t( sp ) ] += roomOpen[ room ];
                 for ( int band = 0; band < 3; band++ ) spAbsorbed[ size_t( sp ) * 3 + size_t( band ) ] += roomAbsorbed[ size_t( room ) * 3 + size_t( band ) ];
             }
-            // Air absorption, intensity per metre (ISO 9613-1 at 20 C and 50 % humidity, roughly
-            // 250 Hz, 1 kHz, 4 kHz): 0.0003, 0.0011, 0.0076 (4m in Sabine's formula).
-            const float airM[ 3 ] = { 0.0003f, 0.0011f, 0.0076f };
+            out.record.acousticsVersion = kAcousticsVersion;
             // Each space's acoustics (Eyring over the whole space), shared by all its cells.
             std::vector<float> spReverb( size_t( spaceCount ) * 3, 0 );
             std::vector<float> spMfp( spaceCount, 0 ), spSkyFrac( spaceCount, 0 );
@@ -2729,7 +2727,7 @@ namespace pbs::soundmap
                 {
                     const double alpha = total > 0.0 ? ( spAbsorbed[ size_t( sp ) * 3 + size_t( band ) ] * faceM2 + openings ) / total : 1.0;
                     const double a = std::clamp( alpha, 1e-4, 0.9999 );
-                    const double sabins = -total * std::log( 1.0 - a ) + 4.0 * double( airM[ band ] ) * volume;
+                    const double sabins = -total * std::log( 1.0 - a ) + 4.0 * double( kAirEnergyPerMetre[ band ] ) * volume;
                     float rt = sabins > 0.0 ? float( std::min( 20.0, 0.161 * volume / sabins ) ) : 0.0f;
                     if ( spOutdoor[ sp ] ) rt *= ( 1.0f - skyFrac ) * ( 1.0f - skyFrac );
                     spReverb[ size_t( sp ) * 3 + size_t( band ) ] = rt;

@@ -24,6 +24,9 @@
 
 namespace pbs::soundmap
 {
+    // How a room's reverb is worked out (BakeRecord::acousticsVersion). Raise it when that changes in a
+    // way RecomputeAcoustics follows at load. 2: the air at the bands' own frequencies.
+    inline constexpr uint32_t kAcousticsVersion = 2;
     constexpr uint32_t kFormatVersion = 2;          // payload layout (2: a space per region); the cache key's kBakeVersion is separate
     constexpr int kBrick = 8;                       // voxels per brick edge
     constexpr int kBrickVoxels = kBrick * kBrick * kBrick;

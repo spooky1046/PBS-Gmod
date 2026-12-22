@@ -25,11 +25,9 @@
 namespace pbs::soundmap
 {
     // The versions a bake is made with (BakeRecord). Bump kBakeVersion when rooms and portals come
-    // out differently (old bakes keep working until a new one replaces them), kAcousticsVersion when
-    // the reverb maths change in a way RecomputeAcoustics follows, kDoorsVersion when door linking
-    // changes (linked at every load anyway).
+    // out differently (old bakes keep working until a new one replaces them), kDoorsVersion when door
+    // linking changes (linked at every load anyway). kAcousticsVersion is in sound_map.h.
     inline constexpr uint32_t kBakeVersion = 13;       // geometry (3: doors by map creation ID; 4: hallways as one space, skybox flood; 5: roof cover, wide openings, areaportals, gap rescue, shut doors split rooms, ray reverb; 6: func_brush "Solidity" key read, Ultra adaptive cubes; 7: paired narrow door leaves split rooms; 8: Ultra's fine pass runs on maps its brick table used to refuse; 9: narrow doorways and vents the cubes closed or folded away as specks; 10: thin walls and flat terrain between two cubes, no air outside the map; 11: halls only a teleport reaches; 12: a door parts the room it stands in though another way leads round it; 13: the emptiness round a map isn't its outdoors, small cubes in and round buildings on maps too big for the level)
-    inline constexpr uint32_t kAcousticsVersion = 1;
     inline constexpr uint32_t kDoorsVersion = 1;
     // The cache file's settings field for sound maps: fixed at 4 (what beta4 wrote), so every bake
     // since passes the header check and the versions above, inside the payload, decide.

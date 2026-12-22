@@ -224,7 +224,7 @@ namespace
         box.Bake( b, { { 192, 156, 84 } } );
         const double lx = 384 * kMetresPerUnit, ly = 312 * kMetresPerUnit, lz = 168 * kMetresPerUnit;
         const double v = lx * ly * lz, area = 2 * ( lx * ly + lx * lz + ly * lz );
-        const double eyring = 0.161 * v / ( -area * std::log( 1 - 0.2 ) + 4 * 0.0011 * v );
+        const double eyring = 0.161 * v / ( -area * std::log( 1 - 0.2 ) + 4 * double( kAirEnergyPerMetre[ 1 ] ) * v );
         const double got = b.regions.empty() ? 0.0 : b.regions[ 0 ].reverbTime[ 1 ];
         Check( b.regions.size() == 1 && std::fabs( got - eyring ) / eyring < 0.05, Fmt( "a closed 9.8 x 7.9 x 4.3 m room rings %.2f s (Eyring %.2f s)", got, eyring ) );
     }

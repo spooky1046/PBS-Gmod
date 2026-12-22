@@ -314,6 +314,28 @@ namespace reviewtests
         Check( least > 0.99f && most < 0.05f, Fmt( "in the open %.0f %% in sight at least (100), behind a wall %.0f %% at most (0)", least * 100.0f, most * 100.0f ) );
     }
 
+    // A room's ringing is as loud as its ring time says, in every band: 312 T / V against the sound itself
+    // at 1 m (Barron and Lee). The air counts in both.
+    void TestRingAndLevel()
+    {
+        std::puts( "how loud a room rings and for how long" );
+        struct { float x, y, z, absorbs; const char* what; } halls[] = { { 2362, 1575, 472, 0.03f, "hangar, 60 x 40 x 12 m" }, { 787, 787, 236, 0.03f, "hall, 20 x 20 x 6 m" }, { 236, 157, 98, 0.1f, "office, 6 x 4 x 2.5 m" } };
+        for ( const auto& hall : halls )
+        {
+            Scene s( hall.absorbs );
+            s.Shell( { 0, 0, 0 }, { hall.x, hall.y, hall.z } );
+            SoundMap m;
+            BakeSettings coarse;
+            coarse.voxel = 32.0f;
+            if ( !s.Bake( m, { { 100, 100, 50 } }, {}, coarse ) || m.regions.empty() ) { Check( false, "the hall bakes" ); return; }
+            const Propagator rooms( m );
+            const Propagation p = rooms.Compute( { 100, 100, 50 }, { 140, 60, 50 }, 0, 0 );
+            float worst = 0.0f, off[ 3 ];
+            for ( int b = 0; b < 3; b++ ) { off[ b ] = 10.0f * std::log10( p.reverberant[ b ] / ( 312.0f * m.regions[ 0 ].reverbTime[ b ] / m.regions[ 0 ].volume ) ); worst = std::max( worst, std::fabs( off[ b ] ) ); }
+            Check( worst < 1.5f, Fmt( "%s: rings %.2f / %.2f / %.2f s, its level fits that within %.1f dB (%.1f / %.1f / %.1f)", hall.what, m.regions[ 0 ].reverbTime[ 0 ], m.regions[ 0 ].reverbTime[ 1 ], m.regions[ 0 ].reverbTime[ 2 ], worst, off[ 0 ], off[ 1 ], off[ 2 ] ) );
+        }
+    }
+
     // A sound in the middle of a wall is heard on both its sides alike, one a little into its face on
     // that side only; an ear in a wall (noclip, a camera) hears what is next to it; feet a little into
     // a lift's floor are on it, not under it.
@@ -540,11 +562,36 @@ namespace reviewtests
             for ( int i = 0; i < 12; i++ ) { rig.engine.SetListener( l ); f = rig.engine.HearOther( 3, at ); rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
             return Db( f );
         };
-        const float beside = hear( { 300, 100, 64 } ), next = hear( { 600, 60, 64 } );
+        const float beside = hear( { 300, 100, 64 } );
+        // (The way through the door is found beside the game, later on a busy PC.)
+        float next = hear( { 600, 60, 64 } );
+        int asked = 1;
+        for ( ; asked < 10 && next < -25.0f; asked++ ) next = hear( { 600, 60, 64 } );
         for ( size_t k = 0; k < m->doors.size(); k++ ) rig.engine.SetDoorOpen( int( k ), 0.0f );
         const float shut = hear( { 600, 60, 64 } );
-        Check( beside > -0.5f && next < -3.0f && next > -20.0f && shut < next - 10.0f, Fmt( "in your room %.1f dB, in the next through the open door %.1f, the door shut %.1f", beside, next, shut ) );
+        Check( beside > -0.5f && next < -3.0f && next > -20.0f && shut < next - 10.0f, Fmt( "in your room %.1f dB, in the next through the open door %.1f (asked %.0f times), the door shut %.1f", beside, next, double( asked ), shut ) );
         rig.engine.Shutdown();
+
+        // Behind a wall that stands free, with a way round both its ends: quieter, not gone.
+        Scene yard( 0.1f );
+        for ( int b = 0; b < 3; b++ ) yard.materials[ 0 ].transmission[ b ] = 0.0001f;
+        yard.materials[ 0 ].referenceMetres = UnitsToMetres( 16.0f );
+        yard.Shell( { 0, 0, 0 }, { 1600, 1600, 800 } );
+        yard.Add( { 792, 500, 0 }, { 808, 1100, 200 } );
+        auto open = std::make_shared<SoundMap>();
+        EngineRig out;
+        if ( !yard.Bake( *open, { { 400, 800, 64 } } ) || !out.Start() ) { Check( false, "the yard bakes and the engine starts" ); return; }
+        out.Use( yard, open );
+        l.position = { 650, 800, 64 };
+        auto there = [ & ]( Vec3 at )
+        {
+            float f = 1.0f;
+            for ( int i = 0; i < 12; i++ ) { out.engine.SetListener( l ); f = out.engine.HearOther( 4, at ); out.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+            return Db( f );
+        };
+        const float seen = there( { 500, 800, 64 } ), behind = there( { 950, 800, 64 } );
+        Check( seen > -0.5f && behind < -3.0f && behind > -20.0f, Fmt( "in the open %.1f dB, behind a free-standing wall %.1f", seen, behind ) );
+        out.engine.Shutdown();
     }
 
     void All()
@@ -554,6 +601,7 @@ namespace reviewtests
         TestRoundTheHouse();
         TestString();
         TestInsideWalls();
+        TestRingAndLevel();
         TestBesideAWall();
         TestLevelNextDoor();
         TestTwoDoorways();
