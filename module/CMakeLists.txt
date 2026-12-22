@@ -57,6 +57,8 @@ add_library(pbs_engine STATIC
     src/geometry/world.cpp
     src/acoustics/early_reflections.h
     src/acoustics/early_reflections.cpp
+    src/acoustics/wall_sound.h
+    src/acoustics/wall_sound.cpp
     src/acoustics/occlusion.h
     src/acoustics/occlusion.cpp
     src/acoustics/reflections.h

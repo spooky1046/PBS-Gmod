@@ -50,6 +50,7 @@ local function Build()
 		if ( stats.soundMap ) then
 			lines[ #lines + 1 ] = GetConVar( "pbs_early" ):GetInt() == 0 and "wall slaps: OFF"
 				or string.format( "wall slaps: %d bounces off %d surfaces round you, %.2f ms a pass", o.earlyPaths or 0, o.earlySurfaces or 0, o.earlyMs or 0 )
+			lines[ #lines + 1 ] = GetConVar( "pbs_wall_sound" ):GetFloat() == 0 and "walls carry sound: OFF" or string.format( "walls carry sound: %.2f ms a look", o.wallMs or 0 )
 		end
 	end
 	if ( !stats.soundMap and PBS.module.ReverbStats ) then

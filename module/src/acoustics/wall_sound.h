@@ -1,0 +1,60 @@
+#pragma once
+
+// Walls and floors that carry sound (plan P3). Two things a straight line through the wall misses:
+//  - the room next door rings, and that ringing drives the whole wall between you, so it is heard
+//    from the wall (the part of it that borders that room), wide, and not from one point behind it;
+//  - what hits a floor (a step, a dropped crate) puts its thump into the floor itself, and the
+//    ceiling under it gives that off: far more bass than the air above it would bring.
+//
+// The occlusion worker looks round the listener with a sphere of rays (Look, when you moved or four
+// times a second): for each, which room lies behind the wall it meets and what the wall lets through.
+// A sound in another room then only adds up the rays that end at its room (Hear), so many sounds
+// cost no more than one.
+//
+// The level: a wall passing the share t of a room's reverberant field looks, from the listener, like
+// that field seen through it. Averaged over the sphere, with the room's field E (relative to the
+// sound's own at 1 m, soundmap::Propagation::sourceRoomReverberant), that gives E * mean( t ).
+
+#include "../engine/types.h"
+#include "../geometry/world.h"
+#include "../soundmap/propagation.h"
+
+#include <functional>
+#include <vector>
+
+namespace pbs
+{
+    struct AcousticMaterial;
+
+    namespace walls
+    {
+        constexpr int kRays = 128;
+        constexpr float kReach = 800.0f;      // units (20 m): the farthest wall that counts
+        constexpr float kDeepest = 160.0f;    // units (4 m): the thickest, hollow spaces in it included
+        constexpr float kTouching = 40.0f;    // units (1 m): a sound this close to a floor is made on it
+
+        // What one ray round the listener met.
+        struct Ray
+        {
+            Vec3 dir;                          // from the listener
+            int space = -1;                    // the acoustic space behind the wall; -1: none, or your own
+            float passes[ 3 ] = { 0, 0, 0 };   // amplitude straight through it, per band
+            Vec3 point, normal;                // on your side of the wall, facing you
+            float depth = 0.0f;                // units, through to the other side
+            float metres = 0.0f;               // of it solid
+            int layers = 0;                    // 2: a hollow wall
+        };
+
+        // visible( a, b ): nothing in between, doors and things that move included.
+        void Look( const geo::World& world, const std::vector<AcousticMaterial>& materials, const soundmap::SoundMap& map, Vec3 listener, int listenerSpace,
+            const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays );
+
+        soundmap::WallSound Hear( const std::vector<Ray>& rays, int sourceSpace, Vec3 listener, Vec3 source, const std::function<bool( Vec3, Vec3 )>& visible );
+
+        // What a step or an impact on a floor loses on its way out of the ceiling under it, per band
+        // (dB re the same sound at 1 m in the air). Rises 3 dB per doubling of the thickness; a hollow
+        // floor's halves barely touch. The values are a hypothesis to tune by ear (real floors: the
+        // bass comes through, everything above about 1 kHz is gone).
+        void ContactLossDb( float metres, int layers, float out[ 3 ] );
+    }
+}

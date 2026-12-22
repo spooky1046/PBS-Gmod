@@ -37,7 +37,7 @@ local cv = {
 -- a fresh install (version 0) went only to 3 here, so the steps for 5 and 6 ran on the second
 -- launch and put back pathing and the speed of sound the player had switched off in the first.
 local version = GetConVar( "pbs_settings_version" )
-local savedVersion = version and version:GetInt() or 7
+local savedVersion = version and version:GetInt() or 8
 -- Version 3: test builds saved earlier reverb defaults (16 bounces cut the tail short); put the
 -- map and reverb settings back to their defaults once.
 if ( savedVersion < 3 ) then for _, c in pairs( cv ) do c:Revert() end end
@@ -54,7 +54,9 @@ if ( savedVersion > 0 and savedVersion < 7 and cv.samples:GetInt() == 8 and cv.r
 end
 -- New maps bake by themselves (it asked before; the owner's answer of 2026-12-22).
 if ( savedVersion > 0 and savedVersion < 7 ) then RunConsoleCommand( "pbs_bake_auto", "1" ) end
-if ( savedVersion < 7 ) then RunConsoleCommand( "pbs_settings_version", "7" ) end
+-- Version 8 (beta13): the same for walls that carry sound.
+if ( savedVersion > 0 and savedVersion < 8 and cv.samples:GetInt() == 8 and cv.reverbRays:GetInt() == 1024 ) then RunConsoleCommand( "pbs_wall_sound", "0" ) end
+if ( savedVersion < 8 ) then RunConsoleCommand( "pbs_settings_version", "8" ) end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
 local PROP_BUDGET = 4                 -- prop models measured per frame
@@ -92,6 +94,7 @@ function Map.PushSettings()
 		cornerSearch = cv.cornerSearch:GetInt(),
 		early = PBS.cvars.early:GetInt(),
 		things = cv.objects:GetFloat(),
+		walls = PBS.cvars.walls:GetFloat() > 0,
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
@@ -120,6 +123,7 @@ for name, c in pairs( cv ) do
 	if ( name != "auto" ) then cvars.AddChangeCallback( c:GetName(), function() Map.PushSettings() end, "pbs_map" ) end
 end
 cvars.AddChangeCallback( "pbs_early", function() Map.PushSettings() end, "pbs_map" )
+cvars.AddChangeCallback( "pbs_wall_sound", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_objects", function( _, old, new )
 	if ( Map.state.phase == "active" and ( ( tonumber( old ) or 0 ) > 0 ) != ( ( tonumber( new ) or 0 ) > 0 ) ) then Map.RefreshObjects() end
 end, "pbs_map_objects" )

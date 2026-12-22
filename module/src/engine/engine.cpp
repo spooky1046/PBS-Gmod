@@ -131,6 +131,8 @@ namespace pbs
         IPLAudioBuffer wayMono{};     // mono
         IPLAudioBuffer wayOut{};      // stereo
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
+        float appliedThump = 0.0f, thumpLow = 0.0f;   // that thump's share of your room's reverb, and its low-pass
+        float wallAmp[ 2 ][ 3 ] = {};      // the same for the walls between: the next room's ringing, and a step's thump
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
         bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
         int awaitBlocks = 0;
@@ -903,7 +905,7 @@ namespace pbs
         if ( !m_initialised ) return;
         // Round 14: a setting that isn't finite (a cvar set to "nan" reads as NaN) keeps its last
         // value; it reached every voice's gain and the reverbs, and the output stayed silenced.
-        static_assert( sizeof( EngineSettings ) == 88 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
+        static_assert( sizeof( EngineSettings ) == 92 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
         EngineSettings settings = requested;
         const EngineSettings& last = m_gameSettings;
         auto keep = []( float& f, float previous ) { if ( !std::isfinite( f ) ) f = previous; };
@@ -925,6 +927,7 @@ namespace pbs
         keep( settings.bodyBlock, last.bodyBlock );
         keep( settings.otherRooms, last.otherRooms );
         keep( settings.earlyLevel, last.earlyLevel );
+        keep( settings.wallSound, last.wallSound );
         keep( settings.tone.lowCutHz, last.tone.lowCutHz );
         keep( settings.tone.highCutHz, last.tone.highCutHz );
         keep( settings.tone.driveDb, last.tone.driveDb );
@@ -1200,6 +1203,8 @@ namespace pbs
                 v.awaitProp = m_occlusion && c.awaitProp;
                 v.awaitBlocks = 0;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
+                for ( auto& kind : v.wallAmp ) for ( float& a : kind ) a = 0.0f;
+                v.appliedThump = v.thumpLow = 0.0f;
                 v.wayLow.Reset();
                 v.wayHigh.Reset();
                 v.appliedWayGain = -1.0f;
@@ -2010,6 +2015,23 @@ namespace pbs
                 bus->fed = true;
             };
             sendTo( RoomBusFor( m_blockRegion ), std::sqrt( std::max( 0.0f, ownEnergy ) ) * base, v.appliedOwnSend );
+            // A step's thump out of the ceiling (plan P3) rings in your room as well: its bass only, as
+            // loud as a sound of that strength in here would.
+            const float thump = m_blockRegion >= 0 && m_blockRegion < m_regionCount ? v.wallAmp[ 1 ][ 0 ] * std::sqrt( std::max( 0.0f, m_regions[ m_blockRegion ].reverberant[ 0 ] ) ) * base : 0.0f;
+            if ( thump > 1e-6f || v.appliedThump > 1e-6f )
+            {
+                if ( RoomBus* bus = RoomBusFor( m_blockRegion ) )
+                {
+                    const float a = Shelf::Coefficient( 500.0f, m_config.sampleRate ), rise = ( thump - v.appliedThump ) / float( block );
+                    for ( int i = 0; i < block; i++ )
+                    {
+                        v.thumpLow += ( in[ i ] - v.thumpLow ) * a;
+                        bus->send[ size_t( i ) ] += v.thumpLow * ( v.appliedThump + rise * float( i + 1 ) );
+                    }
+                    bus->fed = true;
+                }
+                v.appliedThump = thump;
+            }
             if ( nearRegion != v.nearRegion )
             {
                 v.nearRegion = nearRegion;
@@ -2117,8 +2139,9 @@ namespace pbs
         // The arrivals: a world-space unit direction (listener -> where it comes from), energy per
         // band, travel length (for precedence) and a steering weight. `dry` ones are rendered; the
         // next room's reverb only steers (its bus renders it).
-        struct Arrival { Vec3 dir; float e[ 3 ]; float length; float weight; bool dry; };
-        Arrival arr[ 6 ];
+        // focus: 1 from one point, less from something wide (a wall).
+        struct Arrival { Vec3 dir; float e[ 3 ]; float length; float weight; bool dry; float focus = 1.0f; };
+        Arrival arr[ 8 ];
         int na = 0;
         const bool audible = v.params.level > 0;
         // Before the occlusion thread's first result the straight sound is heard unblocked.
@@ -2202,6 +2225,43 @@ namespace pbs
             }
         }
         const int wayEnd = na;
+        // The walls between (plan P3, acoustics/wall_sound.h), eased like the ways. The next room's
+        // ringing, heard from the wall it drives: at the level its reverb has in there, less what the
+        // wall takes. And for a step or an impact on the floor between, the thump it puts into it,
+        // from the ceiling right under it.
+        if ( audible )
+        {
+            const soundmap::WallSound& wall = v.prop.wall;
+            const float strength = otherRoom && !( flags & SOUND_OMNI ) ? std::max( 0.0f, m_settings.wallSound ) : 0.0f;
+            const float ease = v.appliedGain < 0.0f ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+            const Vec3 toContact = wall.contactFrom - m_listener.position;
+            const float contactLen = std::sqrt( Dot( toContact, toContact ) );
+            float target[ 2 ][ 3 ] = {};
+            if ( strength > 0.0f && wall.heard && !( flags & SOUND_DRYMIX ) )
+            {
+                const float field = DistanceFade( metres, v.params.level, m_settings.distance ) * m_roomLevel * std::max( 0.0f, v.params.reverbSend );
+                for ( int b = 0; b < 3; b++ ) target[ 0 ][ b ] = strength * field * std::sqrt( std::max( 0.0f, v.prop.sourceRoomReverberant[ b ] * wall.share[ b ] ) );
+            }
+            if ( strength > 0.0f && wall.contact && ( flags & SOUND_CONTACT ) )
+            {
+                const float reach = DistanceGain( UnitsToMetres( contactLen ), v.params.level, m_settings.distance );
+                for ( int b = 0; b < 3; b++ ) target[ 1 ][ b ] = strength * reach * std::pow( 10.0f, -wall.contactLoss[ b ] / 20.0f );
+            }
+            for ( int kind = 0; kind < 2; kind++ )
+            {
+                float* now = v.wallAmp[ kind ];
+                for ( int b = 0; b < 3; b++ ) now[ b ] += ( target[ kind ][ b ] - now[ b ] ) * ease;
+                if ( std::max( { now[ 0 ], now[ 1 ], now[ 2 ] } ) < 1e-6f ) continue;
+                Arrival& a = arr[ na++ ];
+                const bool known = kind == 0 ? wall.heard : wall.contact && contactLen > 1.0f;   // else it is only fading
+                a.dir = !known ? straightDir : kind == 0 ? wall.dir : toContact * ( 1.0f / contactLen );
+                a.focus = kind == 0 && known ? wall.focus : 1.0f;
+                a.length = std::max( 1.0f, distUnits ) * 1.1f;   // after the straight one: a room rings once the sound is out
+                a.weight = 1.0f;
+                a.dry = true;
+                for ( int b = 0; b < 3; b++ ) a.e[ b ] = now[ b ] * now[ b ];
+            }
+        }
         // The next room's reverb, from its opening: steers a little (weight 0.5), at the level its
         // bus plays it (the same sum as the send and RenderRoomBuses).
         if ( audible && hasProp && v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion && m_roomLevel > 0.0f && v.params.reverbSend > 0.0f )
@@ -2264,10 +2324,13 @@ namespace pbs
         }
         Vec3 sum{ 0.0f, 0.0f, 0.0f };
         float weightSum = 0.0f;
+        // Behind a wall that gives the sound off itself, the straight line is no clear first arrival.
+        const float byWall = v.wallAmp[ 0 ][ 1 ] * v.wallAmp[ 0 ][ 1 ] + v.wallAmp[ 1 ][ 1 ] * v.wallAmp[ 1 ][ 1 ];
+        const float early = 1.0f + 3.0f * ( 1.0f - ( 1.0f - occl ) * byWall / std::max( 1e-20f, byWall + arr[ 0 ].e[ 1 ] ) );
         for ( int i = 0; i < na; i++ )
         {
-            const float w = arr[ i ].weight * ( i == first && arr[ i ].e[ 1 ] >= maxE * 0.031623f ? 4.0f : 1.0f );
-            sum = sum + arr[ i ].dir * ( w * arr[ i ].e[ 1 ] );
+            const float w = arr[ i ].weight * ( i == first && arr[ i ].e[ 1 ] >= maxE * 0.031623f ? ( i == 0 ? early : 4.0f ) : 1.0f );
+            sum = sum + arr[ i ].dir * ( w * arr[ i ].e[ 1 ] * arr[ i ].focus );
             weightSum += w * arr[ i ].e[ 1 ];
         }
         const float sumLen = std::sqrt( Dot( sum, sum ) );

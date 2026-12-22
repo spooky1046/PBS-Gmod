@@ -1,6 +1,7 @@
 #include "occlusion.h"
 
 #include "../engine/coords.h"
+#include "wall_sound.h"
 
 #include <algorithm>
 #include <chrono>
@@ -33,30 +34,58 @@ namespace pbs
 
         float Length( Vec3 v ) { return std::sqrt( Dot( v, v ) ); }
 
+        // How far `way` (unit) goes from p before something solid, at most `most`.
+        float RoomFor( const geo::World& w, Vec3 p, Vec3 way, float most )
+        {
+            const float t = w.FirstHit( p, p + way * ( most + 1.0f ) );
+            return t >= 1.0f ? most : std::clamp( t * ( most + 1.0f ) - 1.0f, 0.0f, most );
+        }
+
         // Where the corner search starts for a sound: its position, or, when that sits inside a
-        // solid (an origin 1 unit into a floor or displacement, a sound in a wall), the first point
-        // out of it towards the listener, else straight up. Every leg from inside a solid is blocked.
+        // solid (an origin 1 unit into a floor or displacement, a sound in a wall), a point just out
+        // of it. Every leg from inside a solid is blocked.
         Vec3 OutOfSolid( const geo::World& w, Vec3 listener, Vec3 source )
         {
             if ( !w.InsideBlockingSolid( source ) ) return source;
+            // The shortest way out, so a sound sunk a little into a floor comes out on top of it, not
+            // under it because you are down there: up and towards the listener first, then the sides.
             const Vec3 d = listener - source;
+            const float dist = std::sqrt( Dot( d, d ) );
+            const Vec3 ways[] = { { 0, 0, 1 }, dist > 1.0f ? d * ( 1.0f / dist ) : Vec3{ 0, 0, 1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, -1 } };
+            for ( float step : { 2.0f, 4.0f, 8.0f, 16.0f, 24.0f, 32.0f, 40.0f, 48.0f, 56.0f, 64.0f } )
+                for ( const Vec3& way : ways )
+                {
+                    const Vec3 p = source + way * step;
+                    if ( !w.InsideBlockingSolid( p ) ) return p;
+                }
+            return source;
+        }
+
+        // Where a sound is looked for from the listener: a little towards them, out of what it sits on
+        // or leans against, with room round it for the sample points (radius) - always on its own side
+        // of a floor or a wall. (Until beta12 it stepped towards the listener till it was in the open:
+        // through the floor for someone below, and entities' sounds are at their feet, so steps and
+        // shots upstairs came down as if there were no floor.)
+        Vec3 ProbePoint( const geo::World& w, Vec3 listener, Vec3 source, float radius )
+        {
+            Vec3 p = OutOfSolid( w, listener, source );
+            const Vec3 d = listener - p;
             const float dist = std::sqrt( Dot( d, d ) );
             if ( dist > 1.0f )
             {
-                const Vec3 dir = d * ( 1.0f / dist );
-                Vec3 p = source;
-                for ( int i = 0; i < 8; i++ )
-                {
-                    p = p + dir * 8.0f;
-                    if ( !w.InsideBlockingSolid( p ) ) return p;
-                }
+                const float step = std::min( kProbeOffsetUnits, dist * 0.5f );
+                const float t = w.FirstHit( p, p + d * ( step / dist ) );
+                p = p + d * ( ( t >= 1.0f ? step : std::max( 0.0f, step * t - 0.5f ) ) / dist );
             }
-            for ( int i = 1; i <= 8; i++ )
+            const float want = radius + 1.0f;
+            for ( const Vec3 axis : { Vec3{ 0, 0, 1 }, Vec3{ 1, 0, 0 }, Vec3{ 0, 1, 0 } } )
             {
-                const Vec3 p = source + Vec3{ 0.0f, 0.0f, 8.0f * float( i ) };
-                if ( !w.InsideBlockingSolid( p ) ) return p;
+                const float back = w.FirstHit( p, p - axis * want ), ahead = w.FirstHit( p, p + axis * want );
+                if ( back >= 1.0f && ahead >= 1.0f ) continue;
+                // Off the one it touches as far as there is room; in the middle between two.
+                p = p + axis * ( back < 1.0f && ahead < 1.0f ? 0.5f * want * ( ahead - back ) : back < 1.0f ? RoomFor( w, p, axis, want * ( 1.0f - back ) ) : -RoomFor( w, p, axis * -1.0f, want * ( 1.0f - ahead ) ) );
             }
-            return source;
+            return p;
         }
 
         constexpr float kBendRange = 1200.0f;            // units (30 m) the fans reach
@@ -710,15 +739,9 @@ namespace pbs
         // Inside a wall (noclip, a camera in the floor): nothing sensible to compute.
         if ( s.world->InsideBlockingSolid( listener ) ) return r;
 
-        // Probe a little towards the listener, out of whatever the sound sits on.
-        const Vec3 toListener = listener - source;
-        const float dist = Length( toListener );
-        if ( dist < 1.0f ) return r;
-        const Vec3 dir = toListener * ( 1.0f / dist );
-        Vec3 probe = source + dir * std::min( kProbeOffsetUnits, dist * 0.5f );
-        for ( int i = 0; i < 8 && s.world->InsideBlockingSolid( probe ); i++ ) probe = probe + dir * 8.0f;
-
+        if ( Length( listener - source ) < 1.0f ) return r;
         const float radius = s.settings.radiusMetres / kMetresPerUnit;
+        const Vec3 probe = ProbePoint( *s.world, listener, source, radius );
         const int n = std::clamp( samples, 1, kMaxSamples );
         float visible = 0.0f;
         for ( int i = 0; i < n; i++ ) visible += Visibility( s, listener, probe + m_pattern[ size_t( i ) ] * radius );
@@ -1204,6 +1227,7 @@ namespace pbs
         st.lastPassMs = m_lastPassMs.load();
         st.maxPassMs = m_maxPassMs.load();
         st.earlyMs = m_earlyMs.load();
+        st.wallMs = m_wallMs.load();
         st.earlySurfaces = m_earlySurfaces.load();
         st.earlyPaths = m_earlyPaths.load();
         st.activeSources = m_active.load();
@@ -1232,6 +1256,11 @@ namespace pbs
         auto surfacesTime = std::chrono::steady_clock::now();
         struct EarlyHold { uint16_t generation = 0; int count = 0; };
         std::vector<EarlyHold> earlyHold( m_bendCache.size() );
+        // Which rooms lie behind the walls round the listener (wall_sound.h).
+        std::vector<walls::Ray> wallRays;
+        Vec3 wallsFrom{ 1e9f, 1e9f, 1e9f };
+        int wallsSpace = -1;
+        auto wallsTime = std::chrono::steady_clock::now();
         std::vector<size_t> order, late;     // a pass's sounds in turn; those started during it
         std::vector<bool> done;
         for ( ;; )
@@ -1294,6 +1323,26 @@ namespace pbs
                 earlyMs += std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - e0 ).count();
             }
             m_earlySurfaces = int( surfaces.size() );
+            // The walls round the listener: again when they moved 32 units, came into another room, or
+            // after a quarter second (doors).
+            auto spaceOf = [ & ]( int region )
+            {
+                if ( !propagationMap || region < 0 || size_t( region ) >= propagationMap->regions.size() ) return -1;
+                const int space = propagationMap->regions[ size_t( region ) ].space;
+                return space >= 0 ? space : region;
+            };
+            const auto clear = [ & ]( Vec3 a, Vec3 b ) { return Visibility( s, a, b ) > 0.5f; };
+            const int listenerSpace = spaceOf( listenerRegion );
+            if ( !s.settings.walls || !propagator || !s.materials || s.materials->empty() || listenerSpace < 0 ) { wallRays.clear(); wallsSpace = -1; }
+            else if ( wallRays.empty() || listenerSpace != wallsSpace || Length( listener - wallsFrom ) > 32.0f || t0 - wallsTime > std::chrono::milliseconds( 250 ) )
+            {
+                const auto w0 = std::chrono::steady_clock::now();
+                walls::Look( *s.world, *s.materials, *propagationMap, listener, listenerSpace, clear, wallRays );
+                wallsFrom = listener;
+                wallsSpace = listenerSpace;
+                wallsTime = t0;
+                m_wallMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - w0 ).count();
+            }
             // A sound's first bounces, when it starts and then ten times a second (every fourth pass);
             // the audio thread follows both ends in between.
             auto bounces = [ & ]( size_t i )
@@ -1329,6 +1378,7 @@ namespace pbs
                 if ( held.generation != in.generation ) held = SourceHold{ in.generation };   // a new sound
                 if ( propagator ) prop = propagator->Compute( listener, in.position, listenerRegion, propagator->HoldRegion( in.position, held.hold ) );
                 const bool otherRoom = prop.valid && prop.sourceRegion != prop.listenerRegion;
+                if ( otherRoom && !wallRays.empty() ) prop.wall = walls::Hear( wallRays, spaceOf( prop.sourceRegion ), listener, in.position, clear );
                 // In another room with a way through the openings, that way (and the rooms' reverb)
                 // carries what the floor stood in for: no floor, or it would be counted twice.
                 DirectPath r = ComputeWith( s, listener, in.position, s.settings.samples, !( otherRoom && prop.wayCount > 0 ) );

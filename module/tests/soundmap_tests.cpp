@@ -2897,6 +2897,7 @@ namespace
 #include "ultra_tests.h"           // round 13 (Ultra: adaptive cube sizes)
 #include "walk_tests.h"            // beta9 (walks through doorways, as heard)
 #include "early_tests.h"           // beta10 (the first bounce off the walls)
+#include "wall_tests.h"            // beta13 (walls and floors that carry sound)
 #include "object_tests.h"          // beta10 (cars, props and contraptions)
 
 int main( int argc, char** argv )
@@ -2904,6 +2905,7 @@ int main( int argc, char** argv )
     if ( argc > 2 && std::string( argv[ 1 ] ) == "format" ) return bakeprocess::FormatMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "frametime" ) return bakeprocess::FrameTimeMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 4 );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "handover" ) return handover::HandoverMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 16.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 2000 );
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "walls" ) return walltests::WallMapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
     if ( argc > 1 && std::string( argv[ 1 ] ) == "contention" ) return handover::ContentionMode( argc > 2 ? std::atof( argv[ 2 ] ) : 10.0 );
     // "handover": only the hand-over test (round 13).
     if ( argc == 2 && std::string( argv[ 1 ] ) == "handover" )
@@ -3020,6 +3022,15 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "walls": only walls and floors that carry sound.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "walls" )
+    {
+        walltests::TestLook();
+    walltests::TestOnTheFloor();
+        walltests::TestWallsInEngine();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {
@@ -3079,6 +3090,9 @@ int main( int argc, char** argv )
     objecttests::TestObjects();
     earlytests::TestSurfaces();
     earlytests::TestEarlyInEngine();
+    walltests::TestLook();
+    walltests::TestOnTheFloor();
+    walltests::TestWallsInEngine();
     TestDeafness();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );

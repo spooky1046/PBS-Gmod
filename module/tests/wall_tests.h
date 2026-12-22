@@ -1,0 +1,274 @@
+#pragma once
+
+// Walls and floors that carry sound (plan P3; acoustics/wall_sound.h). Included by soundmap_tests.cpp.
+
+#include "acoustics/wall_sound.h"
+
+namespace walltests
+{
+    // Four sealed rooms: yours (x 0..400, z 0..144), one behind the wall (x 416..816), and one over
+    // each. Nothing joins them. `hollow`: the wall is two 8-unit ones, 16 units apart.
+    Scene House( bool hollow = false )
+    {
+        Scene s( 0.1f );
+        s.Shell( { 0, 0, 0 }, { 816, 400, 304 } );
+        s.Add( { 0, 0, 144 }, { 816, 400, 160 } );
+        for ( float z : { 0.0f, 160.0f } )
+        {
+            if ( hollow )
+            {
+                s.Add( { 392, 0, z }, { 400, 400, z + 144 } );
+                s.Add( { 416, 0, z }, { 424, 400, z + 144 } );
+            }
+            else s.Add( { 400, 0, z }, { 416, 400, z + 144 } );
+        }
+        return s;
+    }
+    // The same house with real concrete, a doorway in each wall and a stairwell in the far corner:
+    // everything can be reached, so a blocked sound keeps nothing but what the walls let through.
+    Scene Joined()
+    {
+        Scene s( 0.07f );
+        const float through[ 3 ] = { 0.015f, 0.002f, 0.001f };
+        for ( int b = 0; b < 3; b++ ) s.materials[ 0 ].transmission[ b ] = through[ b ];
+        s.materials[ 0 ].referenceMetres = 0.2f;
+        s.Shell( { 0, 0, 0 }, { 816, 400, 304 } );
+        s.Add( { 0, 0, 144 }, { 700, 400, 160 } );
+        s.Add( { 700, 100, 144 }, { 816, 400, 160 } );
+        for ( float z : { 0.0f, 160.0f } )
+        {
+            s.Add( { 400, 60, z }, { 416, 400, z + 144 } );
+            s.Add( { 400, 0, z + 100 }, { 416, 60, z + 144 } );
+        }
+        return s;
+    }
+    const std::vector<Vec3> kSeeds{ { 200, 200, 64 }, { 600, 200, 64 }, { 200, 200, 224 }, { 600, 200, 224 } };
+
+    float Degrees( Vec3 a, Vec3 b ) { return std::acos( std::clamp( Dot( a, b ) / std::sqrt( std::max( 1e-12f, Dot( a, a ) * Dot( b, b ) ) ), -1.0f, 1.0f ) ) * 57.29578f; }
+    int SpaceOf( const SoundMap& m, Vec3 p ) { const int r = m.RegionAt( p ); return r < 0 ? -1 : m.regions[ size_t( r ) ].space; }
+
+    void TestLook()
+    {
+        std::puts( "walls and floors: which rooms lie behind them" );
+        Scene s = House();
+        SoundMap m;
+        if ( !s.Bake( m, kSeeds ) || m.regions.size() != 4 ) { Check( false, Fmt( "four sealed rooms (%zu)", m.regions.size() ) ); return; }
+        const auto clear = [ & ]( Vec3 a, Vec3 b ) { return s.world->FirstHit( a, b ) >= 0.999f; };
+        const Vec3 you{ 370, 330, 64 };
+        const int mine = SpaceOf( m, you ), beside = SpaceOf( m, { 600, 200, 64 } ), above = SpaceOf( m, { 200, 200, 224 } );
+        std::vector<walls::Ray> rays;
+        const auto t0 = std::chrono::steady_clock::now();
+        for ( int k = 0; k < 20; k++ ) walls::Look( *s.world, s.materials, m, you, mine, clear, rays );
+        const double us = std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - t0 ).count() / 20.0;
+        int toBeside = 0, toAbove = 0, wrong = 0;
+        float expect[ 3 ], worst = 0.0f;
+        MaterialTransmission( s.materials[ 0 ], UnitsToMetres( 16.0f ), expect );
+        for ( const walls::Ray& r : rays )
+        {
+            if ( r.space < 0 ) continue;
+            if ( r.space == beside && r.normal.x < -0.9f ) toBeside++;
+            else if ( r.space == above && r.normal.z < -0.9f ) toAbove++;
+            else wrong++;
+            worst = std::max( worst, std::fabs( r.passes[ 1 ] / expect[ 1 ] - 1.0f ) );
+        }
+        Check( toBeside > 15 && toAbove > 25 && wrong == 0 && worst < 0.02f && us < 2000.0,
+            Fmt( "the room behind the wall by %d rays, the one above by %d, %d wrong; the wall lets through what 16 units do (within %.1f %%), %.0f us a look", toBeside, toAbove, wrong, worst * 100.0f, us ) );
+
+        // A sound deep in the far corner next door: from the wall, not from the corner.
+        const Vec3 corner{ 790, 30, 40 };
+        const soundmap::WallSound next = walls::Hear( rays, beside, you, corner, clear );
+        const float offWall = Degrees( next.dir, { 1, 0, 0 } ), offCorner = Degrees( next.dir, corner - you );
+        Check( next.heard && offWall < 15.0f && offCorner > 20.0f && next.focus > 0.5f && next.focus < 0.95f && !next.contact,
+            Fmt( "next door's ringing comes from the wall (%.0f degrees off it, %.0f off the sound itself), wide (focus %.2f)", offWall, offCorner, next.focus ) );
+
+        // A step on the floor above, and a voice up there.
+        const Vec3 step{ 250, 300, 162 };
+        const soundmap::WallSound foot = walls::Hear( rays, above, you, step, clear ), voice = walls::Hear( rays, above, you, { 250, 300, 224 }, clear );
+        const Vec3 off = foot.contactFrom - Vec3{ 250, 300, 144 };
+        Check( foot.contact && std::sqrt( Dot( off, off ) ) < 0.5f && !voice.contact && voice.heard,
+            Fmt( "a step above comes from the ceiling right under it (%.1f units off), a voice there only through the air", std::sqrt( Dot( off, off ) ) ) );
+        const soundmap::WallSound none = walls::Hear( rays, mine, you, { 100, 100, 64 }, clear );
+        Check( !none.heard && !none.contact, "a sound in your own room has no wall part" );
+
+        // A hollow wall counts both its halves; a pillar in the room is no wall to another room.
+        Scene h = House( true );
+        h.Add( { 180, 180, 0 }, { 220, 220, 144 } );
+        SoundMap hm;
+        const bool baked = h.Bake( hm, kSeeds );
+        const auto hclear = [ & ]( Vec3 a, Vec3 b ) { return h.world->FirstHit( a, b ) >= 0.999f; };
+        std::vector<walls::Ray> hrays;
+        if ( baked ) walls::Look( *h.world, h.materials, hm, you, SpaceOf( hm, you ), hclear, hrays );
+        float half[ 3 ];
+        MaterialTransmission( h.materials[ 0 ], UnitsToMetres( 8.0f ), half );
+        int hollow = 0, pillar = 0;
+        for ( const walls::Ray& r : hrays )
+        {
+            if ( r.space >= 0 && r.normal.x < -0.9f && r.layers == 2 && std::fabs( r.passes[ 1 ] / ( half[ 1 ] * half[ 1 ] ) - 1.0f ) < 0.02f ) hollow++;
+            if ( r.space >= 0 && r.point.x > 170 && r.point.x < 230 && r.point.y > 170 && r.point.y < 230 && r.point.z > 1 && r.point.z < 143 ) pillar++;
+        }
+        Check( baked && hollow > 15 && pillar == 0, Fmt( "a hollow wall counts as two (%d rays), a pillar as none (%d)", hollow, pillar ) );
+    }
+
+    // A sound on a floor or against a wall is on its own side of it, wherever you are.
+    void TestOnTheFloor()
+    {
+        std::puts( "a sound that touches a floor or a wall stays on its side of it" );
+        for ( float thick : { 4.0f, 16.0f, 40.0f } )
+        {
+            Scene s( 0.1f );
+            s.Shell( { 0, 0, 0 }, { 400, 400, 400 } );
+            s.Add( { 0, 0, 200 - thick }, { 400, 400, 200 } );    // a floor
+            s.Add( { 200, 0, 200 }, { 200 + thick, 400, 400 } );  // and a wall upstairs
+            s.Finish();
+            Occlusion o( 4 );
+            o.SetWorld( s.world, s.materials );
+            const Vec3 below{ 100, 100, 64 }, upstairs{ 60, 300, 264 }, beyond{ 340, 300, 264 };
+            float through = 0.0f, same = 1.0f;
+            // Feet on the floor, sunk a little into it, a can on it, and something against the wall.
+            for ( float up : { 0.03f, -0.5f, -2.0f, 3.0f } )
+            {
+                through = std::max( through, o.Compute( below, { 100, 180, 200 + up } ).occlusion );
+                same = std::min( same, o.Compute( upstairs, { 100, 180, 200 + up } ).occlusion );
+            }
+            for ( float off : { 0.0f, 1.0f, 6.0f } )
+            {
+                through = std::max( through, o.Compute( beyond, { 200 - off, 200, 230 } ).occlusion );
+                same = std::min( same, o.Compute( upstairs, { 200 - off, 200, 230 } ).occlusion );
+            }
+            Check( through == 0.0f && same > 0.99f, Fmt( "a floor and a wall %.0f units thick: from the other side %.0f %% of it is in sight (0), from its own %.0f %% (100)", thick, through * 100.0f, same * 100.0f ) );
+        }
+    }
+
+    void TestWallsInEngine()
+    {
+        std::puts( "walls and floors in the engine" );
+        Scene s = House(), joined = Joined();
+        auto m = std::make_shared<SoundMap>(), jm = std::make_shared<SoundMap>();
+        EngineRig rig;
+        if ( !s.Bake( *m, kSeeds ) || !joined.Bake( *jm, kSeeds ) || !rig.Start() ) { Check( false, "the scenes bake and the engine starts" ); return; }
+        rig.Use( s, m );
+        const int rate = rig.engine.SampleRate();
+        auto mode = [ & ]( bool on )
+        {
+            OcclusionSettings o;
+            o.walls = on;
+            rig.engine.GetOcclusion()->SetSettings( o );
+        };
+        struct Heard { double db = 0, bassDb = 0; Vec3 dir; };
+        // A steady noise; what is heard of it once it has settled, and the part under 500 Hz.
+        auto hear = [ & ]( Vec3 you, Vec3 at, uint32_t flags )
+        {
+            ListenerState l;
+            l.position = you;
+            rig.engine.SetListener( l );
+            PlayParams p;
+            p.sound = rig.noise;
+            p.position = at;
+            p.level = 75;
+            p.flags = flags;
+            p.loop = true;
+            const VoiceHandle h = rig.engine.Play( p );
+            for ( int i = 0; i < 8; i++ ) { rig.Render( 0.2f ); std::this_thread::sleep_for( std::chrono::milliseconds( 40 ) ); }
+            const std::vector<float> out = rig.Render( 1.0f );
+            Heard r;
+            Vec3 from;
+            rig.engine.VoiceDirection( h, r.dir, from );
+            double all = 0, bass = 0;
+            const double a = 1.0 - std::exp( -6.2831853 * 500.0 / rate );
+            for ( int e = 0; e < 2; e++ )
+            {
+                double y[ 3 ] = { 0, 0, 0 };
+                for ( size_t i = size_t( e ); i < out.size(); i += 2 )
+                {
+                    double x = out[ i ];
+                    all += x * x;
+                    for ( double& z : y ) { z += a * ( x - z ); x = z; }
+                    bass += x * x;
+                }
+            }
+            r.db = 10.0 * std::log10( std::max( 1e-20, all / double( out.size() ) ) );
+            r.bassDb = 10.0 * std::log10( std::max( 1e-20, bass / double( out.size() ) ) );
+            rig.engine.StopAll();
+            rig.Render( 3.0f );
+            return r;
+        };
+        auto side = []( Vec3 d ) { return std::atan2( d.x, -d.z ) * 57.29578f; };   // degrees right of ahead (+x)
+        const Vec3 you{ 370, 330, 64 }, corner{ 790, 30, 40 }, by{ 440, 330, 64 }, step{ 250, 300, 162 };
+        mode( false );
+        const Heard cornerOff = hear( you, corner, 0 ), byOff = hear( you, by, 0 ), stepOff = hear( you, step, SOUND_CONTACT );
+        mode( true );
+        const Heard cornerOn = hear( you, corner, 0 ), byOn = hear( you, by, 0 ), stepOn = hear( you, step, SOUND_CONTACT ), voiceOn = hear( you, step, 0 );
+        Check( cornerOn.db - cornerOff.db > 2.0 && cornerOn.db - cornerOff.db < 9.0 && side( cornerOn.dir ) < side( cornerOff.dir ) - 6.0f && std::fabs( byOn.db - byOff.db ) < 2.0,
+            Fmt( "deep in the next room: %.1f dB louder and from the wall (%.0f to %.0f degrees to the side); right behind the wall as before (%+.1f dB)", cornerOn.db - cornerOff.db, side( cornerOff.dir ), side( cornerOn.dir ), byOn.db - byOff.db ) );
+        rig.Use( joined, jm );
+        mode( false );
+        const Heard here = hear( you, { 250, 300, 2 }, SOUND_CONTACT ), jOff = hear( you, step, SOUND_CONTACT );
+        mode( true );
+        const Heard jOn = hear( you, step, SOUND_CONTACT ), jVoice = hear( you, step, 0 ), hereOn = hear( you, { 250, 300, 2 }, SOUND_CONTACT );
+        const float up = std::asin( std::clamp( jOn.dir.y, -1.0f, 1.0f ) ) * 57.29578f;
+        Check( here.db - jOff.db > 20.0, Fmt( "in a house with stairs, a step on the floor above is %.0f dB quieter than one on yours (it was 0)", here.db - jOff.db ) );
+        Check( jOn.bassDb - jVoice.bassDb > 4.0 && jOn.bassDb < here.bassDb - 8.0 && up > 20.0f,
+            Fmt( "its thump comes through the ceiling: %.1f dB more bass than a voice there, %.0f dB under a step on your floor, from %.0f degrees up", jOn.bassDb - jVoice.bassDb, here.bassDb - jOn.bassDb, up ) );
+        Check( std::fabs( hereOn.db - here.db ) < 0.3, Fmt( "a step in your own room is as before (%+.2f dB)", hereOn.db - here.db ) );
+        std::printf( "    joined house: step above %.1f (off) %.1f (on), bass %.1f %.1f; voice %.1f, bass %.1f\n", jOff.db, jOn.db, jOff.bassDb, jOn.bassDb, jVoice.db, jVoice.bassDb );
+        std::printf( "    far corner next door %.1f -> %.1f dB, %.0f -> %.0f degrees right; right behind the wall %.1f -> %.1f dB; a step above %.1f -> %.1f dB (bass %.1f -> %.1f), the same without contact %.1f (bass %.1f)\n",
+            cornerOff.db, cornerOn.db, side( cornerOff.dir ), side( cornerOn.dir ), byOff.db, byOn.db, stepOff.db, stepOn.db, stepOff.bassDb, stepOn.bassDb, voiceOn.db, voiceOn.bassDb );
+        const OcclusionStats st = rig.engine.GetOcclusion()->Stats();
+        std::printf( "    looking at the walls took %.2f ms\n", st.wallMs );
+    }
+
+    // "walls <bsp> [voxel]": a real map. In up to 200 of its rooms: what a look round costs, what lies
+    // behind the walls, and how many steps on the floors above are heard as if there were no floor.
+    int WallMapMode( const std::string& path, float voxel )
+    {
+        geo::Bsp bsp;
+        auto world = std::make_shared<geo::World>();
+        std::vector<AcousticMaterial> materials;
+        std::vector<Vec3> seeds;
+        if ( !bakeprocess::LoadWorld( path, bsp, *world, materials, seeds ) ) return 1;
+        BakeInput in;
+        in.world = world.get();
+        in.materials = materials;
+        in.seeds = seeds;
+        in.settings.voxel = voxel;
+        SoundMap m;
+        std::string error;
+        if ( !soundmap::Bake( in, m, error ) ) { std::printf( "bake failed: %s\n", error.c_str() ); return 1; }
+        Occlusion o( 4 );
+        o.SetWorld( world, materials );
+        const auto clear = [ & ]( Vec3 a, Vec3 b ) { return world->FirstHit( a, b ) >= 0.999f; };
+        int rooms = 0, withNeighbour = 0, steps = 0, open = 0, hollow = 0, through = 0;
+        double sum = 0.0, most = 0.0;
+        const size_t stride = std::max<size_t>( 1, m.regions.size() / 200 );
+        for ( size_t r = 0; r < m.regions.size(); r += stride )
+        {
+            const Vec3 you = m.regions[ r ].centroid;
+            if ( m.regions[ r ].outdoor || m.RegionAt( you ) != int( r ) || world->InsideBlockingSolid( you ) ) continue;
+            rooms++;
+            std::vector<walls::Ray> rays;
+            const auto t0 = std::chrono::steady_clock::now();
+            walls::Look( *world, materials, m, you, m.regions[ r ].space, clear, rays );
+            const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+            sum += ms;
+            most = std::max( most, ms );
+            bool any = false;
+            for ( const walls::Ray& ray : rays )
+            {
+                if ( ray.space < 0 ) continue;
+                any = true;
+                through++;
+                if ( ray.layers > 1 ) hollow++;
+                // Someone's feet on the floor above.
+                if ( ray.normal.z > -0.9f ) continue;
+                const Vec3 feet = ray.point - ray.normal * ( ray.depth + 0.03f );
+                steps++;
+                if ( o.Compute( you, feet ).occlusion > 0.05f ) open++;
+            }
+            withNeighbour += any;
+        }
+        std::printf( "%d rooms looked at (%zu in the map): %.2f ms a look, %.2f at most; %d have a room behind a wall, %d rays reach one (%d through a hollow wall)\n",
+            rooms, m.regions.size(), rooms ? sum / rooms : 0.0, most, withNeighbour, through, hollow );
+        std::printf( "steps on the floor above: %d tried, %d in plain hearing\n", steps, open );
+        return 0;
+    }
+}

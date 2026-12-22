@@ -119,6 +119,9 @@ namespace pbs
         // The first bounce off the walls (acoustics/early_reflections.h; which sounds get it is the
         // occlusion's setting): 1 as the surfaces reflect it, 0 off. It follows the reverb's strength.
         float earlyLevel = 1.0f;
+        // Walls and floors that carry sound (acoustics/wall_sound.h; worked out only with the occlusion's
+        // `walls` on): 1 as worked out, 0 off.
+        float wallSound = 1.0f;
         // Over everything PBS plays: what the game's player filter does to the rest (cl_engine.lua).
         Tone tone;
     };

@@ -36,6 +36,8 @@ local cv = {
 	-- beta10: the first bounce off the walls (module/src/acoustics/early_reflections.h).
 	early = CreateClientConVar( "pbs_early", "1", true, false, "The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound.", 0, 2 ),
 	earlyLevel = CreateClientConVar( "pbs_early_level", "1", true, false, "How loud the first bounces off the walls are (1 = as the walls reflect them).", 0, 3 ),
+	-- beta13: walls and floors give off the sound of the room behind them (module/src/acoustics/wall_sound.h).
+	walls = CreateClientConVar( "pbs_wall_sound", "1", true, false, "Walls and floors carry sound (needs a sound map): noise next door is heard from the wall, steps and drops upstairs thump through the ceiling. 0 = off, 1 = as worked out, up to 3.", 0, 3 ),
 }
 PBS.cvars = cv
 
@@ -93,11 +95,12 @@ local function PushSettings()
 		-- They follow the reverb's strength in the module, without its trim: they are single echoes
 		-- as loud as the wall gives them back.
 		earlyLevel = cv.early:GetInt() > 0 and cv.earlyLevel:GetFloat() / PBS.REVERB_TRIM or 0,
+		wallSound = cv.walls:GetFloat(),
 	} )
 end
 
 for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms", "pbs_early", "pbs_early_level" } ) do
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms", "pbs_early", "pbs_early_level", "pbs_wall_sound" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 
@@ -476,6 +479,7 @@ function Engine.Play( name, pos, vel, opts )
 	local mode = cv.speedOfSound:GetInt()
 	local delayed = !attach and !opts.arrived and ( mode >= 2 or ( mode == 1 and level >= 100 and pos:DistToSqr( listener ) > 1000 * 1000 ) )
 	if ( opts.ownDoppler ) then flags = bit.bor( flags, 64 ) end   -- SOUND_OWNDOPPLER: its addon bends the pitch
+	if ( opts.impactMass or Engine.IsContact( path ) ) then flags = bit.bor( flags, 128 ) end   -- SOUND_CONTACT: into the floor too
 	if ( level >= 100 and !attach ) then
 		-- Remembered for pbs_why, with where you were.
 		local recent = Engine.recentLoud
@@ -532,6 +536,20 @@ function Engine.Pending( name )
 	local path = PBS.Sounds.Parse( wave )
 	local state = PBS.Sounds.Status( path )
 	return state == "reading" or state == "queued"
+end
+
+-- Is this the sound of something touching a floor or a wall (a step, a dropped or scraping thing)?
+-- Those go into the floor as well as the air. By the file's path, remembered per file.
+local contacts = {}
+function Engine.IsContact( path )
+	local is = contacts[ path ]
+	if ( is == nil ) then
+		local lower = string.lower( path )
+		is = string.find( lower, "footstep", 1, true ) != nil or string.find( lower, "[/_]foot[%w_]*%.%w+$" ) != nil or string.find( lower, "[/_]step[%w_]*%.%w+$" ) != nil
+			or string.find( lower, "^physics/" ) != nil or string.find( lower, "[/_]land[_%d]*%.%w+$" ) != nil
+		contacts[ path ] = is
+	end
+	return is
 end
 
 -- Length and loop information of a loaded sound (nil until it is decoded).

@@ -66,6 +66,8 @@ namespace pbs
         int early = EARLY_OFF;
         // How much cars, props and contraptions muffle what is behind them (ThingLossDb): 1 normal, 2 strong.
         float things = 1.0f;
+        // Which rooms lie behind the walls round you and what those let through (wall_sound.h).
+        bool walls = false;
     };
 
     struct DirectPath
@@ -99,6 +101,7 @@ namespace pbs
         double lastPassMs = 0.0;         // time of the last pass over all sounds
         double maxPassMs = 0.0;
         double earlyMs = 0.0;            // ... of which the first bounces (early_reflections.h)
+        double wallMs = 0.0;             // the last look at the walls round you (wall_sound.h; at most 4 to 8 a second)
         int earlySurfaces = 0;           // flat surfaces round the listener
         int earlyPaths = 0;              // bounces reaching you now, all sounds together
         int activeSources = 0;
@@ -327,7 +330,7 @@ namespace pbs
             early::Paths data;
         };
         std::unique_ptr<EarlySlot[]> m_early;
-        std::atomic<double> m_earlyMs{ 0.0 };
+        std::atomic<double> m_earlyMs{ 0.0 }, m_wallMs{ 0.0 };
         std::atomic<int> m_earlySurfaces{ 0 }, m_earlyPaths{ 0 };
         std::atomic<int> m_listenerRegion{ -1 };
     };

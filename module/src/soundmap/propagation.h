@@ -79,6 +79,20 @@ namespace pbs::soundmap
     struct DuctLegSpread { float length = 0.0f; float r0 = 0.0f; };   // r0 > 0: a duct leg (units)
     float DuctSpread( const DuctLegSpread* legs, int count );
 
+    // What the walls between your room and the sound's give off (acoustics/wall_sound.h; the occlusion
+    // worker fills it in, not the Propagator).
+    struct WallSound
+    {
+        bool heard = false;
+        float share[ 3 ] = { 0, 0, 0 };   // of the reverberant energy in the sound's room, per band
+        Vec3 dir;                         // where the middle of it comes from (unit, from the listener)
+        float focus = 1.0f;               // 1: from one point; less: from a wide wall
+        // The sound is made on the floor (or wall) between: where that is on your side, and its loss.
+        bool contact = false;
+        Vec3 contactFrom;
+        float contactLoss[ 3 ] = { 0, 0, 0 };   // dB
+    };
+
     struct Propagation
     {
         int sourceRegion = -1, listenerRegion = -1;
@@ -102,6 +116,7 @@ namespace pbs::soundmap
         float entryHalfWidth = 48.0f;
         float entryArea = 0.0f;   // m^2
         float entryPasses[ 3 ] = { 1, 1, 1 };   // how much of it passes, per band (a shut door: its loss)
+        WallSound wall;
     };
 
     class Propagator

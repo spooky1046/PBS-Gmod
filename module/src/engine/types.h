@@ -37,6 +37,7 @@ namespace pbs
         SOUND_DOPPLERSTEREO = 1u << 4,  // '>' left = incoming, right = outgoing
         SOUND_DIRECTIONAL = 1u << 5,    // '<' left = front, right = rear
         SOUND_OWNDOPPLER = 1u << 6,     // no character: the addon that plays it bends its pitch itself
+        SOUND_CONTACT = 1u << 7,        // no character: a step or an impact, which goes into the floor too
     };
 
     using SoundId = uint32_t;

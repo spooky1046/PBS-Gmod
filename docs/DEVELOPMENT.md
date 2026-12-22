@@ -284,6 +284,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_muzzle` | client | 1 | Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_other_rooms` | client | 1 | Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3). | `cl_engine.lua` |
 | `pbs_early` | client | 1 | The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound. | `cl_engine.lua` |
+| `pbs_wall_sound` | client | 1 | Walls and floors carry sound (needs a sound map): noise next door from the wall, steps and drops upstairs through the ceiling. 0 = off, up to 3. | `cl_engine.lua` |
 | `pbs_early_level` | client | 1 | How loud the first bounces off the walls are (1 = as the walls reflect them). | `cl_engine.lua` |
 | `pbs_settings_version` | client | 0 | Internal: version of the saved PBS settings. | `cl_engine.lua` |
 | `pbs_notice` | client | 1 | Say in chat when Physically Based Sound can't run. | `cl_loader.lua` |
