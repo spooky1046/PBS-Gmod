@@ -13,6 +13,7 @@ decided and why. They may describe code that has changed since; the code wins.
 | `ARCHITECTURE.md` | How the addon and the module fit together; file-by-file map; how to make common changes. |
 | `DEVELOPMENT.md` | Build, offline tests and their modes, Lua check, in-game test harness, tools, releases, every console variable. |
 | `REQUESTED_FEATURES.md` | Every feature and decision the owner asked for, with status and evidence. |
+| `ROUND15_PLAN.md` | The plan for the next big overhaul (sound physics, baking, add-ons); waiting for the owner's answers. |
 | `ROADMAP.md` | Open bugs, what needs the owner, planned improvements, how a round of work goes. |
 | `HISTORY.md` | How the project got here, version by version, and the lessons. |
 | `STATUS.md` | How good PBS is right now: what the owner heard, what is measured, what nobody has heard yet. |

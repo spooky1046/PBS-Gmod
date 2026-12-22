@@ -4,6 +4,10 @@ What is open after 2.0.0-beta8 (December 2026) and the plan for what comes next.
 what it is, why it matters, where to look and how to tell it is done. Items marked [H] are
 hypotheses that need checking first; the rest were measured or read in the code.
 
+Round 15 (December 2026) is under way: `docs/ROUND15_PLAN.md` holds the plan the owner has been
+asked about, and what is already fixed since beta8 (1.1, most of 1.4 and 1.6 below, thin walls,
+air leaking out of the map, compressed maps, LVS and WAC).
+
 Before starting any of this, read "How a round of work goes" at the end: the owner approves the
 plan first.
 
