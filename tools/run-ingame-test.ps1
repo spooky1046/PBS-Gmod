@@ -15,6 +15,10 @@
                 wait 15 s, record whether it is still running and responding, then close it;
     watch-exit  the game should quit by itself (e.g. the test ran "quit"): wait up to 30 s.
   Crash dumps GMod writes during the run (GarrysMod\crashes) are listed in lifecycle.txt.
+
+  The game may stay in the background: it is told not to slow down there (fps_max_nofocus 0) and
+  stays silent (snd_mute_losefocus is the player's). memory.csv says at each sample whether it was
+  in front or minimised. -Minimise minimises it once it is up. garrysmod/cfg is put back afterwards.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Name,
@@ -27,6 +31,7 @@ param(
     [string[]]$ExtraArgs = @(),
     # Run with whatever is installed now (tests of an install made some other way).
     [switch]$NoInstall,
+    [switch]$Minimise,
     [ValidateSet("kill", "watch-alive", "watch-exit")][string]$AfterDone = "kill"
 )
 
@@ -35,6 +40,20 @@ if (-not $Session) { $Session = $Name + "_" + (Get-Date -Format "yyyyMMdd_HHmmss
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $gmod = Join-Path $GModRoot "garrysmod"
 $testDir = Join-Path $gmod "data\pbs_test"
+
+# The player's settings: the addon and the arguments below change some of them.
+$cfg = Join-Path $gmod "cfg"
+$cfgCopy = Join-Path ([IO.Path]::GetTempPath()) ("pbs_cfg_" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $cfgCopy | Out-Null
+foreach ($f in @("client.vdf", "server.vdf", "config.cfg")) { if (Test-Path -LiteralPath (Join-Path $cfg $f)) { Copy-Item -LiteralPath (Join-Path $cfg $f) -Destination $cfgCopy } }
+
+if (-not ("PbsTest.Window" -as [type])) {
+    Add-Type -Namespace PbsTest -Name Window -MemberDefinition @"
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int command);
+"@
+}
 
 if (-not $NoInstall) { & (Join-Path $PSScriptRoot "install-dev.ps1") -GModRoot $GModRoot }
 
@@ -47,7 +66,7 @@ $consoleLog = Join-Path $gmod "console.log"
 Remove-Item -LiteralPath $consoleLog -ErrorAction SilentlyContinue
 $steam = (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name SteamExe -ErrorAction SilentlyContinue).SteamExe
 if (-not $steam) { $steam = "C:\Program Files (x86)\Steam\steam.exe" }
-$launchArgs = @("-applaunch", "4000", "-windowed", "-w", "1280", "-h", "720", "-novid", "-condebug", "-allowquit", "+maxplayers", "2", "+sv_lan", "1", "+map", $Map)
+$launchArgs = @("-applaunch", "4000", "-windowed", "-w", "1280", "-h", "720", "-novid", "-condebug", "-allowquit", "+maxplayers", "2", "+sv_lan", "1", "+fps_max_nofocus", "0", "+map", $Map)
 if ($NoWorkshop) { $launchArgs += "-noworkshop" }
 $launchArgs += $ExtraArgs
 Start-Process -FilePath $steam -ArgumentList $launchArgs | Out-Null
@@ -56,14 +75,25 @@ $done = Join-Path $testDir "${Name}_done.txt"
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 $seen = $false
 $samples = New-Object System.Collections.Generic.List[string]
-$samples.Add("time,private_mb")
+$samples.Add("time,private_mb,window")
+$minimised = $false
 while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $done)) {
     Start-Sleep -Seconds 5
     $running = Get-Process -Name gmod -ErrorAction SilentlyContinue
     if ($running) {
         $seen = $true
         $main = $running | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 1
-        $samples.Add(("{0},{1:F1}" -f [DateTimeOffset]::Now.ToUnixTimeSeconds(), ($main.PrivateMemorySize64 / 1MB)))
+        $window = ($running | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
+        $where = "none"
+        if ($window) {
+            $where = "behind"
+            if ([PbsTest.Window]::IsIconic($window)) { $where = "minimised" } elseif ([PbsTest.Window]::GetForegroundWindow() -eq $window) { $where = "front" }
+            if ($Minimise -and -not $minimised -and (Test-Path -LiteralPath $consoleLog) -and (Select-String -LiteralPath $consoleLog -SimpleMatch "[PBS] audio engine running" -Quiet)) {
+                [void][PbsTest.Window]::ShowWindow($window, 6)
+                $minimised = $true
+            }
+        }
+        $samples.Add(("{0},{1:F1},{2}" -f [DateTimeOffset]::Now.ToUnixTimeSeconds(), ($main.PrivateMemorySize64 / 1MB), $where))
     } elseif ($seen) { break }
 }
 $finished = Test-Path -LiteralPath $done
@@ -83,6 +113,11 @@ if ($finished -and $AfterDone -eq "watch-alive") {
     Start-Sleep -Seconds 5
 }
 Get-Process -Name gmod -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# An ended game can take its time to go (seen: 8 minutes with the PC short of memory), and holds the DLLs until then.
+$gone = (Get-Date).AddMinutes(12)
+while ((Get-Date) -lt $gone -and (Get-Process -Name gmod -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 1 }
+Get-ChildItem -LiteralPath $cfgCopy | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $cfg -Force }
+Remove-Item -LiteralPath $cfgCopy -Recurse -Force
 $crashDir = Join-Path $GModRoot "crashes"
 $dumps = @(Get-ChildItem -LiteralPath $crashDir -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $started })
 $lifecycle.Add(("crash files written during the run: {0}" -f $dumps.Count))

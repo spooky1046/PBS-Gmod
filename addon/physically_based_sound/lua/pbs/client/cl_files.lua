@@ -11,6 +11,8 @@
 
 local wanted = CreateClientConVar( "pbs_compat_files", "1", true, false, "Sounds add-ons play straight from a file in the world (Combustible Lemon, ROUTINE's robot, Friday the 13th's executions) go through PBS. 0 = as the add-on plays them.", 0, 1 )
 
+local function Now() return PBS.Engine.Now() end   -- stands still while singleplayer is paused
+
 local F = PBS.Files or { on = false, live = {}, waiting = {} }   -- live: channels playing; waiting: files being read
 PBS.Files = F
 F.routine = F.routine or { on = false }
@@ -93,7 +95,7 @@ end
 function Channel:IsValid() return !self.dead end
 
 function Channel:GetTime()
-	local t = self.elapsed + ( self.playing and ( SysTime() - self.since ) * self.rate or 0 )
+	local t = self.elapsed + ( self.playing and ( Now() - self.since ) * self.rate or 0 )
 	if ( self.loop ) then return t % self.length end
 	return math.min( t, self.length )
 end
@@ -108,7 +110,7 @@ function Channel:Play()
 	if ( self.dead or self:GetState() == GMOD_CHANNEL_PLAYING ) then return end
 	local at = self:GetTime()
 	self.elapsed = ( self.loop or at < self.length ) and at or 0   -- after its end: from the start
-	self.playing, self.paused, self.since, self.nextTry = true, nil, SysTime(), 0
+	self.playing, self.paused, self.since, self.nextTry = true, nil, Now(), 0
 	self.from, self.sounded, self.hold = self.elapsed, nil, nil
 	F.live[ self ] = true
 	if ( F.on ) then self:FromGame()
@@ -136,14 +138,14 @@ end
 function Channel:SetTime( t )
 	t = math.Clamp( tonumber( t ) or 0, 0, self.length )
 	if ( math.abs( t - self:GetTime() ) > 0.02 ) then self:Silence( 0.01 ) end   -- its next voice starts there
-	self.elapsed, self.from, self.since = t, t, SysTime()
+	self.elapsed, self.from, self.since = t, t, Now()
 	Also( self, "SetTime", t )
 end
 
 function Channel:SetPlaybackRate( rate )
 	rate = math.Clamp( tonumber( rate ) or 1, 0.01, 16 )
 	if ( rate == self.rate ) then return end
-	self.elapsed, self.since = self:GetTime(), SysTime()
+	self.elapsed, self.since = self:GetTime(), Now()
 	self.rate = rate
 	Also( self, "SetPlaybackRate", self.rate )
 end
@@ -151,7 +153,7 @@ end
 function Channel:EnableLooping( on )
 	on = on == true
 	if ( on == ( self.loop == true ) ) then return end
-	self.elapsed, self.since = self:GetTime(), SysTime()
+	self.elapsed, self.since = self:GetTime(), Now()
 	self.loop = on
 	self:Silence( 0.01 )   -- whether a voice loops is settled when it starts
 	Also( self, "EnableLooping", on )
@@ -172,7 +174,7 @@ function Channel:SetPos( pos, dir )
 	if ( !isvector( pos ) ) then return end
 	if ( pos:DistToSqr( self.pos ) > 0.01 ) then
 		-- Moved with whatever carries it: its speed, for doppler. A jump to somewhere else isn't one.
-		local now = SysTime()
+		local now = Now()
 		local took = now - self.movedAt
 		local vel = ( pos - self.pos ) / math.max( took, 0.001 )
 		if ( took > 0.25 or vel:LengthSqr() > 3000 * 3000 ) then self.vel = Vector() else self.vel = LerpVector( 0.5, self.vel, vel ) end
@@ -329,7 +331,7 @@ local function Install()
 		if ( F.on ) then
 			local file, place, direct = F.Take( path, flags, callback )
 			if ( file ) then
-				F.waiting[ #F.waiting + 1 ] = { path = path, flags = flags, callback = callback, file = file, place = place, direct = direct, since = SysTime() }
+				F.waiting[ #F.waiting + 1 ] = { path = path, flags = flags, callback = callback, file = file, place = place, direct = direct, since = Now() }
 				PBS.Sounds.Get( file, true )
 				return
 			end
@@ -478,7 +480,7 @@ PBS.Hook( "Think", "pbs_files", function()
 	Switch( wanted:GetBool() and PBS.Engine.Ready() and !PBS.Engine.UseVanilla() )
 	if ( !F.on ) then return end
 	if ( !R.installed or R.broken == R.on ) then SwitchRoutine() end
-	local now = SysTime()
+	local now = Now()
 	StepWaiting( now )
 	for ch in pairs( F.live ) do Step( ch, now ) end
 end )

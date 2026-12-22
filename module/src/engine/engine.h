@@ -280,7 +280,7 @@ namespace pbs
         bool PushCommand( const Command& c );
         void FlushDeferred();                               // game thread: deferred commands first, in order
         void ResetMixState();                               // audio thread: after a non-finite block, every shared filter and reverb starts clean
-        RoomBus* RoomBusFor( int region );                  // audio thread: the reverb ringing for a room (set one up if needed)
+        RoomBus* RoomBusFor( int region, float amp );       // audio thread: the reverb ringing for a room (set one up if needed)
         void RenderRoomBuses( float* left, float* right );  // audio thread
         float Loudness( float volume, int level, bool loops, Vec3 position, float reaches = 1.0f ) const;
         float HeardLoudness( size_t slot ) const;
@@ -349,6 +349,7 @@ namespace pbs
         EngineSettings m_settings;
         bool m_paused = false;
         float m_pauseGain = 1.0f;
+        int m_pauseFlush = 0;               // silent blocks still to go through the limiter
         float m_masterApplied = -1.0f;
         std::vector<float> m_mixL, m_mixR, m_pending;   // m_pending: leftover interleaved output
         int m_pendingFrames = 0;
@@ -380,6 +381,7 @@ namespace pbs
         bool m_deafActive = false;
         bool m_deafEnding = false;        // ending early
         float m_deafEndRate = 0.0f, m_deafEndProgress = 0.0f;
+        float m_deafFrom[ 2 ] = { 1.0f, 1.0f }, m_deafToneFrom = 0.0f;   // hearing and tone when the last blast came
         float m_windState[ 4 ] = {};      // wind noise filters, per ear
         ToneFilter m_tone;
         uint32_t m_windSeed = 12345u;

@@ -172,6 +172,7 @@ gm_construct.
 | `adapters` |  | Bomb pack blasts and MW Base layers in play. |
 | `lastword` |  | PBS gets sounds another addon's hook answered `true` for (LVS), with that addon's changes; a mute still mutes. |
 | `files` |  | beta12's addon sounds: files played with the `3d` flag and their stand-in channel, the gamemode asked once per sound, the game's player filter on PBS, a loop taken over once its file is read. |
+| `walls` | `map`, `spots` | beta13: noises and steps on the floor above and in the room next door, with walls carrying sound off and on (needs a bake of this version). |
 | `partials` |  | The partially supported addons set off in game. |
 | `compat` | `dump` | Server-side survey of installed addon Lua for the compatibility list. |
 | `drop6` | `maxWaves`, `only` | Settings window, presets and the drop 6 features. |

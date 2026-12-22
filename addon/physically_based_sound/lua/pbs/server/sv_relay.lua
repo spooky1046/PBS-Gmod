@@ -28,6 +28,7 @@ local nextInst = 1
 -- tick, for the few that had ended). firstSlot: no slot before it holds any.
 local SLOT = 0.1
 local ending, firstSlot = {}, math.huge
+local unsettled = {}        -- [instance] = when its volume or pitch last changed: the last change is sent once more, for sure
 local queues = {}
 
 local stats = { taken = 0, reemits = 0, sentBytes = 0, sentEvents = 0, dropped = 0, ticks = 0, maxTickBytes = 0, testDropped = 0 }
@@ -125,11 +126,27 @@ local function Forget( inst )
 	if ( inst.patch ) then byPatch[ inst.patch ] = nil end
 end
 
+-- Its events that wait for this tick's unreliable batch are dropped; true when its start was one of
+-- them, so that player never heard of it.
+local function Unqueue( q, id )
+	local start = false
+	for i = #q.ev, 1, -1 do
+		local e = q.ev[ i ].e
+		if ( e.inst == id ) then
+			start = start or e.type == N.START
+			table.remove( q.ev, i )
+		end
+	end
+	return start
+end
+
 local function StopInstance( inst, fade )
+	unsettled[ inst ] = nil
 	for ply in pairs( inst.players ) do
 		if ( IsValid( ply ) and ready[ ply ] ) then
 			local q = Queue( ply )
-			q.evr[ #q.evr + 1 ] = { type = N.STOP, inst = inst.id, fade = fade or 0 }
+			-- (Stopped in the tick it started: the stop goes out before the start, which then played on.)
+			if ( !Unqueue( q, inst.id ) ) then q.evr[ #q.evr + 1 ] = { type = N.STOP, inst = inst.id, fade = fade or 0 } end
 		end
 	end
 	-- Stop the vanilla copy too.
@@ -141,6 +158,27 @@ local function StopInstance( inst, fade )
 		C.reemitting = false
 	end
 	Forget( inst )
+end
+
+-- An instance's volume and pitch as they are now, to everyone who hears it.
+local function SendChange( inst, reliable )
+	inst.lastChange = SysTime()
+	local e = { type = N.UPDATE, inst = inst.id, vol = inst.vol, pitch = inst.pitch }
+	for ply in pairs( inst.players ) do
+		if ( IsValid( ply ) and ready[ ply ] ) then
+			local q = Queue( ply )
+			if ( reliable ) then q.evr[ #q.evr + 1 ] = e else q.ev[ #q.ev + 1 ] = { e = e, prio = 1000 } end
+		end
+	end
+	-- Players without PBS: their copy changes as the game would have changed it.
+	if ( inst.vanillaPlayers and #inst.vanillaPlayers > 0 and ( inst.vol != inst.vanillaVol or inst.pitch != inst.vanillaPitch ) ) then
+		inst.vanillaVol, inst.vanillaPitch = inst.vol, inst.pitch
+		local rf = RecipientFilter()
+		for _, p in ipairs( inst.vanillaPlayers ) do if ( IsValid( p ) ) then rf:AddPlayer( p ) end end
+		C.reemitting = true
+		EmitSound( inst.name, inst.pos, inst.entIndex, inst.chan or CHAN_AUTO, inst.vol, inst.level or 75, 3 --[[ SND_CHANGE_VOL, SND_CHANGE_PITCH ]], inst.pitch, 0, rf )
+		C.reemitting = false
+	end
 end
 
 -- Who would hear the sound in vanilla: the explicit filter of the Lua call if there was one,
@@ -216,16 +254,9 @@ local function OnEmit( data )
 		for _, inst in ipairs( OnEntity( entIndex ) ) do
 			if ( Named( inst, name ) or Named( inst, data.OriginalSoundName ) ) then
 				any = true
-				if ( now - ( inst.lastChange or 0 ) >= CHANGE_INTERVAL ) then
-					inst.lastChange = now
-					local e = { type = N.UPDATE, inst = inst.id, vol = data.Volume, pitch = data.Pitch }
-					for ply in pairs( inst.players ) do
-						if ( IsValid( ply ) and ready[ ply ] ) then
-							local q = Queue( ply )
-							q.ev[ #q.ev + 1 ] = { e = e, prio = 1000 }
-						end
-					end
-				end
+				inst.vol, inst.pitch = data.Volume or inst.vol, data.Pitch or inst.pitch
+				unsettled[ inst ] = now
+				if ( now - ( inst.lastChange or 0 ) >= CHANGE_INTERVAL ) then SendChange( inst ) end
 			end
 		end
 		if ( !any ) then if ( T ) then T.Note( "vanilla: change", data, "a sound PBS isn't playing (a game patch starts like this)" ) end return end   -- a vanilla sound changing: leave it to vanilla
@@ -295,7 +326,7 @@ local function OnEmit( data )
 	local inst = {
 		id = id, key = key, name = name, origName = data.OriginalSoundName, entIndex = entIndex, pos = pos, chan = chan,
 		keyOrig = data.OriginalSoundName and ( entIndex .. "|" .. data.OriginalSoundName ) or nil,
-		patch = patch, loops = loops, watch = watch, ent = data.Entity, lastActive = CurTime(), players = {}, created = CurTime(),
+		vol = volume or 1, pitch = data.Pitch or 100, level = level, patch = patch, loops = loops, watch = watch, ent = data.Entity, lastActive = CurTime(), players = {}, created = CurTime(),
 	}
 	nextInst = id % 65535 + 1
 	instances[ inst.id ] = inst
@@ -373,6 +404,16 @@ end
 
 -- Loops the game started itself end when their entity says so (Watcher).
 timer.Create( "pbs_relay_watch", 0.1, 0, function()
+	-- The last change of a fade, which may have come right after the one before it or got lost on the
+	-- way (until beta13 a loop faded to nothing could hang on at a tenth of its volume).
+	local real = SysTime()
+	for inst, at in pairs( unsettled ) do
+		if ( instances[ inst.id ] != inst ) then unsettled[ inst ] = nil
+		elseif ( real - at >= 1.5 * CHANGE_INTERVAL ) then
+			unsettled[ inst ] = nil
+			SendChange( inst, true )
+		end
+	end
 	local now = CurTime()
 	for _, inst in pairs( instances ) do
 		if ( inst.watch ) then
@@ -509,6 +550,22 @@ timer.Create( "pbs_relay_live", LIVE_INTERVAL, 0, function()
 	end
 end )
 
+-- sv_doors.lua sends the doors then: at most every other second, however often a client asks.
+local toldAt = {}
+local function TellReady( ply )
+	local wait = ( toldAt[ ply ] or -math.huge ) + 2 - SysTime()
+	if ( wait <= 0 ) then
+		toldAt[ ply ] = SysTime()
+		hook.Run( "PBS_ClientReady", ply )
+	else
+		timer.Create( "pbs_ready_" .. ply:UserID(), wait, 1, function()
+			if ( !IsValid( ply ) or !ready[ ply ] ) then return end
+			toldAt[ ply ] = SysTime()
+			hook.Run( "PBS_ClientReady", ply )
+		end )
+	end
+end
+
 net.Receive( N.READY, function( _, ply )
 	local version = net.ReadUInt( 16 )
 	local isReady = net.ReadBool()
@@ -516,7 +573,7 @@ net.Receive( N.READY, function( _, ply )
 		local was = ready[ ply ]
 		ready[ ply ] = true
 		registered[ ply ] = {}   -- the client starts with an empty name table
-		if ( !was ) then hook.Run( "PBS_ClientReady", ply ) end   -- sv_doors.lua sends the doors
+		if ( !was ) then TellReady( ply ) end
 	else
 		ready[ ply ] = nil
 		queues[ ply ] = nil
@@ -557,6 +614,7 @@ end )
 
 hook.Add( "PlayerDisconnected", "pbs_relay", function( ply )
 	ready[ ply ] = nil
+	toldAt[ ply ] = nil
 	queues[ ply ] = nil
 	registered[ ply ] = nil
 	loopReports[ ply ] = nil

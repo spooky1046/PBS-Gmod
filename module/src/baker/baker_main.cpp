@@ -10,6 +10,7 @@
 #include "soundmap/bake_process.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <string>
 
@@ -20,17 +21,73 @@ namespace
         pbs::bake::WriteStatus( *static_cast<const std::wstring*>( user ), status );
     }
 
-    int SoundMap( const std::wstring& jobPath, const std::wstring& outPath, const std::wstring& statusPath )
+    // An "efficiency" process (EcoQoS): Windows 11 runs it on a hybrid CPU's efficiency cores and at
+    // a lower clock, away from the game's. Measured with a stand-in game (4 threads of 4 ms a frame,
+    // gm_construct at 16 units, pbs_soundmap_tests frametime): at BelowNormal alone the game's 95th
+    // percentile frame went from 4.3 to 5.6 ms.
+    void Efficient( bool on )
     {
-        // Also an "efficiency" process (EcoQoS): Windows 11 runs it on a hybrid CPU's efficiency
-        // cores and at a lower clock, away from the game's. Measured with a stand-in game (4 threads
-        // of 4 ms a frame, gm_construct at 16 units, pbs_soundmap_tests frametime): at BelowNormal
-        // alone the game's 95th percentile frame went from 4.3 to 5.6 ms.
         PROCESS_POWER_THROTTLING_STATE eco{};
         eco.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
         eco.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-        eco.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        eco.StateMask = on ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
         SetProcessInformation( GetCurrentProcess(), ProcessPowerThrottling, &eco, sizeof( eco ) );
+    }
+
+    DWORD ParentProcess()
+    {
+        DWORD parent = 0;
+        const HANDLE snap = CreateToolhelp32Snapshot( TH32CS_SNAPPROCESS, 0 );
+        if ( snap == INVALID_HANDLE_VALUE ) return 0;
+        PROCESSENTRY32W e{};
+        e.dwSize = sizeof( e );
+        for ( BOOL ok = Process32FirstW( snap, &e ); ok; ok = Process32NextW( snap, &e ) )
+            if ( e.th32ProcessID == GetCurrentProcessId() ) { parent = e.th32ParentProcessID; break; }
+        CloseHandle( snap );
+        return parent;
+    }
+
+    // Beta14: other programs can keep those few cores busy, and a bake behind them got no time at all
+    // (seen: 13 minutes at 0 %). This thread outranks them. When the bake got next to nothing for a few
+    // seconds, or the game isn't the window in front, it may use every core, still after everybody
+    // else's work.
+    DWORD WINAPI Watch( void* )
+    {
+        SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL );
+        THREAD_POWER_THROTTLING_STATE full{};
+        full.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+        full.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+        SetThreadInformation( GetCurrentThread(), ThreadPowerThrottling, &full, sizeof( full ) );
+        const DWORD game = ParentProcess();
+        auto used = []()
+        {
+            FILETIME made, ended, kernel, user;
+            if ( !GetProcessTimes( GetCurrentProcess(), &made, &ended, &kernel, &user ) ) return 0.0;
+            auto seconds = []( const FILETIME& t ) { return ( double( t.dwHighDateTime ) * 4294967296.0 + double( t.dwLowDateTime ) ) * 1e-7; };
+            return seconds( kernel ) + seconds( user );
+        };
+        double last = used();
+        int hungry = 0, freeFor = 0;   // seconds
+        bool efficient = true;
+        for ( ;; )
+        {
+            Sleep( 1000 );
+            const double now = used();
+            hungry = now - last < 0.2 ? hungry + 1 : 0;
+            last = now;
+            if ( hungry >= 3 ) freeFor = 30;   // then the slow cores get another try
+            else if ( freeFor > 0 ) freeFor--;
+            DWORD front = 0;
+            GetWindowThreadProcessId( GetForegroundWindow(), &front );
+            const bool want = freeFor == 0 && ( front == game || game == 0 );
+            if ( want != efficient ) Efficient( efficient = want );
+        }
+    }
+
+    int SoundMap( const std::wstring& jobPath, const std::wstring& outPath, const std::wstring& statusPath )
+    {
+        Efficient( true );
+        if ( const HANDLE watch = CreateThread( nullptr, 0, Watch, nullptr, 0, nullptr ) ) CloseHandle( watch );
         pbs::soundmap::BakeJob job;
         pbs::geo::World world;
         std::string error;

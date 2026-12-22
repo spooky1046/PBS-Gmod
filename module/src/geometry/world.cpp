@@ -76,28 +76,6 @@ namespace pbs::geo
 
         constexpr float kHuge = 1e30f;
 
-        bool SegmentHitsBox( Vec3 a, Vec3 d, Vec3 mins, Vec3 maxs )
-        {
-            float t0 = 0.0f, t1 = 1.0f;
-            const float o[ 3 ] = { a.x, a.y, a.z }, dir[ 3 ] = { d.x, d.y, d.z };
-            const float lo[ 3 ] = { mins.x, mins.y, mins.z }, hi[ 3 ] = { maxs.x, maxs.y, maxs.z };
-            for ( int i = 0; i < 3; i++ )
-            {
-                if ( std::fabs( dir[ i ] ) < 1e-12f )
-                {
-                    if ( o[ i ] < lo[ i ] || o[ i ] > hi[ i ] ) return false;
-                    continue;
-                }
-                const float inv = 1.0f / dir[ i ];
-                float ta = ( lo[ i ] - o[ i ] ) * inv, tb = ( hi[ i ] - o[ i ] ) * inv;
-                if ( ta > tb ) std::swap( ta, tb );
-                t0 = std::max( t0, ta );
-                t1 = std::min( t1, tb );
-                if ( t0 > t1 ) return false;
-            }
-            return true;
-        }
-
         // Moller-Trumbore; returns the fraction along a->b, or -1.
         float SegmentTriangle( Vec3 a, Vec3 d, Vec3 p0, Vec3 p1, Vec3 p2 )
         {
@@ -314,26 +292,8 @@ namespace pbs::geo
 
     void Bvh::Query( Vec3 a, Vec3 b, const std::function<void( int )>& visit ) const
     {
-        if ( m_nodes.empty() ) return;
-        const Vec3 d = b - a;
-        int stack[ 128 ];
-        int top = 0;
-        stack[ top++ ] = 0;
-        while ( top > 0 )
-        {
-            const Node& n = m_nodes[ size_t( stack[ --top ] ) ];
-            if ( !SegmentHitsBox( a, d, n.mins, n.maxs ) ) continue;
-            if ( n.left < 0 )
-            {
-                for ( int i = n.first; i < n.first + n.count; i++ ) visit( m_items[ size_t( i ) ] );
-                continue;
-            }
-            if ( top + 2 <= 128 )
-            {
-                stack[ top++ ] = n.left;
-                stack[ top++ ] = n.right;
-            }
-        }
+        const float all = 1.0f;
+        Each( a, b, all, [ & ]( int i ) { visit( i ); return false; } );
     }
 
     void Bvh::QueryBox( Vec3 lo, Vec3 hi, const std::function<void( int )>& visit ) const
@@ -462,30 +422,67 @@ namespace pbs::geo
         } );
     }
 
-    float World::FirstHit( Vec3 a, Vec3 b, int* solid ) const
+    float World::FirstHit( Vec3 a, Vec3 b, int* solid, int* ground ) const
     {
         float best = 1.0f;
-        int which = -1;
-        solidBvh.Query( a, b, [ & ]( int i )
+        int which = -1, tri = -1;
+        solidBvh.Each( a, b, best, [ & ]( int i )
         {
             const ConvexSolid& s = solids[ size_t( i ) ];
             float t0, t1;
             if ( s.kind == SolidKind::Block && ClipSegment( s, a, b, t0, t1 ) && t0 < best ) { best = t0; which = i; }
+            return false;
         } );
-        TraceTerrain( a, b, [ & ]( int, float t ) { if ( t < best ) { best = t; which = -1; } } );
+        const Vec3 d = b - a;
+        terrainBvh.Each( a, b, best, [ & ]( int i )
+        {
+            const auto& v = terrain.triangles[ size_t( i ) ];
+            const float t = SegmentTriangle( a, d, terrain.vertices[ size_t( v[ 0 ] ) ], terrain.vertices[ size_t( v[ 1 ] ) ], terrain.vertices[ size_t( v[ 2 ] ) ] );
+            if ( t >= 0.0f && t < best ) { best = t; which = -1; tri = i; }
+            return false;
+        } );
         if ( solid ) *solid = which;
+        if ( ground ) *ground = tri;
         return best;
     }
 
-    bool World::InsideBlockingSolid( Vec3 p ) const
+    bool World::Blocked( Vec3 a, Vec3 b, float before ) const
     {
-        bool inside = false;
-        solidBvh.Query( p, p, [ & ]( int i )
+        if ( solidBvh.Each( a, b, before, [ & ]( int i )
         {
             const ConvexSolid& s = solids[ size_t( i ) ];
-            if ( !inside && s.kind == SolidKind::Block && PointInside( s, p, -0.1f ) ) inside = true;
+            float t0, t1;
+            return s.kind == SolidKind::Block && ClipSegment( s, a, b, t0, t1 ) && t0 < before;
+        } ) ) return true;
+        const Vec3 d = b - a;
+        return terrainBvh.Each( a, b, before, [ & ]( int i )
+        {
+            const auto& v = terrain.triangles[ size_t( i ) ];
+            const float t = SegmentTriangle( a, d, terrain.vertices[ size_t( v[ 0 ] ) ], terrain.vertices[ size_t( v[ 1 ] ) ], terrain.vertices[ size_t( v[ 2 ] ) ] );
+            return t >= 0.0f && t < before;
         } );
-        return inside;
+    }
+
+    float World::OutOfGround( Vec3 a, Vec3 b ) const
+    {
+        if ( terrain.triangles.empty() ) return -1.0f;
+        int tri = -1;
+        const float t = FirstHit( a, b, nullptr, &tri );
+        if ( tri < 0 ) return -1.0f;
+        const auto& v = terrain.triangles[ size_t( tri ) ];
+        const Vec3 p0 = terrain.vertices[ size_t( v[ 0 ] ) ];
+        const Vec3 n = CrossF( terrain.vertices[ size_t( v[ 1 ] ) ] - p0, terrain.vertices[ size_t( v[ 2 ] ) ] - p0 );
+        return Dot( n, b - a ) > 0.0f ? t : -1.0f;
+    }
+
+    bool World::InsideBlockingSolid( Vec3 p, float margin ) const
+    {
+        const float all = 1.0f;
+        return solidBvh.Each( p, p, all, [ & ]( int i )
+        {
+            const ConvexSolid& s = solids[ size_t( i ) ];
+            return s.kind == SolidKind::Block && PointInside( s, p, margin );
+        } );
     }
 
     bool World::InWater( Vec3 p ) const

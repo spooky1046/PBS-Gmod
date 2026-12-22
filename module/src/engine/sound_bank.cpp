@@ -256,7 +256,7 @@ namespace pbs
         std::vector<float> samples;
         ma_uint64 known = 0;
         if ( ma_decoder_get_length_in_pcm_frames( &decoder, &known ) == MA_SUCCESS && known > 0 )
-            samples.reserve( size_t( known ) * channels );
+            samples.reserve( size_t( std::min<ma_uint64>( known, ma_uint64( 1 ) << 26 ) ) * channels );   // a broken header can claim any length
 
         float chunk[ 4096 ];
         const ma_uint64 chunkFrames = 4096 / channels;
@@ -378,7 +378,7 @@ namespace pbs
                     smplEnd = int64_t( U32( body + 36 + 12 ) );
                 }
             }
-            pos += 8 + size + ( size & 1 );
+            pos += size_t( 8 ) + size + ( size & 1 );   // size_t: a broken file's size must not wrap round to 0 and loop for ever
         }
 
         if ( fileRate == 0 || ( cueStart < 0 && smplStart < 0 ) ) return;

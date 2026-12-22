@@ -436,7 +436,7 @@ LUA_FUNCTION( SetSettings )
     s.wind = std::clamp( FieldNumber( LUA, 1, "wind", s.wind ), 0.0f, 1.0f );
     s.bodyBlock = std::clamp( FieldNumber( LUA, 1, "bodyBlock", s.bodyBlock ), 0.0f, 1.0f );
     s.otherRooms = std::clamp( FieldNumber( LUA, 1, "otherRooms", s.otherRooms ), 0.0f, 3.0f );
-    s.earlyLevel = std::clamp( FieldNumber( LUA, 1, "earlyLevel", s.earlyLevel ), 0.0f, 4.0f );
+    s.earlyLevel = std::clamp( FieldNumber( LUA, 1, "earlyLevel", s.earlyLevel ), 0.0f, 4.5f );
     s.wallSound = std::clamp( FieldNumber( LUA, 1, "wallSound", s.wallSound ), 0.0f, 3.0f );
     s.tone.lowCutHz = std::clamp( FieldNumber( LUA, 1, "toneLowCut", s.tone.lowCutHz ), 0.0f, 20000.0f );
     s.tone.highCutHz = std::clamp( FieldNumber( LUA, 1, "toneHighCut", s.tone.highCutHz ), 0.0f, 20000.0f );

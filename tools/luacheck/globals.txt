@@ -19,3 +19,5 @@ gamemode getmetatable gui gwater2 hook include input ipairs isangle isfunction i
 isvector jit math net next notification os pairs pbs pcall pk_pills player print rawget render require
 scripted_ents select setmetatable sound spawnmenu string surface system table timer tobool tonumber tostring
 undo unpack util vector_origin vgui weapons xpcall
+CHAN_BODY
+SafeRemoveEntityDelayed

@@ -163,6 +163,7 @@ end
 -- on the game thread that took about 185 ms on gm_mallparking_plus and gm_boreas); done( ok, err,
 -- stale ) once it is in use or failed. One load at a time: asked again meanwhile, it loads again
 -- after (the door list came in the meantime).
+-- done also gets the bake's quality and whether it is the host's.
 function SoundMap.Load( done )
 	if ( !PBS.module or !PBS.module.SoundMapLoad ) then local why = NoModule() if ( done ) then done( false, why ) end return false, why end
 	local l = SoundMap.loading
@@ -202,7 +203,7 @@ PBS.Hook( "Think", "pbs_soundmap_load", function()
 		SoundMap.loadedWithDoors = l.withDoors
 		Adopted()
 	end
-	if ( l.done ) then l.done( r.ok, r.error, r.stale ) end
+	if ( l.done ) then l.done( r.ok, r.error, r.stale, r.quality, r.shared ) end
 	-- Asked again meanwhile, or the door list came while it loaded: link those doors.
 	if ( l.again or ( r.ok and !r.shared and !l.withDoors and SoundMap.serverDoors ) ) then SoundMap.Load( l.afterDone ) end
 end )
@@ -285,8 +286,9 @@ end
 PBS.Hook( "Think", "pbs_soundmap_estimate", function()
 	if ( !SoundMap.estimating ) then return end
 	local r = PBS.module.SoundMapEstimateResult()
-	if ( !r ) then return end
+	if ( r == nil ) then return end
 	SoundMap.estimating = false
+	if ( !r ) then return end   -- forgotten with the sound map (deleted, the walls read again): asked for again when it's needed
 	SoundMap.estimate = ( r.air or 0 ) > 0 and r or { failed = r.error or "no air found" }
 end )
 
@@ -725,10 +727,12 @@ end
 -- list has settled, so a new map works within seconds; the chosen quality then replaces it. With under
 -- 2 GB of memory free it stays with the Fast one, with under 1 GB it doesn't bake.
 local AUTO_DELAY, AUTO_TRIES, AUTO_MIN_FREE, AUTO_MIN_REFINE = 4, 30, 1e9, 2e9
-local function AutoBake( stale, last )
+-- refine: a quick first bake is in use whose better one never finished (you left the map before it did,
+-- or memory was short).
+local function AutoBake( stale, last, refine )
 	local function Stop() timer.Remove( "pbs_bake_auto" ) end
 	if ( !cv.auto:GetBool() or !PBS.engineReady or NeverList()[ game.GetMap() ] or SoundMap.Status() == "baking" ) then return Stop() end
-	if ( SoundMap.info and !stale ) then return Stop() end   -- one came in the meantime
+	if ( SoundMap.info and !stale and !( refine and SoundMap.info.quality == 0 ) ) then return Stop() end   -- one came in the meantime
 	if ( !SoundMap.serverDoors or SysTime() - ( SoundMap.doorsAt or 0 ) < 1 ) then
 		-- The list comes in parts after you spawn: looked at again in a second.
 		if ( last ) then MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "not baking the sound map by itself: the server hasn't sent the map's doors\n" ) end
@@ -740,13 +744,14 @@ local function AutoBake( stale, last )
 		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, string.format( "not baking the sound map by itself: only %.1f GB of memory free (1 GB needed)\n", free / 1e9 ) )
 		return
 	end
+	if ( refine and free and free < AUTO_MIN_REFINE ) then return end   -- the quick one will do for now
 	local ok, err = SoundMap.BakeSmart( nil, true )
-	if ( ok ) then Say( stale and "This map's sound map is from an older version: a new one is being made in the background." or "New map: its sound map is being made in the background. Just play on." )
+	if ( ok ) then Say( refine and "This map has only had its quick bake: the better one is being made in the background." or stale and "This map's sound map is from an older version: a new one is being made in the background." or "New map: its sound map is being made in the background. Just play on." )
 	else MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "bake didn't start: ", tostring( err ), "\n" ) end
 end
 
 -- No usable sound map: the host's, then a bake (by itself or asked).
-local function WithoutSoundMap( stale )
+local function WithoutSoundMap( stale, refine )
 	local function Own()
 		-- Tests bake on their own; maps marked "never" are left alone; once a session is enough.
 		local wanted = GetConVar( "pbs_bake_prompt" )
@@ -755,15 +760,16 @@ local function WithoutSoundMap( stale )
 			local tries = 0
 			timer.Create( "pbs_bake_auto", 1, AUTO_DELAY + AUTO_TRIES, function()
 				tries = tries + 1
-				if ( tries >= AUTO_DELAY ) then AutoBake( stale, tries == AUTO_DELAY + AUTO_TRIES ) end
+				if ( tries >= AUTO_DELAY ) then AutoBake( stale, tries == AUTO_DELAY + AUTO_TRIES, refine ) end
 			end )
 			return
 		end
+		if ( refine ) then return end
 		if ( SoundMap.prompted or ( wanted and !wanted:GetBool() ) ) then return end
 		SoundMap.prompted = true
 		timer.Simple( 3, function() SoundMap.Prompt( stale ) end )
 	end
-	if ( !cv.accept:GetBool() ) then Own() return end
+	if ( refine or !cv.accept:GetBool() ) then Own() return end
 	SoundMap.RequestShared( function( ok, why )
 		if ( ok ) then Say( "Sound map received from the host." ) return end
 		MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map from the host (", tostring( why ), ")\n" )
@@ -773,17 +779,22 @@ end
 
 local tried
 PBS.Hook( "Think", "pbs_soundmap_join", function()
-	if ( tried or !PBS.Map or PBS.Map.state.phase != "active" or !PBS.module or !PBS.module.SoundMapLoad ) then return end
+	-- (Reading the map's walls again forgets the sound map too: it is loaded again after.)
+	if ( !PBS.Map or PBS.Map.state.phase != "active" ) then tried = false return end
+	if ( tried or !PBS.module or !PBS.module.SoundMapLoad ) then return end
 	tried = true
-	SoundMap.Load( function( ok, err, stale )
-		if ( ok and !stale ) then return end
+	SoundMap.Load( function( ok, err, stale, quality, shared )
+		if ( ok and !stale ) then
+			if ( quality == 0 and !shared and cv.refine:GetBool() and cv.quality:GetInt() > 0 ) then WithoutSoundMap( false, true ) end
+			return
+		end
 		if ( ok ) then MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "the sound map of ", game.GetMap(), " is from an older PBS: it works until a new bake replaces it\n" )
 		else MsgC( Color( 120, 220, 120 ), "[PBS] ", color_white, "no sound map for ", game.GetMap(), " (", tostring( err ), ")\n" ) end
 		WithoutSoundMap( ok and stale )
 	end )
 end )
 -- PBS switched off and on again forgets the map (and a load under way): load it again then.
-hook.Add( "PBS_EngineStopped", "pbs_soundmap", function() tried = false SoundMap.loading = nil timer.Remove( "pbs_bake_auto" ) end )
+hook.Add( "PBS_EngineStopped", "pbs_soundmap", function() tried = false SoundMap.loading, SoundMap.estimating = nil, nil timer.Remove( "pbs_bake_auto" ) end )
 
 -- A bake finished: the Fast one goes on to the chosen level; the last one tells the player once.
 local lastPhase

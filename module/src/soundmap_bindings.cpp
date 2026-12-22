@@ -15,7 +15,7 @@
 //   pbs.SoundMapLoadResult() -> nil (running) | false (none) | { ok, error, stale, quality, shared }   (how the last load went;
 //                           stale: made by an older bake, still usable until a new one replaces it). Round 13: a load
 //                           used to run on the game thread (about 185 ms on gm_mallparking_plus and gm_boreas).
-//   pbs.SoundMapEstimate( { seeds, people, maxAir } ) -> ok, error; pbs.SoundMapEstimateResult() -> nil (running) | { air, zoneAir, voxel, seconds, error }
+//   pbs.SoundMapEstimate( { seeds, people, maxAir } ) -> ok, error; pbs.SoundMapEstimateResult() -> nil (running) | false (none) | { air, zoneAir, voxel, seconds, error }
 //   pbs.SoundMapMemory() -> free bytes, total bytes (physical memory)
 //   pbs.SoundMapInfo() -> { regions, spaces, portals, doors, doorsLinked, doorsUnlinked, doorsInRoom, doorsOther, voxel, voxelAsked, quality, stale, airVoxels,
 //                           seconds, bytes, bakePeakBytes, processPeakBytes, sealedRooms, largestRoom, outdoorShare, phaseSeconds = {...} } | nil
@@ -681,7 +681,11 @@ namespace pbs
         LUA_FUNCTION( SoundMapEstimateResult )
         {
             std::lock_guard<std::mutex> lock( g_sm.mutex );
-            if ( !g_sm.estimateDone ) { LUA->PushNil(); return 1; }
+            if ( !g_sm.estimateDone )
+            {
+                if ( g_sm.estimateRunning ) LUA->PushNil(); else LUA->PushBool( false );
+                return 1;
+            }
             LUA->CreateTable();
             LUA->PushNumber( double( g_sm.estimateAir ) ); LUA->SetField( -2, "air" );
             LUA->PushNumber( double( g_sm.estimateZoneAir ) ); LUA->SetField( -2, "zoneAir" );

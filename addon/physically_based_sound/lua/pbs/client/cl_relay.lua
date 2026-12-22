@@ -10,6 +10,9 @@ local N, Rules, C = PBS.Net, PBS.Rules, PBS.Capture
 PBS.Relay = PBS.Relay or {}
 local Relay = PBS.Relay
 
+-- The time, standing still while singleplayer is paused, as the sounds do.
+local function Now() return PBS.Engine.Now() end
+
 local DEDUPE_WINDOW = 0.15
 local PENDING_TIMEOUT = 0.5
 local HOLD_TIME = 0.3     -- how long a first play waits for PBS before falling back to vanilla
@@ -27,7 +30,7 @@ local takeovers = {}      -- this client's loops and patches the game plays unti
 
 local takeLoops = CreateClientConVar( "pbs_take_loops", "1", true, false, "Loops the game started because PBS hadn't read their file yet are taken over by PBS as soon as it has. 0 = they stay the game's until they start again.", 0, 1 )
 
-local stats = { relayed = 0, localTaken = 0, vanillaFallback = 0, dupes = 0, unknownIds = 0, watchdogStops = 0, stops = 0, busyDrops = 0, held = 0, takenOver = 0 }
+local stats = { relayed = 0, localTaken = 0, vanillaFallback = 0, dupes = 0, unknownIds = 0, watchdogStops = 0, stops = 0, busyDrops = 0, held = 0, takenOver = 0, revived = 0 }
 Relay.stats = stats
 
 -- Tell the server whether relayed sounds should come to us through PBS.
@@ -52,9 +55,14 @@ cvars.AddChangeCallback( "pbs_enable", function() timer.Simple( 0.1, Relay.Updat
 
 local function SoundEnds( name, pitch )
 	local info = PBS.Engine.Info( name )
-	if ( !info ) then return SysTime() + 5, false end
+	if ( !info ) then return Now() + 5, false end
 	if ( info.loops ) then return math.huge, true end
-	return SysTime() + info.seconds / math.max( 0.1, ( pitch or 100 ) / 100 ) + 0.5, false
+	return Now() + info.seconds / math.max( 0.1, ( pitch or 100 ) / 100 ) + 0.5, false
+end
+
+local function Endless( name )
+	local info = PBS.Engine.Info( name )
+	return info != nil and info.loops == true
 end
 
 local function ReportLoop( name )
@@ -156,12 +164,12 @@ local function ReplaceRecord( inst )
 	if ( old and !old.holding ) then StopSoundRecord( old, 0.05 ) end
 end
 
--- Record a relayed sound that PBS has started playing.
+-- Record a relayed sound that PBS has started playing. (handle nil: a loop that got no voice, see Revive.)
 local function RecordRelayed( e, name, ent, handle, attached )
 	ReplaceRecord( e.inst )
 	local ends, loops = SoundEnds( name, e.pitch )
 	if ( loops ) then ReportLoop( name ) end
-	relayed[ e.inst ] = { handle = handle, ent = ent, name = name, pos = e.pos, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = SysTime(), attached = attached }
+	relayed[ e.inst ] = { handle = handle, ent = ent, name = name, pos = e.pos, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = Now(), attached = attached, level = e.level, heardVol = e.vol, heardPitch = e.pitch, lost = !handle or nil }
 	stats.relayed = stats.relayed + 1
 end
 
@@ -172,8 +180,10 @@ local function RelayedFallback( e, name, traced )
 	-- A loop's record stays until the server stops it (beta12: it was forgotten after 10 s, and a
 	-- later stop never reached the sound), and PBS takes it over once its file is read.
 	local lasts = e.patch or Rules.Loops( name )
-	local takeover = lasts and takeLoops:GetBool() and PBS.Engine.Pending( name ) and { e = e, deadline = SysTime() + TAKEOVER_TIME } or nil
-	relayed[ e.inst ] = { vanilla = true, ent = e.ent > 0 and Entity( e.ent ) or NULL, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, vanillaName = vanillaName, vol = e.vol, pitch = e.pitch, ends = lasts and math.huge or SysTime() + 10, lifecycle = lasts, started = SysTime(), takeover = takeover }
+	-- (A server without the file can't tell that it loops, and wouldn't list it as playing.)
+	if ( Rules.Loops( name ) ) then ReportLoop( name ) end
+	local takeover = lasts and takeLoops:GetBool() and PBS.Engine.Pending( name ) and { e = e, deadline = Now() + TAKEOVER_TIME } or nil
+	relayed[ e.inst ] = { vanilla = true, ent = e.ent > 0 and Entity( e.ent ) or NULL, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, vanillaName = vanillaName, vol = e.vol, pitch = e.pitch, ends = lasts and math.huge or Now() + 10, lifecycle = lasts, started = Now(), takeover = takeover }
 	stats.vanillaFallback = stats.vanillaFallback + 1
 	Trace( "fallback", name, e.ent, traced, "vanilla: not decoded yet" )
 end
@@ -183,7 +193,7 @@ end
 -- then does it fall back to vanilla. A held start that is stopped meanwhile never starts.
 local function PlayRelayed( e, name )
 	local key = e.ent .. "|" .. name
-	if ( recentLocal[ key ] and SysTime() - recentLocal[ key ] < DEDUPE_WINDOW ) then
+	if ( recentLocal[ key ] and Now() - recentLocal[ key ] < DEDUPE_WINDOW ) then
 		stats.dupes = stats.dupes + 1
 		Trace( "dupe", name, e.ent )
 		return
@@ -203,16 +213,17 @@ local function PlayRelayed( e, name )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, e.ent, traced )
+		if ( Endless( name ) ) then RecordRelayed( e, name, ent, nil, attached ) end
 	elseif ( handle ) then
 		Trace( "relayed", name, e.ent, traced, attached and "attached to you" or nil )
 		RecordRelayed( e, name, ent, handle, attached )
 	elseif ( PBS.Engine.Pending( name ) ) then
 		-- Still loading: hold the start, retried from Think, rather than losing it to vanilla.
-		local entry = { kind = "relayed", e = e, name = name, traced = traced, deadline = SysTime() + HOLD_TIME }
+		local entry = { kind = "relayed", e = e, name = name, traced = traced, deadline = Now() + HOLD_TIME, blast = blast }
 		held[ #held + 1 ] = entry
 		stats.held = stats.held + 1
 		ReplaceRecord( e.inst )
-		relayed[ e.inst ] = { holding = entry, ent = ent, name = name, lifecycle = e.patch, started = SysTime(), ends = entry.deadline + 1 }
+		relayed[ e.inst ] = { holding = entry, ent = ent, name = name, lifecycle = e.patch, started = Now(), ends = entry.deadline + 1 }
 		Trace( "hold", name, e.ent, traced, "waiting for PBS to decode" )
 	else
 		RelayedFallback( e, name, traced )
@@ -228,9 +239,10 @@ local function RetryRelayed( entry )
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local vel = IsValid( ent ) and ent:GetVelocity() or vector_origin
 	local pos, attached = PBS.Engine.SourcePosition( ent, e.pos, e.chan )
-	local handle, why = PBS.Engine.Play( name, pos, vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent, attach = attached and vector_origin or nil } )
+	local handle, why = PBS.Engine.Play( name, pos, vel, { level = e.level, pitch = e.pitch, volume = e.vol, impactMass = e.impactMass, chan = e.chan, ent = ent, attach = attached and vector_origin or nil, blast = entry.blast } )
 	if ( why == "busy" ) then
 		relayed[ e.inst ] = nil
+		if ( Endless( name ) ) then RecordRelayed( e, name, ent, nil, attached ) end
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, e.ent, entry.traced )
 		return true
@@ -238,7 +250,7 @@ local function RetryRelayed( entry )
 		Trace( "relayed", name, e.ent, entry.traced, attached and "attached to you" or nil )
 		RecordRelayed( e, name, ent, handle, attached )
 		return true
-	elseif ( SysTime() >= entry.deadline or !PBS.Engine.Pending( name ) ) then
+	elseif ( Now() >= entry.deadline or !PBS.Engine.Pending( name ) ) then
 		relayed[ e.inst ] = nil   -- RelayedFallback writes a fresh record
 		RelayedFallback( e, name, entry.traced )
 		return true
@@ -274,7 +286,7 @@ local function HandleEvent( e )
 	if ( e.type == N.START ) then
 		local name = names[ e.sound ]
 		if ( !name ) then
-			pending[ #pending + 1 ] = { e = e, t = SysTime() }
+			pending[ #pending + 1 ] = { e = e, t = Now() }
 			return
 		end
 		if ( e.delayMs > 0 ) then
@@ -325,7 +337,7 @@ end )
 net.Receive( N.LIVE, function()
 	local live = {}
 	for i = 1, net.ReadUInt( 16 ) do live[ net.ReadUInt( 16 ) ] = true end
-	local now = SysTime()
+	local now = Now()
 	for id, s in pairs( relayed ) do
 		if ( s.lifecycle and !live[ id ] and now - s.started > 1 ) then
 			StopSoundRecord( s, 0.1 )
@@ -367,7 +379,7 @@ end
 
 local function RecordLocal( h, handle )
 	ReplaceOnChannel( h.entIndex, h.chan, h.name, h.patch )
-	locals[ nextLocal ] = { handle = handle, ent = h.ent, entIndex = h.entIndex, name = h.name, origName = h.origName, chan = h.chan, vol = h.volume, pitch = h.pitch, patch = h.patch, pos = h.eventPos, ends = SoundEnds( h.name, h.pitch ), started = SysTime(), fixed = h.fixed, attached = h.fixed }
+	locals[ nextLocal ] = { handle = handle, ent = h.ent, entIndex = h.entIndex, name = h.name, origName = h.origName, chan = h.chan, vol = h.volume, pitch = h.pitch, patch = h.patch, pos = h.eventPos, ends = SoundEnds( h.name, h.pitch ), started = Now(), fixed = h.fixed, attached = h.fixed, level = h.level, ownDoppler = h.ownDoppler, heardVol = h.volume, heardPitch = h.pitch, lost = !handle or nil }
 	nextLocal = nextLocal + 1
 	stats.localTaken = stats.localTaken + 1
 end
@@ -378,7 +390,7 @@ end
 local function LocalFallback( h )
 	ReplaceOnChannel( h.entIndex, h.chan, h.name, h.patch )
 	local vanillaName = ReemitVanilla( h.name, h.eventPos, h.entIndex, h.chan, h.volume, h.level, h.flags, h.pitch )
-	locals[ nextLocal ] = { vanilla = true, ent = h.ent, entIndex = h.entIndex, name = h.name, origName = h.origName, vanillaName = vanillaName, pos = h.eventPos, chan = h.chan, ends = SysTime() + 10, started = SysTime() }
+	locals[ nextLocal ] = { vanilla = true, ent = h.ent, entIndex = h.entIndex, name = h.name, origName = h.origName, vanillaName = vanillaName, pos = h.eventPos, chan = h.chan, ends = Now() + 10, started = Now() }
 	nextLocal = nextLocal + 1
 	stats.vanillaFallback = stats.vanillaFallback + 1
 	Trace( "fallback", h.name, h.entIndex, h.data, "vanilla: not decoded yet" )
@@ -391,12 +403,13 @@ local function RetryLocal( h )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", h.name, h.entIndex, h.data )
+		if ( Endless( h.name ) ) then RecordLocal( h, nil ) end
 		return true
 	elseif ( handle ) then
 		Trace( "local", h.name, h.entIndex, h.data, h.fixed and "attached to you" or nil )
 		RecordLocal( h, handle )
 		return true
-	elseif ( SysTime() >= h.deadline or !PBS.Engine.Pending( h.name ) ) then
+	elseif ( Now() >= h.deadline or !PBS.Engine.Pending( h.name ) ) then
 		LocalFallback( h )
 		return true
 	end
@@ -532,12 +545,13 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, entIndex, data )
+		if ( Endless( name ) ) then RecordLocal( h, nil ) end
 		return false
 	end
 	if ( handle ) then
 		Trace( "local", name, entIndex, data, fixed and "attached to you" or nil )
 		RecordLocal( h, handle )
-		recentLocal[ key ] = SysTime()
+		recentLocal[ key ] = Now()
 		return false
 	end
 
@@ -549,15 +563,15 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 		Trace( "vanilla", name, entIndex, data, "not decoded yet" )
 		ReplaceOnChannel( entIndex, h.chan, name, patch )
 		if ( takeLoops:GetBool() and PBS.Engine.Pending( name ) ) then
-			h.since = SysTime()
+			h.since = Now()
 			h.deadline = h.since + TAKEOVER_TIME
 			takeovers[ #takeovers + 1 ] = h
 		end
 		return
 	end
-	recentLocal[ key ] = SysTime()   -- the server's relayed copy (if any) is the same sound
+	recentLocal[ key ] = Now()   -- the server's relayed copy (if any) is the same sound
 	if ( PBS.Engine.Pending( name ) ) then
-		h.deadline = SysTime() + HOLD_TIME
+		h.deadline = Now() + HOLD_TIME
 		held[ #held + 1 ] = h
 		stats.held = stats.held + 1
 		Trace( "hold", name, entIndex, data, "waiting for PBS to decode" )
@@ -612,6 +626,32 @@ end )
 -- times a second (the engine eases in between): every update reads the entity's position and
 -- velocity, and those make Lua garbage.
 local UPDATE_INTERVAL = 1 / 30
+
+-- With every voice taken the quietest gives way. A loop (an engine at idle, a fire) gets one again when
+-- there is room, going on from where it would be; until beta13 it stayed silent until its addon
+-- started it anew.
+local VOICE_CHECK, VOICE_RETRY = 0.5, 0.25
+local function Revive( s, now )
+	s.nextVoice = now + VOICE_RETRY
+	if ( ( s.vol or 1 ) < 0.004 or ( s.entIndex or 0 ) != 0 and !IsValid( s.ent ) ) then return end
+	local live = IsValid( s.ent ) and !s.ent:IsDormant()
+	local pos, attached = s.pos, false
+	if ( live ) then pos, attached = PBS.Engine.SourcePosition( s.ent, s.pos, s.chan ) end
+	if ( !pos ) then return end
+	local handle = PBS.Engine.Play( s.name, pos, live and s.ent:GetVelocity() or vector_origin, { level = s.level, pitch = s.pitch, volume = s.vol, chan = s.chan, ent = s.ent,
+		attach = attached and vector_origin or nil, ownDoppler = s.ownDoppler, start = ( now - s.started ) * math.max( 1, s.pitch or 100 ) / 100, arrived = true } )
+	if ( !handle ) then return end
+	s.handle, s.lost, s.nextUpdate = handle, nil, nil
+	s.heardVol, s.heardPitch = s.vol, s.pitch
+	s.attached, s.fixed, s.nextVoice = attached, s.fixed and attached or nil, now + VOICE_CHECK
+	stats.revived = stats.revived + 1
+end
+
+local function HasVoice( s, now )
+	s.nextVoice = now + VOICE_CHECK
+	return PBS.module.VoiceAlive( s.handle )
+end
+
 local due = {}   -- relayed loops the game plays for now
 local function UpdateSounds( tbl, now )
 	for k, s in pairs( tbl ) do
@@ -619,8 +659,20 @@ local function UpdateSounds( tbl, now )
 			due[ #due + 1 ] = s   -- after this: taking over writes a new record
 		elseif ( now > s.ends ) then
 			tbl[ k ] = nil
-		elseif ( s.handle and now >= ( s.nextUpdate or 0 ) and IsValid( s.ent ) ) then
+		elseif ( s.lost ) then
+			if ( now >= ( s.nextVoice or 0 ) ) then Revive( s, now ) end
+		elseif ( s.handle and s.ends == math.huge and now >= ( s.nextVoice or 0 ) and !HasVoice( s, now ) ) then
+			s.handle, s.lost = nil, true
+		elseif ( s.handle and now >= ( s.nextUpdate or 0 ) and !IsValid( s.ent ) ) then
+			-- A sound of the world's own, or one whose entity is gone: it stays where it is, but may fade.
 			s.nextUpdate = now + UPDATE_INTERVAL
+			if ( s.pos and !s.attached and ( s.vol != s.heardVol or s.pitch != s.heardPitch ) ) then
+				PBS.Engine.Update( s.handle, s.pos, vector_origin, s.vol, s.pitch )
+				s.heardVol, s.heardPitch = s.vol, s.pitch
+			end
+		elseif ( s.handle and now >= ( s.nextUpdate or 0 ) ) then
+			s.nextUpdate = now + UPDATE_INTERVAL
+			s.heardVol, s.heardPitch = s.vol, s.pitch
 			if ( s.attached ) then
 				PBS.Engine.Update( s.handle, vector_origin, vector_origin, s.vol, s.pitch )   -- volume and pitch only: it follows the listener
 			elseif ( s.ent:IsDormant() ) then
@@ -648,7 +700,7 @@ local function RetryHeld()
 end
 
 PBS.Hook( "Think", "pbs_relay_update", function()
-	local now = SysTime()
+	local now = Now()
 	if ( #held > 0 ) then RetryHeld() end
 	UpdateSounds( relayed, now )
 	UpdateSounds( locals, now )

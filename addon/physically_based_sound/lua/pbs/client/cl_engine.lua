@@ -125,6 +125,7 @@ end
 function Engine.Shutdown()
 	if ( PBS.module and PBS.engineReady ) then PBS.module.Shutdown() end
 	PBS.engineReady = false
+	Engine.submerged, Engine.cabin, Engine.filter = nil, nil, nil   -- a new engine is told anew
 	PBS.Sounds.Reset()
 	hook.Run( "PBS_EngineStopped" )
 end
@@ -173,6 +174,10 @@ end )
 local volumeCvar = GetConVar( "volume" )
 local muteUnfocused = GetConVar( "snd_mute_losefocus" )
 local lastGain, lastPaused, nextDeviceCheck = -1, nil, 0
+local pausedAt, pausedFor = nil, 0
+
+-- The time as the sounds have it: it stands still while singleplayer is paused.
+function Engine.Now() return ( pausedAt or SysTime() ) - pausedFor end
 
 PBS.Hook( "Think", "pbs_engine_state", function()
 	if ( !PBS.engineReady ) then return end
@@ -232,6 +237,8 @@ PBS.Hook( "Think", "pbs_engine_state", function()
 	if ( paused != lastPaused ) then
 		PBS.module.SetPaused( paused )
 		lastPaused = paused
+		if ( paused ) then pausedAt = SysTime()
+		elseif ( pausedAt ) then pausedAt, pausedFor = nil, pausedFor + SysTime() - pausedAt end
 	end
 
 	-- Recover a lost output device (unplugged headset, driver reset).

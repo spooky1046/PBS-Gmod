@@ -131,7 +131,8 @@ namespace pbs
 
         // Moving geometry: a brush model of the map (doors, trains) or a set of hulls, placed
         // by its entity's transform. key is the entity index.
-        void SetModelObject( int key, int model, const geo::Transform& transform );
+        // group: as a thing's (below): a door never blocks its own creaking.
+        void SetModelObject( int key, int model, const geo::Transform& transform, int group = 0 );
         void SetHullObject( int key, const std::vector<std::vector<Vec3>>& hulls, int material, const geo::Transform& transform );
         void MoveObject( int key, const geo::Transform& transform );
         void RemoveObject( int key );
@@ -227,7 +228,10 @@ namespace pbs
             int group = 0;
             std::vector<int> inside;
         };
-        static void Aim( Snapshot& s, Vec3 listener, Vec3 source, int group );
+        // Puts both ends out of what they are stuck in (the ear only when it is in a wall).
+        static void Aim( Snapshot& s, Vec3& listener, Vec3& source, int group );
+        static float FirstHit( const Snapshot& s, Vec3 a, Vec3 b );
+        static Vec3 ProbePoint( const Snapshot& s, Vec3 listener, Vec3 source, float radius );
         // Calls visit( object, its geometry ) for the objects whose box the line a-b passes, without
         // those that don't count for the sound at hand.
         template <class F> static void EachCrossed( const Snapshot& s, Vec3 a, Vec3 b, F&& visit );

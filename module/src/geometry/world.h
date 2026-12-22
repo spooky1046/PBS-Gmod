@@ -12,8 +12,10 @@
 
 #include "bsp.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -62,12 +64,62 @@ namespace pbs::geo
         void Bounds( Vec3& mins, Vec3& maxs ) const;
     };
 
+    // Does a + d * t meet the box for a t in 0..most?
+    inline bool SegmentHitsBox( Vec3 a, Vec3 d, Vec3 mins, Vec3 maxs, float most = 1.0f )
+    {
+        float t0 = 0.0f, t1 = most;
+        const float o[ 3 ] = { a.x, a.y, a.z }, dir[ 3 ] = { d.x, d.y, d.z };
+        const float lo[ 3 ] = { mins.x, mins.y, mins.z }, hi[ 3 ] = { maxs.x, maxs.y, maxs.z };
+        for ( int i = 0; i < 3; i++ )
+        {
+            if ( std::fabs( dir[ i ] ) < 1e-12f )
+            {
+                if ( o[ i ] < lo[ i ] || o[ i ] > hi[ i ] ) return false;
+                continue;
+            }
+            const float inv = 1.0f / dir[ i ];
+            float ta = ( lo[ i ] - o[ i ] ) * inv, tb = ( hi[ i ] - o[ i ] ) * inv;
+            if ( ta > tb ) std::swap( ta, tb );
+            t0 = std::max( t0, ta );
+            t1 = std::min( t1, tb );
+            if ( t0 > t1 ) return false;
+        }
+        return true;
+    }
+
     // Bounding volume hierarchy over boxes; Query visits every item whose box the segment touches.
     class Bvh
     {
     public:
         void Build( const std::vector<Vec3>& mins, const std::vector<Vec3>& maxs );
         void Query( Vec3 a, Vec3 b, const std::function<void( int )>& visit ) const;
+        // The same until `visit` answers true (then so does this). `most`: how far along the segment
+        // still matters; `visit` may bring it nearer (the nearest hit so far).
+        template <class F> bool Each( Vec3 a, Vec3 b, const float& most, F&& visit ) const
+        {
+            if ( m_nodes.empty() ) return false;
+            const Vec3 d = b - a;
+            int stack[ 128 ];
+            int top = 0;
+            stack[ top++ ] = 0;
+            while ( top > 0 )
+            {
+                const Node& n = m_nodes[ size_t( stack[ --top ] ) ];
+                if ( !SegmentHitsBox( a, d, n.mins, n.maxs, most ) ) continue;
+                if ( n.left < 0 )
+                {
+                    for ( int i = n.first; i < n.first + n.count; i++ )
+                        if ( visit( m_items[ size_t( i ) ] ) ) return true;
+                    continue;
+                }
+                if ( top + 2 <= 128 )
+                {
+                    stack[ top++ ] = n.left;
+                    stack[ top++ ] = n.right;
+                }
+            }
+            return false;
+        }
         // Items whose node boxes overlap [lo, hi] (the caller checks the items' own bounds).
         void QueryBox( Vec3 lo, Vec3 hi, const std::function<void( int )>& visit ) const;
         bool Empty() const { return m_nodes.empty(); }
@@ -146,8 +198,15 @@ namespace pbs::geo
         void TraceTerrain( Vec3 a, Vec3 b, const std::function<void( int, float )>& visit ) const;
         // First blocking hit along a->b (solids and terrain), as a fraction; 1 when clear.
         // solid: index of the solid hit, or -1 (terrain or nothing).
-        float FirstHit( Vec3 a, Vec3 b, int* solid = nullptr ) const;
-        bool InsideBlockingSolid( Vec3 p ) const;
+        // ground: index of the terrain triangle hit, or -1.
+        float FirstHit( Vec3 a, Vec3 b, int* solid = nullptr, int* ground = nullptr ) const;
+        // Does anything block a->b before that fraction of it? Stops at the first (sight lines).
+        bool Blocked( Vec3 a, Vec3 b, float before ) const;
+        // Terrain is an open surface with no inside: the fraction at which a->b comes out of it from
+        // below, when that is the first thing it meets; else -1.
+        float OutOfGround( Vec3 a, Vec3 b ) const;
+        // margin: how far out of a solid still counts as inside (negative: how deep in it must be).
+        bool InsideBlockingSolid( Vec3 p, float margin = -0.1f ) const;
         bool InWater( Vec3 p ) const;   // inside a water (or slime) brush
         // The tree under a box: the last node that holds all of it (to start InSolidLeaf from, for
         // points in the box), or a leaf when the box lies in one.

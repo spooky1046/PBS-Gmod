@@ -516,7 +516,7 @@ local function Track( ent )
 	local pos, ang = Pose( ent )
 	if ( brush ) then
 		if ( !Map.dynamicModels or !Map.dynamicModels[ brush ] ) then return end
-		PBS.module.ObjectModel( index, brush, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r )
+		PBS.module.ObjectModel( index, brush, pos.x, pos.y, pos.z, ang.p, ang.y, ang.r, Map.RootOf( ent ):EntIndex() )
 	elseif ( ent:GetClass() == "prop_door_rotating" ) then
 		local h = Map.ModelHulls( model, 6 )
 		if ( !h ) then return end

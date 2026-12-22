@@ -18,6 +18,18 @@ namespace pbs
 
         static float Coefficient( float hz, int sampleRate ) { return 1.0f - std::exp( -6.2831853f * hz / float( sampleRate ) ); }
 
+        // The gain going from one to the other over the block.
+        void Process( float* x, int n, float coefficient, float fromDb, float toDb, bool high )
+        {
+            if ( fromDb == toDb ) { Process( x, n, coefficient, toDb, high ); return; }
+            const float from = std::pow( 10.0f, fromDb / 20.0f ) - 1.0f, step = ( std::pow( 10.0f, toDb / 20.0f ) - 1.0f - from ) / float( n );
+            for ( int i = 0; i < n; i++ )
+            {
+                state += coefficient * ( x[ i ] - state );
+                x[ i ] += ( from + step * float( i + 1 ) ) * ( high ? x[ i ] - state : state );
+            }
+        }
+
         void Process( float* x, int n, float coefficient, float gainDb, bool high )
         {
             const float g = std::pow( 10.0f, gainDb / 20.0f ) - 1.0f;

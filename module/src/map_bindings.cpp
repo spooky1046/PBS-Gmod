@@ -940,12 +940,13 @@ namespace pbs
             return 7;
         }
 
-        // pbs.ObjectModel( key, model, x, y, z, pitch, yaw, roll ): a moving brush model.
+        // pbs.ObjectModel( key, model, x, y, z, pitch, yaw, roll, group ): a moving brush model. group: the
+        // entity it belongs to (its own sounds pass it).
         LUA_FUNCTION( ObjectModel )
         {
             const int key = int( LUA->CheckNumber( 1 ) ), model = int( LUA->CheckNumber( 2 ) );
             const geo::Transform t = ArgTransform( LUA, 3 );
-            if ( Occ() ) Occ()->SetModelObject( key, model, t );
+            if ( Occ() ) Occ()->SetModelObject( key, model, t, LUA->IsType( 9, Type::Number ) ? int( LUA->GetNumber( 9 ) ) : 0 );
             if ( Refl() ) Refl()->SetModelObject( key, model, t );
             return 0;
         }

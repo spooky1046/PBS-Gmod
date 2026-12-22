@@ -155,7 +155,7 @@ end
 -- Read queued files a chunk at a time.
 
 PBS.Hook( "Think", "pbs_sound_reader", function()
-	if ( !PBS.module ) then return end
+	if ( !PBS.engineReady ) then return end   -- without an engine the module refuses the data, and the file would count as failed
 	local budget = CHUNK_BYTES
 
 	while ( budget > 0 ) do

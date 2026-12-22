@@ -277,7 +277,8 @@ namespace pbs
 
         {
             std::unique_lock<std::mutex> lock( m_mutex, std::try_to_lock );
-            if ( lock.owns_lock() && m_hasPending )
+            // (Not in the middle of a cross-fade: the set fading out would be cut off.)
+            if ( lock.owns_lock() && m_hasPending && m_fade >= 1.0f )
             {
                 m_hasPending = false;
                 std::vector<FarTap> taps = std::move( m_pending );

@@ -104,6 +104,9 @@ namespace pbs
         Shelf toneLow, toneHigh;      // the sound's own tone (impacts), on the mono input
         Shelf tilt[ 2 ];              // above/below emphasis, per ear
         Shelf medium;                 // water and closed vehicles
+        float mediumDb = 0.0f, mediumHighDb = 0.0f, mediumLogHz = 0.0f;   // ... what is applied, eased (mediumLogHz 0: not started)
+        float awayMix = 0.5f;         // '>' files: how much of the right (going away) channel, eased
+        float outsideMs = 0.0f;       // how long the sound or you have been outside the sound map
         Bell ground;                  // ground effect dip
         Shelf bodyShelf;              // people and NPCs in the way
         float bodyDb = 0.0f;          // eased
@@ -125,20 +128,13 @@ namespace pbs
         // room, and what it sends to the room reverbs.
         soundmap::Propagation prop;
         bool hasProp = false;
-        IPLDirectEffect wayDirect = nullptr;
-        IPLBinauralEffect wayBinaural = nullptr;
-        IPLAudioBuffer wayIn{};       // mono
-        IPLAudioBuffer wayMono{};     // mono
-        IPLAudioBuffer wayOut{};      // stereo
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
         float appliedThump = 0.0f, thumpLow = 0.0f;   // that thump's share of your room's reverb, and its low-pass
         float wallAmp[ 2 ][ 3 ] = {};      // the same for the walls between: the next room's ringing, and a step's thump
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
         bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
         int awaitBlocks = 0;
-        Shelf wayLow, wayHigh;        // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
-        float appliedWayGain = -1.0f; // < 0: not started
-        Vec3 wayDir;                  // listener -> where it comes in (unit, eased)
+        Shelf wayLow[ 2 ], wayHigh[ 2 ];   // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
         float appliedOwnSend = -1.0f; // to your room's reverb
         float appliedNearSend = 0.0f; // to the next room's reverb
         int nearRegion = -1;          // that room
@@ -162,6 +158,8 @@ namespace pbs
         std::vector<float> send;      // mono, this block
         bool fed = false;             // something was sent this block
         int idle = 0;                 // blocks since it was last fed
+        float asked = 0.0f;           // the sends' energy this block (gains only)
+        float loud = 0.0f;            // the same, leaky (tau 200 ms): the quietest gives its place to a louder room
         Vec3 from;                    // the opening it is heard from (Source units)
         float area = 1.0f;            // m^2
         float fromWeight = 0.0f;      // the loudest send this block decides the opening
@@ -278,9 +276,10 @@ namespace pbs
         constexpr float kOtherRoomsBase = 1.41f;   // +3 dB: from other rooms "too quiet" (drop 9)
 
         // A 3-band tone (gains at 400 Hz, 2.5 kHz, 10 kHz) as an overall gain, a low shelf at 1 kHz
-        // and a high shelf at 5 kHz (one-pole, Shelf). The shelves are gentle and leak into the
-        // middle band, so the three are corrected until the response at the bands' centres is the
-        // target (a few rounds).
+        // and a high shelf at 5 kHz (one-pole, Shelf), each run twice at half its dB: once can't tilt
+        // by more than about 12 dB between two bands, and a shut door or two walls take more (beta14).
+        // The shelves are gentle and leak into the middle band, so the three are corrected until the
+        // response at the bands' centres is the target (a few rounds). lowDb, highDb: of one run.
         struct ThreeBand { float gain, lowDb, highDb; };
         ThreeBand DesignThreeBand( const float target[ 3 ], int sampleRate )
         {
@@ -295,14 +294,14 @@ namespace pbs
                 hp5[ b ] = 1.0f - a5 / ( 1.0f - ( 1.0f - a5 ) * zi );
             }
             const float t[ 3 ] = { std::max( 1e-6f, target[ 0 ] ), std::max( 1e-6f, target[ 1 ] ), std::max( 1e-6f, target[ 2 ] ) };
-            float g = t[ 1 ], gl = t[ 0 ] / t[ 1 ], gh = t[ 2 ] / t[ 1 ];
-            for ( int round = 0; round < 5; round++ )
+            float g = t[ 1 ], gl = std::sqrt( t[ 0 ] / t[ 1 ] ), gh = std::sqrt( t[ 2 ] / t[ 1 ] );
+            for ( int round = 0; round < 8; round++ )
             {
                 float actual[ 3 ];
-                for ( int b = 0; b < 3; b++ ) actual[ b ] = g * std::abs( ( 1.0f + ( gl - 1.0f ) * lp1[ b ] ) * ( 1.0f + ( gh - 1.0f ) * hp5[ b ] ) );
+                for ( int b = 0; b < 3; b++ ) actual[ b ] = g * std::norm( ( 1.0f + ( gl - 1.0f ) * lp1[ b ] ) * ( 1.0f + ( gh - 1.0f ) * hp5[ b ] ) );   // norm: twice
                 g *= t[ 1 ] / std::max( 1e-9f, actual[ 1 ] );
-                gl = std::clamp( gl * t[ 0 ] / std::max( 1e-9f, actual[ 0 ] ), 0.01f, 4.0f );
-                gh = std::clamp( gh * t[ 2 ] / std::max( 1e-9f, actual[ 2 ] ), 0.01f, 4.0f );
+                gl = std::clamp( gl * std::sqrt( t[ 0 ] / std::max( 1e-9f, actual[ 0 ] ) ), 0.05f, 16.0f );
+                gh = std::clamp( gh * std::sqrt( t[ 2 ] / std::max( 1e-9f, actual[ 2 ] ) ), 0.05f, 16.0f );
             }
             return { g, 20.0f * std::log10( gl ), 20.0f * std::log10( gh ) };
         }
@@ -398,12 +397,7 @@ namespace pbs
                  AllocateSilent( m_context, 1, config.frameSize, &v->directOut ) != IPL_STATUS_SUCCESS ||
                  AllocateSilent( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS ||
                  AllocateSilent( m_context, 1, config.frameSize, &v->pathIn ) != IPL_STATUS_SUCCESS ||
-                 AllocateSilent( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS ||
-                 iplDirectEffectCreate( m_context, &audio, &directSettings, &v->wayDirect ) != IPL_STATUS_SUCCESS ||
-                 iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &v->wayBinaural ) != IPL_STATUS_SUCCESS ||
-                 AllocateSilent( m_context, 1, config.frameSize, &v->wayIn ) != IPL_STATUS_SUCCESS ||
-                 AllocateSilent( m_context, 1, config.frameSize, &v->wayMono ) != IPL_STATUS_SUCCESS ||
-                 AllocateSilent( m_context, 2, config.frameSize, &v->wayOut ) != IPL_STATUS_SUCCESS )
+                 AllocateSilent( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS )
             {
                 m_voices.push_back( std::move( v ) );
                 error = "could not create voice effects";
@@ -547,11 +541,6 @@ namespace pbs
             if ( v->pathOut.data ) iplAudioBufferFree( m_context, &v->pathOut );
             if ( v->path ) iplPathEffectRelease( &v->path );
             if ( v->binaural ) iplBinauralEffectRelease( &v->binaural );
-            if ( v->wayDirect ) iplDirectEffectRelease( &v->wayDirect );
-            if ( v->wayBinaural ) iplBinauralEffectRelease( &v->wayBinaural );
-            if ( v->wayIn.data ) iplAudioBufferFree( m_context, &v->wayIn );
-            if ( v->wayMono.data ) iplAudioBufferFree( m_context, &v->wayMono );
-            if ( v->wayOut.data ) iplAudioBufferFree( m_context, &v->wayOut );
         }
         m_voices.clear();
         if ( m_roomBuses )
@@ -681,6 +670,11 @@ namespace pbs
             return kNoVoice;
         }
 
+        // No output device runs (headphones pulled out, the driver restarting): a sound that is over by
+        // the time it is back would only burst out then with all the others. Loops wait for it.
+        const bool endless = params.loop || ( data->Loops() && !params.once );
+        if ( m_config.openDevice && !endless && !( m_device && m_device->initialised && ma_device_is_started( &m_device->device ) ) ) return kNoVoice;
+
         int slotIndex = -1;
         for ( size_t i = 0; i < m_slots.size(); i++ )
             if ( !m_slots[ i ].busy ) { slotIndex = int( i ); break; }
@@ -689,7 +683,7 @@ namespace pbs
         info.busy = true;
         info.volume = params.volume;
         info.level = params.level;
-        info.loops = params.loop || ( data->Loops() && !params.once );
+        info.loops = endless;
         info.position = params.position;
         info.attached = params.attached;
         info.attachOffset = params.attachOffset;
@@ -1205,10 +1199,11 @@ namespace pbs
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
                 for ( auto& kind : v.wallAmp ) for ( float& a : kind ) a = 0.0f;
                 v.appliedThump = v.thumpLow = 0.0f;
-                v.wayLow.Reset();
-                v.wayHigh.Reset();
-                v.appliedWayGain = -1.0f;
-                v.wayDir = Vec3{};
+                for ( Shelf& f : v.wayLow ) f.Reset();
+                for ( Shelf& f : v.wayHigh ) f.Reset();
+                v.mediumLogHz = 0.0f;
+                v.awayMix = 0.5f;
+                v.outsideMs = 0.0f;
                 v.dirWorld = Vec3{};
                 v.primEntry = -1;
                 v.primChallengeMs = 0.0f;
@@ -1218,8 +1213,6 @@ namespace pbs
                 v.early.Start();
                 v.earlyUsed = false;
                 v.earlyTail = 0;
-                if ( v.wayDirect ) iplDirectEffectReset( v.wayDirect );
-                if ( v.wayBinaural ) iplBinauralEffectReset( v.wayBinaural );
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -1315,6 +1308,11 @@ namespace pbs
                         break;
                     }
                 }
+                // The bang itself is heard for a moment, but only as well as you hear right now (until
+                // beta13 a second one gave all your hearing back for 0.15 s).
+                m_deafFrom[ 0 ] = m_deafActive ? m_hearApplied[ 0 ] : 1.0f;
+                m_deafFrom[ 1 ] = m_deafActive ? m_hearApplied[ 1 ] : 1.0f;
+                m_deafToneFrom = m_deafActive && next.tone > 1e-3f ? std::min( 1.0f, m_ringShared.load( std::memory_order_relaxed ) / next.tone ) : 0.0f;
                 m_deaf = next;
                 m_deafActive = true;
                 m_deafEnding = false;
@@ -1435,7 +1433,14 @@ namespace pbs
         // Pausing fades the output over one block instead of cutting it (no click), then
         // freezes the voices until resumed.
         const float pauseTarget = m_paused ? 0.0f : 1.0f;
-        if ( m_pauseGain == 0.0f && pauseTarget == 0.0f ) return;
+        if ( m_pauseGain == 0.0f && pauseTarget == 0.0f )
+        {
+            // The limiter looks ahead: what it still holds comes out now (cut, it clicked, and came
+            // out on resuming).
+            if ( m_pauseFlush > 0 ) { m_pauseFlush--; m_limiter.Process( left, right, block ); }
+            return;
+        }
+        m_pauseFlush = 2;
 
         const bool reverb = m_reflections && m_reflections->Active();
         if ( reverb )
@@ -1465,9 +1470,10 @@ namespace pbs
                 RoomBus& b = m_roomBuses[ size_t( k ) ];
                 std::fill( b.send.begin(), b.send.end(), 0.0f );
                 b.fed = false;
+                b.asked = 0.0f;
                 b.fromWeight = 0.0f;
             }
-            RoomBusFor( m_blockRegion );
+            RoomBusFor( m_blockRegion, 0.0f );   // your own always gets one
             // You walked into another room (round 11): the room you left is heard from where you
             // left it, the doorway you just went through (you stand in it now), instead of from
             // whatever opening a sound last used, while its tail goes from all round you to there.
@@ -1578,6 +1584,12 @@ namespace pbs
         if ( m_deafActive )
         {
             HearingNow h = HearingAt( m_deafSeconds, m_deaf );
+            if ( m_deafSeconds < kDeafOnset + kDeafFall )
+            {
+                h.low = std::min( h.low, m_deafFrom[ 0 ] );
+                h.high = std::min( h.high, m_deafFrom[ 1 ] );
+                h.tone = std::max( h.tone, m_deafToneFrom );
+            }
             m_deafSeconds += double( block ) / m_config.sampleRate;
             if ( m_deafEnding )
             {
@@ -1782,6 +1794,14 @@ namespace pbs
             farWeight = t * t * ( 3.0f - 2.0f * t );
         }
 
+        // '>' files: the left channel is the sound coming at you, the right one going away.
+        if ( ( flags & SOUND_DOPPLERSTEREO ) && v.data->channels == 2 )
+        {
+            const float toward = distUnits > 1.0f ? UnitsToMetres( Dot( v.velocity - m_listener.velocity, toListener * ( 1.0f / distUnits ) ) ) : 0.0f;
+            const float target = std::clamp( 0.5f - toward / 16.0f, 0.0f, 1.0f );
+            v.awayMix = v.appliedGain < 0.0f ? target : v.awayMix + ( target - v.awayMix ) * ( 1.0f - std::exp( -float( block ) / ( 0.06f * float( m_config.sampleRate ) ) ) );
+        }
+
         // Fill the mono input.
         float* in = v.in.data[ 0 ];
         const SoundData& d = *v.data;
@@ -1806,6 +1826,7 @@ namespace pbs
             if ( ch == 1 ) return s[ f ];
             const float l = s[ f * 2 ], r = s[ f * 2 + 1 ];
             if ( flags & SOUND_DISTVARIANT ) return l * ( 1.0f - farWeight ) + r * farWeight;
+            if ( flags & SOUND_DOPPLERSTEREO ) return l * ( 1.0f - v.awayMix ) + r * v.awayMix;
             return 0.5f * ( l + r );
         };
 
@@ -1849,8 +1870,21 @@ namespace pbs
                 mediumHz = std::min( mediumHz, 1500.0f );
             }
         }
-        if ( mediumHighDb != 0.0f ) v.medium.Process( in, block, Shelf::Coefficient( mediumHz, m_config.sampleRate ), mediumHighDb, true );
-        const float mediumGain = std::pow( 10.0f, mediumDb / 20.0f );
+        // Over about 30 ms (until beta13 at once: diving, surfacing and getting into a car clicked).
+        {
+            const bool first = v.mediumLogHz <= 0.0f;
+            const float ease = first ? 1.0f : 1.0f - std::exp( -float( block ) / ( 0.03f * float( m_config.sampleRate ) ) );
+            v.mediumDb += ( mediumDb - v.mediumDb ) * ease;
+            const float before = first ? mediumHighDb : v.mediumHighDb;
+            v.mediumHighDb += ( mediumHighDb - v.mediumHighDb ) * ease;
+            // With nothing to muffle any more the filter only fades out where it is.
+            if ( first ) v.mediumLogHz = std::log( mediumHz );
+            else if ( mediumHighDb != 0.0f ) v.mediumLogHz += ( std::log( mediumHz ) - v.mediumLogHz ) * ease;
+            if ( first ) v.mediumDb = mediumDb, v.mediumHighDb = mediumHighDb;
+            if ( before < -0.01f || v.mediumHighDb < -0.01f )
+                v.medium.Process( in, block, Shelf::Coefficient( std::exp( v.mediumLogHz ), m_config.sampleRate ), before, v.mediumHighDb, true );
+        }
+        const float mediumGain = std::pow( 10.0f, v.mediumDb / 20.0f );
 
         // Ground effect: over soft ground at a distance, the middle tones cancel (Lua's estimate).
         if ( v.params.groundDipDb < -0.1f ) v.ground.Process( in, block, 500.0f, 0.7f, std::max( -15.0f, v.params.groundDipDb ), m_config.sampleRate );
@@ -1934,8 +1968,14 @@ namespace pbs
             soundmap::Propagation latest;
             if ( m_occlusion->PropagationFor( v.slot, v.generation, latest ) )
             {
-                v.prop = latest;
-                v.hasProp = true;
+                // Outside the map (up in an aircraft, noclip): not for a moment's flicker at its edge,
+                // but after a quarter of a second its last way through the rooms is over.
+                v.outsideMs = latest.valid ? 0.0f : v.outsideMs + 1000.0f * float( block ) / float( m_config.sampleRate );
+                if ( latest.valid || !v.hasProp || v.outsideMs > 250.0f )
+                {
+                    v.prop = latest;
+                    v.hasProp = true;
+                }
             }
         }
         const bool hasProp = mapped && v.hasProp && v.prop.valid && v.prop.sourceRegion < m_regionCount && v.prop.listenerRegion < m_regionCount;
@@ -2013,14 +2053,15 @@ namespace pbs
                 float* send = bus->send.data();
                 for ( int i = 0; i < block; i++ ) send[ i ] += in[ i ] * ( start + step * float( i + 1 ) );
                 bus->fed = true;
+                bus->asked += amp * amp;
             };
-            sendTo( RoomBusFor( m_blockRegion ), std::sqrt( std::max( 0.0f, ownEnergy ) ) * base, v.appliedOwnSend );
+            sendTo( RoomBusFor( m_blockRegion, 0.0f ), std::sqrt( std::max( 0.0f, ownEnergy ) ) * base, v.appliedOwnSend );
             // A step's thump out of the ceiling (plan P3) rings in your room as well: its bass only, as
             // loud as a sound of that strength in here would.
             const float thump = m_blockRegion >= 0 && m_blockRegion < m_regionCount ? v.wallAmp[ 1 ][ 0 ] * std::sqrt( std::max( 0.0f, m_regions[ m_blockRegion ].reverberant[ 0 ] ) ) * base : 0.0f;
             if ( thump > 1e-6f || v.appliedThump > 1e-6f )
             {
-                if ( RoomBus* bus = RoomBusFor( m_blockRegion ) )
+                if ( RoomBus* bus = RoomBusFor( m_blockRegion, 0.0f ) )
                 {
                     const float a = Shelf::Coefficient( 500.0f, m_config.sampleRate ), rise = ( thump - v.appliedThump ) / float( block );
                     for ( int i = 0; i < block; i++ )
@@ -2038,8 +2079,9 @@ namespace pbs
                 v.appliedNearSend = 0.0f;   // another room: fade in
             }
             const float nearAmp = std::sqrt( std::max( 0.0f, nearEnergy ) ) * base * kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
-            RoomBus* nearBus = nearRegion >= 0 ? RoomBusFor( nearRegion ) : nullptr;
-            sendTo( nearBus, nearAmp, v.appliedNearSend );
+            RoomBus* nearBus = nearRegion >= 0 && ( nearAmp > 1e-5f || v.appliedNearSend > 1e-5f ) ? RoomBusFor( nearRegion, nearAmp ) : nullptr;
+            if ( nearBus ) sendTo( nearBus, nearAmp, v.appliedNearSend );
+            else v.appliedNearSend = 0.0f;   // fades in when it gets one
             if ( nearBus && nearAmp > 1e-9f )
             {
                 // Where this voice's share comes in (round 11): its opening, crossed over to the room
@@ -2391,8 +2433,8 @@ namespace pbs
         const float gainStep = ( gain - gainStart ) / float( block );
         for ( int i = 0; i < block; i++ ) in[ i ] *= gainStart + gainStep * float( i + 1 );
         v.appliedGain = gain;
-        v.wayLow.Process( in, block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), tone.lowDb, false );
-        v.wayHigh.Process( in, block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), tone.highDb, true );
+        for ( Shelf& f : v.wayLow ) f.Process( in, block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), tone.lowDb, false );
+        for ( Shelf& f : v.wayHigh ) f.Process( in, block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), tone.highDb, true );
         // Air absorption over the primary arrival's length (the straight line, or the held way),
         // the one thing the direct effect still does.
         if ( m_settings.airAbsorption && audible )
@@ -2561,31 +2603,30 @@ namespace pbs
         }
     }
 
-    Engine::RoomBus* Engine::RoomBusFor( int region )
+    // amp: how loud it would be fed. A room's reverb that is under half as loud gives way (beta14: the
+    // first six kept theirs as long as anything at all fed them, however faint, and your own room or
+    // a shot next door went without).
+    Engine::RoomBus* Engine::RoomBusFor( int region, float amp )
     {
         if ( !m_roomBuses || !m_regions || region < 0 || region >= m_regionCount ) return nullptr;
         region = m_regions[ region ].bus;
         for ( int k = 0; k < kRoomBuses; k++ )
             if ( m_roomBuses[ size_t( k ) ].region == region ) return &m_roomBuses[ size_t( k ) ];
-        // A free one; else the one quiet the longest. One still ringing is only taken after 0.2 s
-        // without input; your own room's never.
+        // A free one; else a silent one, else the quietest; your own room's never.
         RoomBus* pick = nullptr;
         for ( int k = 0; k < kRoomBuses && !pick; k++ )
             if ( m_roomBuses[ size_t( k ) ].region < 0 ) pick = &m_roomBuses[ size_t( k ) ];
         if ( !pick )
         {
-            const int minIdle = int( 0.2f * float( m_config.sampleRate ) / float( m_config.frameSize ) );
-            float best = -1.0f;
+            float quietest = region == m_blockRegion ? 1e30f : 0.5f * amp * amp;
             for ( int k = 0; k < kRoomBuses; k++ )
             {
                 RoomBus& b = m_roomBuses[ size_t( k ) ];
-                if ( b.region == m_blockRegion || b.fed ) continue;
-                const bool silent = b.reverb.Silent();
-                if ( !silent && b.idle < minIdle ) continue;
-                const float score = ( silent ? 1e6f : 0.0f ) + float( b.idle );
-                if ( score > best )
+                if ( b.region == m_blockRegion ) continue;
+                const float level = !b.fed && b.reverb.Silent() ? -1.0f : std::max( b.loud, b.asked );
+                if ( level < quietest )
                 {
-                    best = score;
+                    quietest = level;
                     pick = &b;
                 }
             }
@@ -2622,6 +2663,7 @@ namespace pbs
         pick->region = region;
         pick->idle = 0;
         pick->fed = false;
+        pick->asked = pick->loud = 0.0f;
         pick->own = -1.0f;
         pick->appliedGain = -1.0f;
         pick->hasFrom = false;
@@ -2667,6 +2709,7 @@ namespace pbs
             {
                 if ( b.region < 0 ) continue;
                 b.idle = b.fed ? 0 : b.idle + 1;
+                b.loud += ( b.asked - b.loud ) * ( 1.0f - std::exp( -float( block ) / ( 0.2f * float( m_config.sampleRate ) ) ) );
                 if ( !b.fed && b.reverb.Silent() ) continue;   // nothing in it, nothing ringing
             }
             ringing++;
