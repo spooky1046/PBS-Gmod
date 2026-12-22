@@ -597,6 +597,20 @@ namespace pbs::soundmap
             const AirEstimate e = EstimateAir( in, voxel, zoneAir && voxel <= 16.0f ? 16000000 : 6000000, zoneAir != nullptr );
             if ( !e.error.empty() ) { error = e.error; return false; }
             if ( !e.complete ) continue;
+            // Ultra's zones again with cells of 16 units, the size its open air has, where that is no more
+            // than a small bake's work: cells of 32 miss the narrow rooms and corridors (a third of
+            // de_school2's zones, half of gm_bigmaze's, and the memory shown was up to 18 % low: beta12).
+            if ( zoneAir && voxel <= 16.0f && e.airVoxels < 16000000 )
+            {
+                const AirEstimate f = EstimateAir( in, 8.0f, 20000000, true );
+                if ( f.error.empty() && f.complete && f.airVoxels > 0 )
+                {
+                    air = f.airVoxels;
+                    *zoneAir = f.zoneAirVoxels;
+                    voxelCounted = 8.0f;
+                    return true;
+                }
+            }
             air = e.airVoxels;
             if ( zoneAir ) *zoneAir = e.zoneAirVoxels;   // Ultra's zones (round 13)
             voxelCounted = voxel;

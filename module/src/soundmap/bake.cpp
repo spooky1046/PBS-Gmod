@@ -1096,7 +1096,9 @@ namespace pbs::soundmap
             if ( set.coverSplit )
             {
                 auto labelAt = [ & ]( uint32_t id ) -> uint32_t& { return g.BrickOf( id ).label[ id % kBrickVoxels ]; };
-                std::vector<uint32_t> covered;
+                // (Lists only of the floods' edges, not of all the covered air: on Ultra's zones three of
+                // those were the bake's peak, 190 MB of de_school2's 800: beta12.)
+                auto flagsAt = [ & ]( uint32_t id ) -> uint16_t& { return g.BrickOf( id ).flags[ id % kBrickVoxels ]; };
                 for ( uint32_t id : air )
                 {
                     int x, y, z;
@@ -1108,7 +1110,6 @@ namespace pbs::soundmap
                         const int l = at( x, y, zz, b );
                         if ( l < 0 ) break;
                         b->flags[ size_t( l ) ] |= kFlagCovered;
-                        covered.push_back( Grid::Pack( g.BrickIndex( x, y, zz ), l ) );
                         if ( passOptions && passOptions->covered ) passOptions->covered->Set( x, y, zz );   // Ultra's zones (round 13)
                     }
                 }
@@ -1116,8 +1117,9 @@ namespace pbs::soundmap
                 // centre (k - 0.5) cubes inside; those within coverMinDepthM are shallow.
                 const int shallow = std::max( 1, int( std::ceil( set.coverMinDepthM / vm + 0.5f ) ) - 1 );
                 std::vector<uint32_t> frontier, next;
-                for ( uint32_t id : covered )
+                for ( uint32_t id : air )
                 {
+                    if ( !( flagsAt( id ) & kFlagCovered ) ) continue;
                     int x, y, z;
                     g.Unpack( id, x, y, z );
                     for ( const auto& f : kFace )
@@ -1149,8 +1151,19 @@ namespace pbs::soundmap
                 // them: the band inside a hangar's door, out to where its roof ends; not the eaves along
                 // a wall, which no deeper cube leads to (a doorway passes one cube of them on).
                 std::vector<uint32_t> grow;
-                for ( uint32_t id : covered )
-                    if ( labelAt( id ) == 0 ) { g.BrickOf( id ).flags[ id % kBrickVoxels ] |= kFlagIndoor; grow.push_back( id ); }
+                for ( uint32_t id : air )
+                {
+                    if ( !( flagsAt( id ) & kFlagCovered ) || labelAt( id ) != 0 ) continue;
+                    flagsAt( id ) |= kFlagIndoor;
+                    int x, y, z;
+                    g.Unpack( id, x, y, z );
+                    for ( const auto& f : kFace )
+                    {
+                        Brick* b;
+                        const int l = at( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ], b );
+                        if ( l >= 0 && ( b->flags[ size_t( l ) ] & kFlagCovered ) && b->label[ size_t( l ) ] == uint32_t( shallow ) ) { grow.push_back( id ); break; }
+                    }
+                }
                 for ( size_t q = 0; q < grow.size(); q++ )
                 {
                     const uint32_t d = labelAt( grow[ q ] ) == 0 ? uint32_t( shallow ) + 1 : labelAt( grow[ q ] );
@@ -1169,30 +1182,38 @@ namespace pbs::soundmap
                 // ... in a covered space of at least coverMinM3 (a bus stop's roof is no room).
                 const uint64_t minCubes = uint64_t( std::ceil( set.coverMinM3 / ( vm * vm * vm ) ) );
                 constexpr uint32_t kSeenBit = 0x80000000u;
-                std::vector<uint32_t> part;
-                for ( uint32_t seed : grow )
+                std::vector<uint32_t>().swap( grow );
+                std::vector<uint32_t> part;   // its first minCubes cubes: all of a space too small
+                for ( uint32_t seed : air )
                 {
-                    if ( labelAt( seed ) & kSeenBit ) continue;
-                    part.clear();
-                    part.push_back( seed );
+                    if ( !( flagsAt( seed ) & kFlagIndoor ) || ( labelAt( seed ) & kSeenBit ) ) continue;
+                    part.assign( 1, seed );
+                    frontier.assign( 1, seed );
                     labelAt( seed ) |= kSeenBit;
-                    for ( size_t q = 0; q < part.size(); q++ )
+                    uint64_t cubes = 1;
+                    while ( !frontier.empty() )
                     {
-                        int x, y, z;
-                        g.Unpack( part[ q ], x, y, z );
-                        for ( const auto& f : kFace )
+                        next.clear();
+                        for ( uint32_t id : frontier )
                         {
-                            Brick* b;
-                            const int l = at( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ], b );
-                            if ( l < 0 || !( b->flags[ size_t( l ) ] & kFlagIndoor ) || ( b->label[ size_t( l ) ] & kSeenBit ) ) continue;
-                            b->label[ size_t( l ) ] |= kSeenBit;
-                            part.push_back( Grid::Pack( g.BrickIndex( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] ), l ) );
+                            int x, y, z;
+                            g.Unpack( id, x, y, z );
+                            for ( const auto& f : kFace )
+                            {
+                                Brick* b;
+                                const int l = at( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ], b );
+                                if ( l < 0 || !( b->flags[ size_t( l ) ] & kFlagIndoor ) || ( b->label[ size_t( l ) ] & kSeenBit ) ) continue;
+                                b->label[ size_t( l ) ] |= kSeenBit;
+                                next.push_back( Grid::Pack( g.BrickIndex( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] ), l ) );
+                                if ( ++cubes < minCubes ) part.push_back( next.back() );
+                            }
                         }
+                        frontier.swap( next );
                     }
-                    if ( part.size() < minCubes )
-                        for ( uint32_t id : part ) g.BrickOf( id ).flags[ id % kBrickVoxels ] &= uint16_t( ~kFlagIndoor );
+                    if ( cubes < minCubes )
+                        for ( uint32_t id : part ) flagsAt( id ) &= uint16_t( ~kFlagIndoor );
                 }
-                for ( uint32_t id : covered ) labelAt( id ) = 0;
+                for ( uint32_t id : air ) labelAt( id ) = 0;
                 if ( cancelled() ) { error = "cancelled"; return false; }
             }
             // Each slice on its own (the chamfer only moves in x and y), so its layers of bricks are
@@ -1413,6 +1434,7 @@ namespace pbs::soundmap
             }
             stats.basins = uint32_t( peak.size() - 1 );
             stats.phaseSeconds[ 2 ] = Since( t0 );
+            std::vector<uint32_t>().swap( order );   // as large as the air list, and done with
 
             //
             // 4. Merge basins that don't meet in a narrow place.
@@ -2749,7 +2771,9 @@ namespace pbs::soundmap
             }
             stats.phaseSeconds[ 6 ] = Since( t0 );
 
-            // The map file's grid: region per air voxel.
+            // The map file's grid: region per air voxel. (The distances and flags are done with: their
+            // memory pays for it.)
+            for ( auto& b : g.bricks ) { b->dist.reset(); b->flags.reset(); }
             out.Allocate( v, g.origin, g.nx, g.ny, g.nz );
             for ( uint32_t id : air )
             {

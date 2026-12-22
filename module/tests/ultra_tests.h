@@ -1306,6 +1306,13 @@ namespace ultra
             const double shown = ShownPeakBytes( l.adaptive, air, counted.voxel, zones, l.maxAir, double( counted.loadedBytes ), asked );
             std::printf( "MEMORY %s %s: loaded %.0f MB, air %.1f M at %.1f; if the map's own size weren't known %.0f MB (%+.0f %%), shown %.0f MB (%+.0f %%), peak %.0f MB\n", path.c_str(), l.name,
                 double( counted.loadedBytes ) / 1e6, double( last.airVoxels ) / 1e6, last.voxel, before / 1e6, ( before / peak - 1.0 ) * 100.0, shown / 1e6, ( shown / peak - 1.0 ) * 100.0, peak / 1e6 );
+            if ( l.adaptive )
+            {
+                const float c = OpenAirVoxel( 16.0f, l.maxAir, AirAt( air, counted.voxel, 16.0f ) );
+                const AdaptiveSizes z = PickFineVoxel( c, kUltraFineVoxel, l.maxAir, AirAt( zones, counted.voxel, c ) );
+                std::printf( "  counted at %.1f: open air %.2f M at %.1f, of it zones %.2f M; zones %.2f M at %.1f before the slack\n", counted.voxel, AirAt( air, counted.voxel, c ) / 1e6, c,
+                    AirAt( zones, counted.voxel, c ) / 1e6, AirAt( zones, counted.voxel, z.fine ) / 1e6, z.fine );
+            }
             std::fflush( stdout );
         }
         return 0;

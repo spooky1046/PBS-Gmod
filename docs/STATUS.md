@@ -64,10 +64,10 @@ Details and where to look are in `docs/ROADMAP.md`.
   scene (not yet checked by ear).
 - Some doors don't link to a doorway (mostly cabinets; about 8 real doors on Fazbear's Forgotten),
   so they don't block sound when shut.
-- Bake memory estimates were rebuilt for beta9 (offline: Accurate within 10 %, Ultra within 18 %);
-  not checked in the game yet.
-- One unexplained 669 ms hitch near the end of a bake on gm_mallparking_plus (before beta6's
-  loading changes; not seen since, not re-tested).
+- Bake memory estimates were rebuilt for beta9 and again for beta12, whose bakes need 5 to 22 % less
+  (offline, nine maps: Ultra within 14 %, but 20 % low on gm_bigmaze); not checked in the game yet.
+- One 669 ms hitch near the end of a bake on gm_mallparking_plus (round 12): most likely the map being
+  loaded on the game thread, which beta6 moved to a worker (ROADMAP 1.2). Not re-tested on that map.
 - Friends: one friend got "no module" when baking; the cause on their PC is unknown. Voice chat
   going quiet during deafness, bake sharing and players without PBS were never tried with a second
   real player.

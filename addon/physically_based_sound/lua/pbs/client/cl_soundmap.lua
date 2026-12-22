@@ -29,16 +29,20 @@ SoundMap.LEVELS = {
 	[ 3 ] = { name = "Ultra", voxel = 12, gapRescue = true, rays = 4000, maxAir = 100e6, adaptive = true },
 }
 -- What a bake costs, for the estimates: measured in pbs_baker.exe (round 12, offline: gm_construct
--- at 16 and 24, Fazbear's at 16, gm_flatgrass at 32: 28-43 bytes and, at low priority as it runs in
--- game, about 1.5 us per air cube after some 5 s per map), then from this PC's own bakes
+-- at 16 and 24, Fazbear's at 16, gm_flatgrass at 32: at low priority as it runs in game, about 1.5 us
+-- per air cube after some 5 s per map; bytes: beta12, nine maps), then from this PC's own bakes
 -- (data/pbs/bake_rates.txt).
 -- baseBytes comes on top of the map as the baker reads it: the estimate says how much that is here,
 -- loadedBytes stands in for it until then.
-SoundMap.RATES = { secondsPerAir = 1.5e-6, bytesPerAir = 32, baseBytes = 20e6, loadedBytes = 44e6, baseSeconds = 5, raySeconds = 2 }
+SoundMap.RATES = { secondsPerAir = 1.5e-6, bytesPerAir = 28.5, baseBytes = 10e6, loadedBytes = 44e6, baseSeconds = 5, raySeconds = 2 }
 local RATES_FILE = "pbs/bake_rates.txt"
+-- Goes up when the bake's own memory use changes: what older bakes taught about bytes is then dropped
+-- (2: beta12, a fifth less).
+local RATES_BYTES = 2
 do
 	local saved = util.JSONToTable( file.Read( RATES_FILE, "DATA" ) or "" )
 	if ( istable( saved ) ) then
+		if ( saved.bytesVersion != RATES_BYTES ) then saved.bytesPerAir = nil end
 		for k, v in pairs( saved ) do if ( isnumber( v ) and SoundMap.RATES[ k ] and v > 0 ) then SoundMap.RATES[ k ] = v end end
 	end
 end
@@ -294,15 +298,12 @@ end )
 -- coarser, the first within 90 %. The fine pass also floods what the coarse cubes closed: 1.15 times
 -- the zone air.
 local ZONE_SLACK = 1.15
--- Ultra's fine pass in memory (round 14, module bake_process.h BakeRates): a cube costs FINE_BYTES times
--- a plain pass's (its zones' edges cut bricks: 42 bytes a cube against 36 in the coarse pass on
--- gm_construct, 32 against 30 on toska; the larger ratio, as a figure shown too low is the risky one),
--- and it keeps what it needs of the coarse pass meanwhile: the coarse map (about 4 bytes a cube of its
--- air) and the fine pass's seeds (12 bytes a coarse cube of the zones' air), measured as the fine pass
--- starts: 205 MB on gm_construct (whose fine pass, 62 M cubes, is the larger: 2.8 GB), 213 MB on toska.
--- The module's tests read these constants and check them against its own (TestUltraEstimateRates).
--- Round 15: 1.25, as maps of rooms and halls need more (gm_bigmaze, de_school2).
-local FINE_BYTES = 1.25
+-- Ultra's fine pass in memory (module bake_process.h BakeRates): a cube costs FINE_BYTES times a plain
+-- pass's (its zones' edges cut bricks; measured on eight maps, beta12), and it keeps what it needs of
+-- the coarse pass meanwhile: the coarse map (about 4 bytes a cube of its air) and the fine pass's seeds
+-- (12 bytes a coarse cube of the zones' air). The module's tests read these constants and check them
+-- against its own (TestUltraEstimateRates).
+local FINE_BYTES = 1.05
 local function UltraHeld( coarseAir, zoneCoarseAir ) return 4 * coarseAir + 12 * zoneCoarseAir end
 function SoundMap.UltraSizes( coarse, zoneAirAt, wanted, cap )
 	local finest = math.min( 16, math.floor( coarse / 8 + 1e-4 ) )
@@ -405,7 +406,7 @@ local function LearnRates( info )
 	R.secondsPerAir = 0.5 * R.secondsPerAir + 0.5 * math.max( 0.1e-6, ( info.seconds - R.baseSeconds ) / info.airVoxels )
 	R.bytesPerAir = 0.5 * R.bytesPerAir + 0.5 * math.max( 1, ( info.processPeakBytes - BaseBytes() - held ) / peakAir )
 	file.CreateDir( "pbs" )
-	file.Write( RATES_FILE, util.TableToJSON( { secondsPerAir = R.secondsPerAir, bytesPerAir = R.bytesPerAir } ) )
+	file.Write( RATES_FILE, util.TableToJSON( { secondsPerAir = R.secondsPerAir, bytesPerAir = R.bytesPerAir, bytesVersion = RATES_BYTES } ) )
 end
 
 -- "51 linked to a doorway, 2 missed (red in the room view), 44 inside one room": the doors that can

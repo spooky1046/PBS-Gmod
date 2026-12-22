@@ -94,18 +94,18 @@ namespace pbs::soundmap
         // s per air cube in pbs_baker.exe at BelowNormal + EcoQoS (gm_construct at 16: 25 M cubes in
         // 36-39 s; beta4 in game, a worker with EcoQoS: 1.4-1.7 us), after baseSeconds per map.
         double secondsPerAir = 1.5e-6;
-        double bytesPerAir = 32.0;      // peak bytes per air cube (baker's peak commit: 28-43 on four maps)
-        double baseBytes = 20.0e6;      // whatever the map and its air (beta9: seven maps in the baker)
+        // Peak bytes per air cube, and whatever the map and its air. Measured in the baker on nine maps
+        // after beta12 dropped the bake's spare lists (25-32 a cube; 32 and 20 MB before).
+        double bytesPerAir = 28.5;
+        double baseBytes = 10.0e6;
         double loadedBytes = 44.0e6;    // the map as the baker reads it, when no estimate job said (BakeProcessStatus: 9-35 MB)
         double baseSeconds = 5.0;       // the job, the count, door splits, writing the file
-        // Ultra (round 14): its fine pass costs fineBytes times bytesPerAir a cube (its zones' edges cut
-        // bricks: 1.16 times the coarse pass's on gm_construct, 1.07 on toska; the larger, as a figure
-        // shown too low is the risky one: gm_construct -10 %, toska +13 % against the bake's peak, where
-        // 1.1 had -14 % and +9 %; beta9: 1.25, as maps of rooms and halls need more, gm_bigmaze and
-        // de_school2 14-17 % over what 1.16 showed, gm_construct_north 8 % under), and keeps the coarse pass meanwhile: heldPerAir bytes a coarse cube of
+        // Ultra: its fine pass costs fineBytes times bytesPerAir a cube (its zones' edges cut bricks:
+        // 25-35 bytes on eight maps, beta12, with the zones counted at 16 units; 1.25 made up for a count
+        // that missed narrow rooms), and keeps the coarse pass meanwhile: heldPerAir bytes a coarse cube of
         // air and heldPerZoneAir a coarse cube of the zones' air (cl_soundmap.lua FINE_BYTES and
         // UltraHeld; TestUltraEstimateRates checks they are the same).
-        double fineBytes = 1.25;
+        double fineBytes = 1.05;
         double heldPerAir = 4.0, heldPerZoneAir = 12.0;
     };
     // Air cubes at `voxel`, from a count at `countedVoxel` (volume scaling; within about 5 % on

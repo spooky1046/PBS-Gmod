@@ -437,7 +437,10 @@ namespace bakeprocess
         std::atomic<bool> cancel{ false };
         BakeProcessStatus last;
         const bool ran = WriteBakeJob( jobPath, job, error ) && RunBaker( exe, jobPath, L"-", statusPath, cancel, nullptr, last, error ) == BakerResult::Done;
-        Check( ran && last.airVoxels == air && last.loadedBytes > 500000 && last.loadedBytes <= last.peakBytes,
+        // (The baker counts Ultra's zones too, and small maps with finer cells for them: beta12.)
+        uint64_t zoneAir = 0;
+        const bool okZones = EstimateAirCount( in, air, counted, error, &zoneAir );
+        Check( ran && okZones && counted == 8.0f && last.airVoxels == air && last.zoneAirVoxels == zoneAir && zoneAir > 0 && last.loadedBytes > 500000 && last.loadedBytes <= last.peakBytes,
                Fmt( "the baker counts the same air and says what the map takes in it: %.1f MB (its peak %.1f MB)", double( last.loadedBytes ) / 1e6, double( last.peakBytes ) / 1e6 ) );
         DeleteFileW( jobPath.c_str() );
         DeleteFileW( statusPath.c_str() );
