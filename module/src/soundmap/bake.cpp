@@ -957,7 +957,10 @@ namespace pbs::soundmap
             // or brush entity in a sealed part of the map) that holds more than pocketShare of the
             // people's air, but less than all of it, is left out: no one can get there. A smaller
             // pocket is kept (a closet a player may stand in), and so is a bigger one (the people
-            // may be in a sealed spawn room, and the map lies beyond).
+            // may be in a sealed spawn room, and the map lies beyond), if the map's things are there
+            // too: the empty box round a map's tunnels is bigger than they are, and one prop in a wall
+            // led into it (ph_ratrun_sewers: 1 of its 110 seeds in there, 70 in the tunnels; gm_k9's
+            // real map beyond the spawn: 96 against 19; beta12).
             // Ultra's fine pass (round 13): the coarse pass's air in the zones comes first, as people do.
             const bool zoneSeeded = pass && !pass->zoneSeeds.empty();
             const bool people = ( !in.people.empty() || zoneSeeded ) && set.pocketShare > 0.0f;
@@ -978,13 +981,33 @@ namespace pbs::soundmap
                     if ( const int st = grow( 0, 0 ) ) return fail( st );
                 const uint64_t primary = air.size();
                 const uint64_t keepUnder = uint64_t( double( set.pocketShare ) * double( primary ) );
+                // Seeds whose own cube is air by now.
+                auto seedsInAir = [ & ]() -> size_t
+                {
+                    size_t n = 0;
+                    for ( const Vec3& s : in.seeds )
+                    {
+                        const int x = int( std::floor( ( s.x - g.origin.x ) / v ) ), y = int( std::floor( ( s.y - g.origin.y ) / v ) ), z = int( std::floor( ( s.z - g.origin.z ) / v ) );
+                        if ( !g.In( x, y, z ) ) continue;
+                        const Brick* b = g.Find( x, y, z );
+                        n += b && b->state[ size_t( Local( x, y, z ) ) ] == kAir ? 1 : 0;
+                    }
+                    return n;
+                };
+                const size_t withPeople = seedsInAir();
+                size_t inAir = withPeople;
                 for ( const Vec3& s : in.seeds )
                 {
                     const size_t from = air.size();
                     if ( place( s ) != 1 ) continue;
                     int st = grow( from, primary );
-                    if ( st == 3 ) st = grow( from, 0 );   // bigger than the people's air: kept
-                    else if ( st == 0 && air.size() - from > keepUnder )
+                    bool leave = st == 0 && air.size() - from > keepUnder;
+                    if ( st == 3 )   // bigger than the people's air
+                    {
+                        st = grow( from, 0 );
+                        leave = st == 0 && float( seedsInAir() - inAir ) < set.pocketSeedShare * float( withPeople );
+                    }
+                    if ( leave )
                     {
                         // Left out: its cubes stay out of every later step (and are never flooded again).
                         for ( size_t k = from; k < air.size(); k++ ) g.BrickOf( air[ k ] ).state[ air[ k ] % kBrickVoxels ] = kExcluded;
@@ -993,6 +1016,7 @@ namespace pbs::soundmap
                         air.resize( from );
                         head = from;
                     }
+                    else inAir = seedsInAir();
                     if ( st ) return fail( st );
                 }
             }

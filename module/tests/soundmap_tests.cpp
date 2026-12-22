@@ -2522,6 +2522,29 @@ namespace
             // Beta9: the same place with a teleport into it is part of the map (cinema_unison's halls).
             SoundMap t;
             Check( bake( 0.25f, t, true ) && t.RegionAt( { 3600, 600, 64 }, 0 ) >= 0 && t.stats.pocketsLeftOut == 0, Fmt( "a sealed place the map teleports people into is kept (%u left out)", t.stats.pocketsLeftOut ) );
+            // beta12: a sealed place bigger than where people start. One stray prop in it: the emptiness
+            // round the map (ph_ratrun_sewers), left out. A share of the map's things: the map itself,
+            // its spawn room sealed (gm_k9), kept. So it is on a map with hardly any things.
+            auto bigger = []( int here, int there, SoundMap& m )
+            {
+                Scene s;
+                s.Shell( { 0, 0, 0 }, { 800, 800, 300 } );
+                s.Shell( { 3000, 0, 0 }, { 5000, 2000, 300 } );
+                s.Finish();
+                BakeInput in;
+                in.world = s.world.get();
+                in.materials = s.materials;
+                in.people = { { 400, 400, 64 } };
+                for ( int k = 0; k < here; k++ ) in.seeds.push_back( { 100.0f + 20.0f * float( k ), 200, 64 } );
+                for ( int k = 0; k < there; k++ ) in.seeds.push_back( { 3200.0f + 60.0f * float( k ), 900, 64 } );
+                std::string error;
+                return soundmap::Bake( in, m, error );
+            };
+            SoundMap stray, sealedSpawn, bare;
+            const bool made = bigger( 20, 1, stray ) && bigger( 20, 6, sealedSpawn ) && bigger( 2, 1, bare );
+            auto has = []( const SoundMap& q ) { return q.RegionAt( { 4000, 1000, 64 }, 0 ) >= 0; };
+            Check( made && !has( stray ) && stray.stats.pocketsLeftOut == 1 && has( sealedSpawn ) && has( bare ),
+                Fmt( "a bigger sealed place with 1 thing in it against 20 is left out (%s), with 6 it is kept (%s), and on a bare map too (%s)", has( stray ) ? "no" : "yes", has( sealedSpawn ) ? "yes" : "no", has( bare ) ? "yes" : "no" ) );
         }
     }
 

@@ -82,6 +82,9 @@ namespace pbs::soundmap
         // pocketShare of that air but less than all of it is left out: an unreachable part of the
         // map, not a pocket someone stands in. 0: every seed's air is kept.
         float pocketShare = 0.25f;
+        // ... and a bigger one too, when it holds less than this share of the seeds (props, entities)
+        // the people's air holds: the emptiness round a map, not its other half (beta12).
+        float pocketSeedShare = 0.1f;
         // Corridors: parts of a room at most corridorMaxHalfWidthM from wall to middle and at most
         // corridorRatio of the room's widest clearance, at least corridorMinLengthM long, touching
         // the rest of the room over at most corridorMaxContact of their cross-section.
