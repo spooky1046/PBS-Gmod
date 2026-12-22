@@ -247,6 +247,12 @@ local function OnEmit( data )
 		end
 	end
 
+	if ( C.AskGamemode( data ) == false ) then if ( T ) then T.Note( "muted", data, "by the gamemode" ) end return false end
+	if ( isstring( data.SoundName ) and data.SoundName != name ) then
+		name = data.SoundName
+		key = entIndex .. "|" .. name
+	end
+
 	local pos = Rules.Position( data )
 	-- Physics impacts are as loud as they were hard (sv_impacts.lua); vanilla copies stay vanilla.
 	local level, volume, impact = data.SoundLevel, data.Volume, nil

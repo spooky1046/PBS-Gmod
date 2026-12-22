@@ -407,6 +407,11 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 		Trace( "compat_drop", name, entIndex, data )
 		return false
 	end
+	if ( C.AskGamemode( data ) == false ) then Trace( "muted", name, entIndex, data, "by the gamemode" ) return false end
+	if ( isstring( data.SoundName ) and data.SoundName != name ) then
+		name = data.SoundName
+		key = entIndex .. "|" .. name
+	end
 
 	local ent = data.Entity
 	local pos, attached = PBS.Engine.SourcePosition( ent, Rules.Position( data ) )

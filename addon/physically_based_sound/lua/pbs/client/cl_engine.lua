@@ -203,6 +203,14 @@ PBS.Hook( "Think", "pbs_engine_state", function()
 		PBS.module.SetSettings( { cabinMuffle = cabin } )
 	end
 
+	-- A filter over everything, as the game's own (sh_compat.lua). Every frame: a camcorder's
+	-- microphone overloads for a twentieth of a second.
+	local filter = PBS.Compat and PBS.Compat.PlayerFilter()
+	if ( filter and filter != Engine.filter ) then
+		Engine.filter = filter
+		PBS.module.SetSettings( { toneLowCut = filter[ 1 ], toneHighCut = filter[ 2 ], toneDrive = filter[ 3 ] } )
+	end
+
 	-- Wind in your ears when you move fast: from 450 units/s (a sprint is 400) up to full at
 	-- 2000 (a long fall, a fast car). Not under water or in a closed vehicle.
 	local wind = 0

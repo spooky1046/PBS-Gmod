@@ -15,6 +15,7 @@
 #include "../acoustics/reflections.h"
 #include "../soundmap/propagation.h"
 #include "distance.h"
+#include "filters.h"
 #include "limiter.h"
 #include "room_reverb.h"
 #include "sound_bank.h"
@@ -118,6 +119,8 @@ namespace pbs
         // The first bounce off the walls (acoustics/early_reflections.h; which sounds get it is the
         // occlusion's setting): 1 as the surfaces reflect it, 0 off. It follows the reverb's strength.
         float earlyLevel = 1.0f;
+        // Over everything PBS plays: what the game's player filter does to the rest (cl_engine.lua).
+        Tone tone;
     };
 
     // Deafness after a blast (PBS 2, milestone 5; the player's numbers): after the bang itself,
@@ -375,6 +378,7 @@ namespace pbs
         bool m_deafEnding = false;        // ending early
         float m_deafEndRate = 0.0f, m_deafEndProgress = 0.0f;
         float m_windState[ 4 ] = {};      // wind noise filters, per ear
+        ToneFilter m_tone;
         uint32_t m_windSeed = 12345u;
         float m_windGust = 0.0f;
         static constexpr int kMaxBodies = 24;

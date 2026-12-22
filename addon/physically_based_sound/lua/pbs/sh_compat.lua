@@ -132,6 +132,34 @@ if ( CLIENT ) then
 	timer.Simple( 0, WrapReceivers )
 end
 
+--
+-- The game's player filters (Player:SetDSP, dsp_player): muffled, a small speaker, an overloaded
+-- microphone, over everything you hear. Viewfinder's camcorder lives off them, and She's microphones
+-- use the speakers. They don't reach what PBS plays, so PBS puts its own over it: { low cut Hz, high
+-- cut Hz, drive dB }, made from what the game's list says each does (wiki, DSP Presets) and not yet
+-- compared by ear. Left out: ear ringing (32 to 37, cl_deafness.lua makes it) and echoes.
+--
+if ( CLIENT ) then
+	local wanted = CreateClientConVar( "pbs_compat_filters", "1", true, false, "Sound filters other addons put over everything you hear (Viewfinder's camcorder, loudspeakers) also apply to PBS. 0 = only to the game's own sound.", 0, 1 )
+	local NONE = { 0, 0, 0 }
+	local FILTERS = {
+		[ 14 ] = { 0, 2500, 0 }, [ 15 ] = { 0, 1200, 0 }, [ 16 ] = { 0, 1200, 0 },   -- as if under water
+		[ 30 ] = { 0, 2000, 0 }, [ 31 ] = { 0, 1200, 0 },                            -- facing away
+		[ 38 ] = { 300, 3500, 18 },                                                  -- distorted, squashed: a cheap speaker
+		[ 55 ] = { 500, 6000, 12 }, [ 56 ] = { 1000, 8000, 4 }, [ 57 ] = { 400, 6000, 6 }, [ 58 ] = { 700, 7000, 4 },   -- speakers
+	}
+	local dspPlayer
+
+	function Compat.PlayerFilter()
+		dspPlayer = dspPlayer or GetConVar( "dsp_player" )
+		if ( !dspPlayer or !wanted:GetBool() ) then return NONE end
+		local preset = dspPlayer:GetInt()
+		-- Glide muffles with 30 while you sit in a car: PBS makes that itself (Engine.CabinMuffle).
+		if ( preset == 30 and !( istable( FFCam ) and FFCam.Active ) and IsValid( LocalPlayer() ) and LocalPlayer():InVehicle() ) then return NONE end
+		return FILTERS[ preset ] or NONE
+	end
+end
+
 if ( CLIENT ) then
 	local epvcAdapter = CreateClientConVar( "pbs_compat_epvc", "1", true, false, "Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles the way PBS hears them.", 0, 1 )
 	local cache = setmetatable( {}, { __mode = "k" } )   -- talker -> { t, factor }

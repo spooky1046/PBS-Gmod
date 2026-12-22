@@ -3,6 +3,7 @@
 // Small per-voice filters the engine applies itself, next to Steam Audio's effects (whose EQ
 // has three fixed bands and only cuts).
 
+#include <algorithm>
 #include <cmath>
 
 namespace pbs
@@ -52,5 +53,113 @@ namespace pbs
                 x[ i ] = y;
             }
         }
+    };
+
+    // A filter over everything you hear (beta12): the game's player filters (dsp_player: muffled,
+    // a small speaker, an overloaded microphone) don't reach what PBS plays, so it makes its own.
+    // Lets through what lies between the two cuts (12 dB an octave), then drives it: quiet parts
+    // come up by a third of the drive in dB, loud ones are squashed and distort. Fades in and out
+    // over 10 ms; from one filter to the next it glides.
+    struct Tone
+    {
+        float lowCutHz = 0.0f;    // 0: no low cut
+        float highCutHz = 0.0f;   // 0: no high cut
+        float driveDb = 0.0f;
+
+        bool On() const { return lowCutHz > 0.0f || highCutHz > 0.0f || driveDb > 0.0f; }
+    };
+
+    class ToneFilter
+    {
+    public:
+        void Reset() { *this = ToneFilter{}; }
+
+        void Process( float* left, float* right, int n, const Tone& target, int sampleRate )
+        {
+            const bool on = target.On();
+            if ( !on && m_wet <= 0.0f ) return;
+            const float top = 0.45f * float( sampleRate );
+            if ( on )
+            {
+                const float low = std::clamp( target.lowCutHz, 5.0f, top ), high = target.highCutHz > 0.0f ? std::clamp( target.highCutHz, 40.0f, top ) : top;
+                const float drive = std::clamp( target.driveDb, 0.0f, 40.0f );
+                if ( m_wet <= 0.0f )
+                {
+                    Reset();
+                    m_low = low; m_high = high; m_drive = drive;
+                }
+                m_lowTo = low; m_highTo = high; m_driveTo = drive;
+            }
+            const float wetStep = ( on ? 1.0f : -1.0f ) / ( 0.010f * float( sampleRate ) );
+            constexpr int kPart = 32;
+            const float ease = 1.0f - std::exp( -float( kPart ) / ( 0.010f * float( sampleRate ) ) );
+            float* ears[ 2 ] = { left, right };
+            for ( int at = 0; at < n; at += kPart )
+            {
+                const int m = std::min( kPart, n - at );
+                m_low *= std::pow( m_lowTo / m_low, ease );
+                m_high *= std::pow( m_highTo / m_high, ease );
+                const float driveFrom = m_drive;
+                m_drive += ease * ( m_driveTo - m_drive );
+                const Section cut( m_low, sampleRate ), stop( m_high, sampleRate );
+                const float g0 = Push( driveFrom ), g1 = Push( m_drive ), lift0 = Lift( driveFrom ), lift1 = Lift( m_drive );
+                float wet = m_wet;
+                for ( int ear = 0; ear < 2; ear++ )
+                {
+                    float* x = ears[ ear ] + at;
+                    wet = m_wet;
+                    for ( int i = 0; i < m; i++ )
+                    {
+                        const float t = float( i + 1 ) / float( m );
+                        const float g = g0 + ( g1 - g0 ) * t;
+                        float y = stop.Low( cut.High( x[ i ], m_state[ ear ][ 0 ] ), m_state[ ear ][ 1 ] );
+                        if ( g > 1e-3f ) y = std::tanh( g * y ) / g;
+                        y *= lift0 + ( lift1 - lift0 ) * t;
+                        wet = std::clamp( wet + wetStep, 0.0f, 1.0f );
+                        x[ i ] += wet * ( y - x[ i ] );
+                    }
+                }
+                m_wet = wet;
+            }
+        }
+
+    private:
+        struct State { float a = 0.0f, b = 0.0f; };
+
+        // Second-order state variable filter (trapezoidal), which stands its corner being moved.
+        struct Section
+        {
+            float a1, a2, a3;
+            static constexpr float k = 1.41421356f;
+
+            Section( float hz, int sampleRate )
+            {
+                const float g = std::tan( 3.14159265f * hz / float( sampleRate ) );
+                a1 = 1.0f / ( 1.0f + g * ( g + k ) );
+                a2 = g * a1;
+                a3 = g * a2;
+            }
+            float Low( float x, State& s ) const { float band; return Step( x, s, band ); }
+            float High( float x, State& s ) const { float band; const float low = Step( x, s, band ); return x - k * band - low; }
+
+        private:
+            float Step( float x, State& s, float& band ) const
+            {
+                const float v3 = x - s.b;
+                band = a1 * s.a + a2 * v3;
+                const float low = s.b + a2 * s.a + a3 * v3;
+                s.a = 2.0f * band - s.a;
+                s.b = 2.0f * low - s.b;
+                return low;
+            }
+        };
+
+        static float Push( float driveDb ) { return std::pow( 10.0f, driveDb / 20.0f ) - 1.0f; }
+        static float Lift( float driveDb ) { return std::pow( 10.0f, driveDb / 60.0f ); }
+
+        float m_wet = 0.0f;
+        float m_low = 5.0f, m_high = 20000.0f, m_drive = 0.0f;
+        float m_lowTo = 5.0f, m_highTo = 20000.0f, m_driveTo = 0.0f;
+        State m_state[ 2 ][ 2 ];
     };
 }

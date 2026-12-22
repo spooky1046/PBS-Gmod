@@ -437,6 +437,9 @@ LUA_FUNCTION( SetSettings )
     s.bodyBlock = std::clamp( FieldNumber( LUA, 1, "bodyBlock", s.bodyBlock ), 0.0f, 1.0f );
     s.otherRooms = std::clamp( FieldNumber( LUA, 1, "otherRooms", s.otherRooms ), 0.0f, 3.0f );
     s.earlyLevel = std::clamp( FieldNumber( LUA, 1, "earlyLevel", s.earlyLevel ), 0.0f, 4.0f );
+    s.tone.lowCutHz = std::clamp( FieldNumber( LUA, 1, "toneLowCut", s.tone.lowCutHz ), 0.0f, 20000.0f );
+    s.tone.highCutHz = std::clamp( FieldNumber( LUA, 1, "toneHighCut", s.tone.highCutHz ), 0.0f, 20000.0f );
+    s.tone.driveDb = std::clamp( FieldNumber( LUA, 1, "toneDrive", s.tone.driveDb ), 0.0f, 40.0f );
     s.distance.referenceMetres = std::clamp( FieldNumber( LUA, 1, "referenceMetres", s.distance.referenceMetres ), 0.1f, 50.0f );
     s.distance.levelCompression = std::clamp( FieldNumber( LUA, 1, "levelCompression", s.distance.levelCompression ), 0.0f, 1.0f );
     s.distance.rolloff = std::clamp( FieldNumber( LUA, 1, "rolloff", s.distance.rolloff ), 0.25f, 2.0f );

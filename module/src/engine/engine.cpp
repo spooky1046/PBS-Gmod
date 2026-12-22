@@ -903,7 +903,7 @@ namespace pbs
         if ( !m_initialised ) return;
         // Round 14: a setting that isn't finite (a cvar set to "nan" reads as NaN) keeps its last
         // value; it reached every voice's gain and the reverbs, and the output stayed silenced.
-        static_assert( sizeof( EngineSettings ) == 76 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
+        static_assert( sizeof( EngineSettings ) == 88 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
         EngineSettings settings = requested;
         const EngineSettings& last = m_gameSettings;
         auto keep = []( float& f, float previous ) { if ( !std::isfinite( f ) ) f = previous; };
@@ -925,6 +925,9 @@ namespace pbs
         keep( settings.bodyBlock, last.bodyBlock );
         keep( settings.otherRooms, last.otherRooms );
         keep( settings.earlyLevel, last.earlyLevel );
+        keep( settings.tone.lowCutHz, last.tone.lowCutHz );
+        keep( settings.tone.highCutHz, last.tone.highCutHz );
+        keep( settings.tone.driveDb, last.tone.driveDb );
         m_gameSettings = settings;
         Command c;
         c.type = CommandType::Settings;
@@ -1547,6 +1550,9 @@ namespace pbs
             m_meter[ 3 ].store( m_meter[ 3 ].load( std::memory_order_relaxed ) + wet[ 1 ], std::memory_order_relaxed );
         }
 
+        // Before the volume, so how much it distorts doesn't depend on that.
+        m_tone.Process( left, right, block, m_settings.tone, m_config.sampleRate );
+
         // Every gain change is ramped across the block: a jump (volume change, A/B switch,
         // focus mute) would otherwise be an audible click.
         const float masterTarget = m_settings.masterGain * m_settings.calibrationGain * pauseTarget;
@@ -1634,6 +1640,7 @@ namespace pbs
     void Engine::ResetMixState()
     {
         if ( m_reflections ) m_reflections->ResetAudio();
+        m_tone.Reset();
         for ( int k = 0; m_roomBuses && k < kRoomBuses + kRetireBuses; k++ )
         {
             RoomBus& b = m_roomBuses[ size_t( k ) ];

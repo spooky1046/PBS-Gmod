@@ -148,11 +148,28 @@ local changed = setmetatable( {}, { __mode = "k" } )   -- sound tables another h
 local answered                                         -- the sound PBS answered last
 local others = {}                                      -- { event, name, fn, wrapper, priority }
 
+--
+-- The gamemode's own EntityEmitSound comes after every hook, so it never heard of a sound PBS took:
+-- Viewfinder's camcorder sits there (its microphone's gain and overload), and a gamemode may mute or
+-- change sounds. PBS asks it just before it takes a sound, once: a sound PBS then leaves to the
+-- game after all keeps the gamemode's answer, and so do the copies PBS plays the game's way.
+--
+local asked = setmetatable( {}, { __mode = "k" } )
+
+local function GamemodeAnswers() return istable( GAMEMODE ) and isfunction( GAMEMODE.EntityEmitSound ) end
+
+-- false: it doesn't want the sound played. Anything it changed is in data.
+function C.AskGamemode( data )
+	if ( !GamemodeAnswers() ) then return end
+	asked[ data ] = true
+	return GAMEMODE:EntityEmitSound( data )
+end
+
 local function LastWord( fn )
 	return function( data )
 		local r = fn( data )
 		answered = data
-		if ( r == nil and changed[ data ] ) then r = true end
+		if ( r == nil and ( changed[ data ] or asked[ data ] or ( C.reemitting and GamemodeAnswers() and !PBS.Rules.IsStop( data.Flags or 0 ) ) ) ) then r = true end
 		return r
 	end
 end

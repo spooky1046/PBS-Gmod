@@ -958,6 +958,62 @@ static void TestStartPartway( Rig& rig )
     Check( goesOn && !rig.engine.VoiceAlive( o ), "a file with loop points loops, but not when told to play once" );
 }
 
+// beta12 (C4): the filter over everything PBS plays, in place of the game's player filters.
+static void TestToneFilter( Rig& rig )
+{
+    std::printf( "filter over everything\n" );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    const SoundId low = rig.Load( "tone_low", MakeWav( Sine( rig.rate * 2, rig.rate, 100.0f, 0.5f ), 1, rig.rate, 16, 1 ) );
+    const SoundId mid = rig.Load( "tone_mid", MakeWav( Sine( rig.rate * 2, rig.rate, 1000.0f, 0.5f ), 1, rig.rate, 16, 1 ) );
+    const SoundId high = rig.Load( "tone_high", MakeWav( Sine( rig.rate * 2, rig.rate, 8000.0f, 0.5f ), 1, rig.rate, 16, 1 ) );
+    auto set = [ & ]( float lowCut, float highCut, float drive )
+    {
+        rig.Settings( [ & ]( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; s.tone.lowCutHz = lowCut; s.tone.highCutHz = highCut; s.tone.driveDb = drive; } );
+    };
+    auto level = [ & ]( SoundId id, float volume )
+    {
+        PlayParams p; p.sound = id; p.position = { 50.0f, 0.0f, 0.0f }; p.level = 0; p.volume = volume;
+        rig.engine.Play( p );
+        rig.Render( 0.1f );
+        const auto out = rig.Render( 0.2f );
+        rig.engine.StopAll();
+        rig.Render( 0.1f );
+        return 20.0 * std::log10( std::max( 1e-9, double( Rms( out, 0 ) ) ) );
+    };
+    set( 0, 0, 0 );
+    const double l0 = level( low, 0.5f ), m0 = level( mid, 0.5f ), h0 = level( high, 0.5f ), q0 = level( mid, 0.02f ), f0 = level( mid, 1.0f );
+    set( 0, 2000, 0 );
+    const double l1 = level( low, 0.5f ), m1 = level( mid, 0.5f ), h1 = level( high, 0.5f );
+    Check( std::fabs( l1 - l0 ) < 0.2 && std::fabs( m1 - m0 ) < 0.6 && h1 - h0 < -22 && h1 - h0 > -32, Fmt( "muffled: 100 Hz %+.1f dB, 1 kHz %+.1f dB, 8 kHz %+.1f dB", l1 - l0, m1 - m0, h1 - h0 ) );
+    set( 300, 3500, 18 );
+    const double l2 = level( low, 0.5f ), f2 = level( mid, 1.0f ), q2 = level( mid, 0.02f );
+    Check( l2 - l0 < -8 && q2 - q0 > 4 && q2 - q0 < 7 && f2 - f0 < 1, Fmt( "overloaded: quiet sounds %+.1f dB, loud ones %+.1f dB, bass %+.1f dB", q2 - q0, f2 - f0, l2 - l0 ) );
+    set( 0, 0, 0 );
+    rig.Render( 0.1f );
+    const double back = level( high, 0.5f );
+    Check( std::fabs( back - h0 ) < 0.01, Fmt( "off again: as before (%+.3f dB)", back - h0 ) );
+
+    // Switched between a camera's presets while a tone plays: no clicks.
+    PlayParams p; p.sound = mid; p.position = { 50.0f, 0.0f, 0.0f }; p.level = 0; p.volume = 0.05f;
+    rig.engine.Play( p );
+    rig.Render( 0.1f );
+    auto steepest = []( const std::vector<float>& x )
+    {
+        // A click is a jump in the slope: the second difference, which for a smooth tone stays small.
+        double most = 0;
+        for ( size_t f = 2; f < x.size() / 2; f++ ) most = std::max( most, double( std::fabs( x[ f * 2 ] - 2 * x[ ( f - 1 ) * 2 ] + x[ ( f - 2 ) * 2 ] ) ) );
+        return most;
+    };
+    const double plain = steepest( rig.Render( 0.05f ) );
+    double worst = 0;
+    const float presets[][ 3 ] = { { 0, 2500, 0 }, { 300, 3500, 18 }, { 0, 2000, 0 }, { 0, 2500, 0 }, { 0, 0, 0 } };
+    for ( const auto& s : presets ) { set( s[ 0 ], s[ 1 ], s[ 2 ] ); worst = std::max( worst, steepest( rig.Render( 0.06f ) ) ); }
+    Check( worst < plain * 3.0, Fmt( "from one filter to the next without a click (%.2f times the tone's own bend; the loudest filter lifts it 2 times)", worst / plain ) );
+    rig.engine.StopAll();
+    rig.Render( 0.1f );
+}
+
 static void TestDistanceVariant( Rig& rig )
 {
     std::printf( "distance variant (^)\n" );
@@ -2446,6 +2502,7 @@ int main( int argc, char** argv )
     TestLoopPoints( rig );
     TestLoopTypes( rig );
     TestStartPartway( rig );
+    TestToneFilter( rig );
     TestEndings();
 
     const auto stats = rig.engine.Stats();
