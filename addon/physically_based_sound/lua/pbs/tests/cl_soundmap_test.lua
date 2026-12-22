@@ -253,14 +253,14 @@ local function Run()
 	end
 
 	-- Sound travel in game: a looping noise in the next room, behind the wall beside an opening;
-	-- you in front of the opening. What comes through the opening (the "way") should carry most
-	-- of it, from the opening's side, and the room reverbs ring.
+	-- you in front of the opening. It should come from the opening's side, not much quieter than
+	-- the same noise as far away in your own room, and the room reverbs ring.
 	if ( PBS.module.MadeSound and PBS.module.VoiceEnergy ) then
 		local noise = PBS.module.MadeSound( "noise" )
 		local regionAt = PBS.module.SoundMapRegionAt
 		local function V( t ) return Vector( t.x, t.y, t.z ) end
 		local tried, result = 0, { kind = "travel", error = "no opening with room on both sides" }
-		for _, p in ipairs( portals ) do
+		for index, p in ipairs( portals ) do
 			local ra, rb = regions[ p.a ], regions[ p.b ]
 			if ( !p.door and ra and rb and !ra.outdoor and !rb.outdoor and p.width >= 40 and p.width <= 240 and p.height >= 60 ) then
 				local c, n, u = V( p.center ), V( p.normal ), V( p.u )
@@ -286,14 +286,30 @@ local function Run()
 					Wait( 1.5 )
 					local h = PBS.module.Play( noise, source.x, source.y, source.z, 0, 0, 0, 0.6, 1, 85, 0, true, false )
 					Wait( 3 )
-					local dl, dr, pl, pr, occ = PBS.module.VoiceEnergy( h )
+					-- With a sound map one sound carries all its ways (through the wall and the opening).
+					local dl, dr, _, _, occ = PBS.module.VoiceEnergy( h )
+					local right_, up, back = PBS.module.VoiceDirection( h )
+					local eye = EyeAngles()
+					local from = right_ and eye:Right() * right_ + eye:Up() * up - eye:Forward() * back   -- in the world
 					local st = PBS.module.Stats()
 					PBS.module.Stop( h, 0.05 )
+					Wait( 0.5 )
+					-- The same noise in front of the opening, in your room, for comparison.
+					local toward, far = ( c - listener ):GetNormalized(), source:Distance( listener )
+					local own = listener + toward * math.min( 100, c:Distance( listener ) * 0.8 )
+					local h2 = PBS.module.Play( noise, own.x, own.y, own.z, 0, 0, 0, 0.6, 1, 85, 0, true, false )
+					Wait( 3 )
+					local ol, orr = PBS.module.VoiceEnergy( h2 )
+					PBS.module.Stop( h2, 0.05 )
+					local function Db( l, r ) return l and math.Round( 10 * math.log10( math.max( 1e-12, l + r ) ), 1 ) end
 					-- Which ear the opening is on (facing it it's ahead; the source is to one side).
 					local right = ( source - listener ):Dot( ( c - listener ):Angle():Right() ) > 0
-					result = { kind = "travel", portal = _, width = math.Round( p.width ), roomYou = st.listenerRoom, roomSource = regionAt( source.x, source.y, source.z ),
-						directDb = dl and math.Round( 10 * math.log10( math.max( 1e-12, dl + dr ) ), 1 ), wayDb = pl and math.Round( 10 * math.log10( math.max( 1e-12, pl + pr ) ), 1 ),
-						occlusion = occ and math.Round( occ, 2 ), sourceRight = right, wayRightMinusLeftDb = pl and math.Round( 10 * math.log10( math.max( 1e-12, pr ) / math.max( 1e-12, pl ) ), 1 ),
+					result = { kind = "travel", portal = index, width = math.Round( p.width ), roomYou = st.listenerRoom, roomSource = regionAt( source.x, source.y, source.z ),
+						heardDb = Db( dl, dr ), ownRoomDb = Db( ol, orr ), distance = math.Round( far ), ownRoomDistance = math.Round( own:Distance( listener ) ),
+						occlusion = occ and math.Round( occ, 2 ), sourceRight = right, rightMinusLeftDb = dl and math.Round( 10 * math.log10( math.max( 1e-12, dr ) / math.max( 1e-12, dl ) ), 1 ),
+						-- How far the direction it is heard from is off the opening and off the source (degrees).
+						offOpening = from and math.Round( math.deg( math.acos( math.Clamp( from:GetNormalized():Dot( toward ), -1, 1 ) ) ) ),
+						offSource = from and math.Round( math.deg( math.acos( math.Clamp( from:GetNormalized():Dot( ( source - listener ):GetNormalized() ), -1, 1 ) ) ) ),
 						roomReverbs = st.roomReverbs }
 					if ( tried >= 1 and dl ) then break end
 				end

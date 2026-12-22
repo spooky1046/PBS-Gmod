@@ -300,6 +300,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_far_horizon` | client | 1 | Where a map is open sky to its edge, a faint echo from the land beyond, like real tree lines and hills (0 = off, 1 = natural, 2 = strong). | `cl_map.lua` |
 | `pbs_debug_map` | client | 0 | Tests: print each step of reading the map, down to each prop model. | `cl_map.lua` |
 | `pbs_nearmiss_hear` | client | 1 | Hear bullets crack and whizz past you (when the host has it on). | `cl_nearmiss.lua` |
+| `pbs_ab_key` | client | 0 | Key that switches between PBS and the game's own sound (a KEY_ number; 0 = none). | `cl_settings.lua` |
 | `pbs_menu_key` | client | F10 (`KEY_F10`) | Key that opens the PBS settings window (a KEY_ number; F10 by default, 0 = none). | `cl_settings.lua` |
 | `pbs_menu_advanced` | client | 0 | Show the advanced options in the settings window. | `cl_settings.lua` |
 | `pbs_bake_prompt` | client | 1 | Offer to bake the sound map on maps that don't have one yet. | `cl_settings.lua` |

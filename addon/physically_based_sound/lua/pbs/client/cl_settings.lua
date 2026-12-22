@@ -5,6 +5,7 @@
 -- (Utilities > Physically Based Sound). Every control is a pbs_* console variable.
 
 local menuKey = CreateClientConVar( "pbs_menu_key", tostring( KEY_F10 ), true, false, "Key that opens the PBS settings window (a KEY_ number; F10 by default, 0 = none)." )
+local abKey = CreateClientConVar( "pbs_ab_key", "0", true, false, "Key that switches between PBS and the game's own sound (a KEY_ number; 0 = none)." )
 local advanced = CreateClientConVar( "pbs_menu_advanced", "0", true, false, "Show the advanced options in the settings window.", 0, 1 )
 CreateClientConVar( "pbs_bake_prompt", "1", true, false, "Offer to bake the sound map on maps that don't have one yet.", 0, 1 )
 
@@ -139,7 +140,7 @@ end
 -- Everything "reset" puts back: every option of the list (the host's only for the host), and the
 -- few outside it.
 function Settings.Reset()
-	local names = { "pbs_enable", "pbs_ab", "pbs_menu_key", "pbs_menu_advanced" }
+	local names = { "pbs_enable", "pbs_ab", "pbs_ab_key", "pbs_menu_key", "pbs_menu_advanced" }
 	for _, o in ipairs( OPTIONS ) do
 		if ( !o.server or Settings.CanChangeServer() ) then names[ #names + 1 ] = o.cvar end
 	end
@@ -384,7 +385,11 @@ function Settings.Open( search )
 			ab:SetConVar( "pbs_ab" )
 			ab:Dock( TOP )
 			ab:DockMargin( 4, 8, 4, 2 )
-			Note( p, "PBS keeps running and listening; only what you hear switches. For comparing, not for saving performance (that is Off). Bind a key to \"toggle pbs_ab\" to switch quickly." )
+			Note( p, "PBS keeps running and listening; only what you hear switches. For comparing, not for saving performance (that is Off). Click the box below and press a key to switch without this window (right-click clears it)." )
+			local abBinder = vgui.Create( "DBinder", p )
+			abBinder:Dock( TOP )
+			abBinder:DockMargin( 4, 0, 420, 2 )
+			abBinder:SetConVar( "pbs_ab_key" )
 			Heading( p, "Preset" )
 			local combo = vgui.Create( "DComboBox", p )
 			combo:Dock( TOP )
@@ -543,6 +548,25 @@ concommand.Add( "pbs_help", function( _, _, args )
 			MsgN( text, c and ( "  [" .. c:GetString() .. "]" ) or "" )
 		end
 	end
+end )
+
+-- The A/B key (0 = none): PBS or the game's own sound, with a word on the screen saying which.
+-- Not while typing, in a menu of the game's or while the menu waits for the key itself.
+local abDown = false
+PBS.Hook( "Think", "pbs_ab_key", function()
+	local key = abKey:GetInt()
+	if ( key <= 0 ) then return end
+	local down = input.IsKeyDown( key )
+	local focus = vgui.GetKeyboardFocus()
+	local busy = gui.IsGameUIVisible() or input.IsKeyTrapping() or ( IsValid( focus ) and focus:GetClassName() == "TextEntry" )
+	-- A key bound by hand (bind f9 "toggle pbs_ab") does it already: twice would change nothing.
+	local bound = down and !abDown and input.LookupKeyBinding( key )
+	if ( down and !abDown and !busy and !( bound and string.find( bound, "pbs_ab", 1, true ) ) ) then
+		local vanilla = !GetConVar( "pbs_ab" ):GetBool()
+		RunConsoleCommand( "pbs_ab", vanilla and "1" or "0" )
+		notification.AddLegacy( vanilla and "Hearing: the game's own sound" or "Hearing: PBS", NOTIFY_GENERIC, 2 )
+	end
+	abDown = down
 end )
 
 -- The key. It's read directly, so it works whatever the key is bound to; F10 is the game's

@@ -32,8 +32,7 @@ matter most:
 2. **A real session with friends**: the friend's "no module" report, voice chat during deafness,
    a friend without the DLL, and the weakest friend PC's benchmark.
 3. **Early reflections** on baked maps and a **Max preset**: planned in round 11, not built.
-4. **An A/B key picker in the menu**: the A/B switch is in the menu, but the key must be bound in the
-   console.
+4. **An A/B key picker in the menu**: built for beta9, not tried in the game yet.
 
 See `docs/ROADMAP.md` for the plan.
 
@@ -207,7 +206,7 @@ other real-life sound effects were missing.
 | Request | When | Status | Evidence |
 |---|---|---|---|
 | Settings menu on F10 | 10-12 | Done | `pbs_menu_key` (default `KEY_F10`), `pbs_menu`. |
-| A/B compare with a key you can turn on in the menu | 10-11 | Partial | "Compare" checkbox in the menu (`pbs_ab`); the key is bound by hand (the owner uses F9 with `bind F9 "toggle pbs_ab"`); no key picker in the menu. |
+| A/B compare with a key you can turn on in the menu | 10-11 | Partial | "Compare" checkbox and, from beta9, a key picker next to it (`pbs_ab_key`, `cl_settings.lua`). Not tried in the game yet. |
 | Options for ray and step counts, simpler physics and higher quality | 10-11 | Done | Occlusion samples, reverb rays and bounces, bake quality, feature toggles. |
 | Cost shown with presets and in-depth settings | 10-11, 10-12 | Done | Every option has a cost tag and description (`OPTIONS` in `cl_settings.lua`); `pbs_benchmark` measures presets. |
 | Every effect as an option with a description ("as many options for as much stuff") | 10-12 | Done | "Real life" tab and per-effect settings. |
