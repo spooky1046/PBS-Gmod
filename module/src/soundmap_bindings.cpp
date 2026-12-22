@@ -17,7 +17,7 @@
 //                           used to run on the game thread (about 185 ms on gm_mallparking_plus and gm_boreas).
 //   pbs.SoundMapEstimate( { seeds, people, maxAir } ) -> ok, error; pbs.SoundMapEstimateResult() -> nil (running) | { air, zoneAir, voxel, seconds, error }
 //   pbs.SoundMapMemory() -> free bytes, total bytes (physical memory)
-//   pbs.SoundMapInfo() -> { regions, spaces, portals, doors, doorsLinked, doorsUnlinked, voxel, voxelAsked, quality, stale, airVoxels,
+//   pbs.SoundMapInfo() -> { regions, spaces, portals, doors, doorsLinked, doorsUnlinked, doorsInRoom, doorsOther, voxel, voxelAsked, quality, stale, airVoxels,
 //                           seconds, bytes, bakePeakBytes, processPeakBytes, sealedRooms, largestRoom, outdoorShare, phaseSeconds = {...} } | nil
 //   pbs.SoundMapRegions( first?, count?, generation?, into? ) -> { { mins = {3}, maxs = {3}, centroid = {3}, volume, rt60 = {3}, outdoor, sky, peak, space, portals = {...} }, ... }, total
 //   pbs.SoundMapPortals( first?, count?, generation?, into? ) -> { { a, b, center = {3}, normal = {3}, u = {3}, v = {3}, width, height, area, door, leaves, joint }, ... }, total
@@ -753,6 +753,8 @@ namespace pbs
             LUA->PushNumber( spaces > 0 ? spaces : double( map->regions.size() ) ); LUA->SetField( -2, "spaces" );
             LUA->PushNumber( map->stats.doorsLinked ); LUA->SetField( -2, "doorsLinked" );
             LUA->PushNumber( map->stats.doorsUnlinked ); LUA->SetField( -2, "doorsUnlinked" );
+            LUA->PushNumber( map->stats.doorsInRoom ); LUA->SetField( -2, "doorsInRoom" );
+            LUA->PushNumber( map->stats.doorsOther ); LUA->SetField( -2, "doorsOther" );
             LUA->PushNumber( map->regions.size() > 1 ? sealed : 0 ); LUA->SetField( -2, "sealedRooms" );
             LUA->PushNumber( spaceVolume.empty() ? 0.0 : *std::max_element( spaceVolume.begin(), spaceVolume.end() ) ); LUA->SetField( -2, "largestRoom" );
             LUA->PushNumber( allVoxels > 0.0 ? outdoorVoxels / allVoxels : 0.0 ); LUA->SetField( -2, "outdoorShare" );
@@ -865,16 +867,15 @@ namespace pbs
             return 0;
         }
 
-        // pbs.SoundMapDoors() -> { { ent, class, mins, maxs, linked }, ... } (nil without a map): the doors,
-        // windows and breakables of the map, by their index in it (1-based); linked: in a doorway.
+        // pbs.SoundMapDoors() -> { { ent, class, mins, maxs, linked, use }, ... } (nil without a map): the doors,
+        // windows and breakables of the map, by their index in it (1-based); linked: in a doorway; use: "linked",
+        // "missed" (between two rooms, in no doorway), "room" (one room on both sides) or "other" (shuts nothing).
         LUA_FUNCTION( SoundMapDoors )
         {
             auto map = Current();
             if ( !map ) { LUA->PushNil(); return 1; }
-            std::vector<uint8_t> linked( map->doors.size(), 0 );
-            for ( const auto& p : map->portals )
-                for ( int d : p.doors )
-                    if ( d >= 0 && size_t( d ) < linked.size() ) linked[ size_t( d ) ] = 1;
+            const std::vector<soundmap::SoundMap::DoorUse> uses = map->DoorUses();
+            static constexpr const char* kUse[] = { "linked", "missed", "room", "other" };
             LUA->CreateTable();
             for ( size_t i = 0; i < map->doors.size(); i++ )
             {
@@ -885,7 +886,8 @@ namespace pbs
                 LUA->PushString( d.classname.c_str() ); LUA->SetField( -2, "class" );
                 PushVec( LUA, d.mins ); LUA->SetField( -2, "mins" );
                 PushVec( LUA, d.maxs ); LUA->SetField( -2, "maxs" );
-                LUA->PushBool( linked[ i ] != 0 ); LUA->SetField( -2, "linked" );
+                LUA->PushBool( uses[ i ] == soundmap::SoundMap::DoorUse::Linked ); LUA->SetField( -2, "linked" );
+                LUA->PushString( kUse[ size_t( uses[ i ] ) ] ); LUA->SetField( -2, "use" );
                 LUA->SetTable( -3 );
             }
             return 1;

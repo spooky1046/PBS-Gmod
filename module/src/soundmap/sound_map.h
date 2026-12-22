@@ -152,7 +152,9 @@ namespace pbs::soundmap
         uint32_t openMerges = 0;                    // rooms joined because their opening was most of their boundary
         uint32_t spaces = 0;                        // acoustic spaces (a hallway's stretches count as one)
         uint32_t doorsLinked = 0;                   // doors linked to at least one portal
-        uint32_t doorsUnlinked = 0;                 // doors that fell in no portal (reported, round 11 A6)
+        uint32_t doorsUnlinked = 0;                 // doors between two rooms that fell in no portal (missed)
+        uint32_t doorsInRoom = 0;                   // doors with one room on both sides (or nothing behind them): no doorway to shut
+        uint32_t doorsOther = 0;                    // things in the door list that shut nothing: drawers, crates, trains
         uint32_t doorCuts = 0;                      // rooms cut off by shut doors (round 12, door_split.h)
         double doorCutSeconds = 0.0;                // ... how long that took (not stored)
         // Doorways the cubes had closed (beta9, not stored): made from a door between two rooms
@@ -235,9 +237,14 @@ namespace pbs::soundmap
         // (several leaves to one portal; the primary is the one that covers most), and give each
         // its share of the opening (Portal::doorShut). Leaves that touch are one door: all of them
         // link where one does. `doors` must already be set. Done at load so a door that spawns
-        // open, or changes, never forces a re-bake. Fills stats.doorsLinked / doorsUnlinked.
-        // (soundmap/door_split.cpp)
+        // open, or changes, never forces a re-bake. Fills stats.doorsLinked, doorsUnlinked,
+        // doorsInRoom and doorsOther. (soundmap/door_split.cpp)
         void LinkDoors( float coverageMin = 0.25f );
+
+        // What became of each entry of `doors` (the list has every func_door, prop, breakable and
+        // physbox the server found that could shut something; most crates and drawers can't).
+        enum class DoorUse : uint8_t { Linked, Missed, InRoom, Other };
+        std::vector<DoorUse> DoorUses() const;
 
         // File payload (cache/cache_file.h wraps it with the checks). Deserialize also reads the
         // beta4 layout, checks every index against its array (the file may come from another

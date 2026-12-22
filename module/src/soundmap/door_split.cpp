@@ -117,6 +117,40 @@ namespace pbs::soundmap
             return out;
         }
 
+        // Gives a piece of `room` to the room it touches most (one doorway, not two halves of one).
+        // Returns how many voxels changed hands: none when it is a pocket of its own.
+        uint64_t ToNeighbour( const Grid& grid, const std::vector<uint64_t>& piece, uint32_t room, std::vector<uint64_t>& count )
+        {
+            std::unordered_map<uint32_t, uint64_t> touches;
+            for ( uint64_t k : piece )
+            {
+                int x, y, z;
+                Unkey( k, x, y, z );
+                for ( const auto& f : kFace )
+                {
+                    const uint32_t* w = grid.At( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] );
+                    const uint32_t next = w ? ( *w & kRoom ) : 0;
+                    if ( next != 0 && next != room && next < count.size() ) touches[ next ]++;
+                }
+            }
+            uint32_t to = 0;
+            uint64_t best = 0;
+            for ( const auto& [ t, faces ] : touches )
+                if ( faces > best || ( faces == best && t < to ) ) { best = faces; to = t; }
+            if ( to == 0 ) return 0;
+            uint64_t given = 0;
+            for ( uint64_t k : piece )
+            {
+                uint32_t* w = grid.At( k );
+                if ( !w || ( *w & kRoom ) != room ) continue;
+                count[ room ]--;
+                count[ to ]++;
+                *w = ( *w & ~kRoom ) | to;
+                given++;
+            }
+            return given;
+        }
+
         // After a shut door sealed one side off (round 13; toska's elevators): a room that lies on both
         // sides, with a room's worth on the sealed side and a small piece (under minVoxels) beyond, keeps
         // the sealed part and gives its piece beyond to the room it touches most (a piece no other room
@@ -155,33 +189,7 @@ namespace pbs::soundmap
                     }
                 }
                 if ( piece.empty() || piece.size() > minVoxels + 64 ) continue;
-                // All of it to the room it touches most (one doorway, not two halves of one).
-                std::unordered_map<uint32_t, uint64_t> touches;
-                for ( uint64_t k : piece )
-                {
-                    int x, y, z;
-                    Unkey( k, x, y, z );
-                    for ( const auto& f : kFace )
-                    {
-                        const uint32_t* w = grid.At( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] );
-                        const uint32_t next = w ? ( *w & kRoom ) : 0;
-                        if ( next != 0 && next != room && next < count.size() ) touches[ next ]++;
-                    }
-                }
-                uint32_t to = 0;
-                uint64_t best = 0;
-                for ( const auto& [ t, faces ] : touches )
-                    if ( faces > best || ( faces == best && t < to ) ) { best = faces; to = t; }
-                if ( to == 0 ) continue;   // a pocket of its own: it stays
-                for ( uint64_t k : piece )
-                {
-                    uint32_t* w = grid.At( k );
-                    if ( !w ) continue;
-                    count[ room ]--;
-                    count[ to ]++;
-                    *w = ( *w & ~kRoom ) | to;
-                    given++;
-                }
+                given += ToNeighbour( grid, piece, room, count );
             }
             return given;
         }
@@ -332,7 +340,8 @@ namespace pbs::soundmap
             const int axis = leaves[ size_t( main ) ].axis;
 
             // Seeds on both sides: a 3 x 3 grid over each leaf's face, just beyond its wall.
-            auto seed = [ & ]( std::vector<uint64_t>& q, uint32_t mark, uint32_t other ) -> bool   // false: the sides touch already
+            // within: only that room's voxels (0: any room's).
+            auto seed = [ & ]( std::vector<uint64_t>& q, uint32_t mark, uint32_t other, uint32_t within = 0 ) -> bool   // false: the sides touch already
             {
                 for ( int i : group )
                 {
@@ -355,6 +364,7 @@ namespace pbs::soundmap
                                 uint32_t* w = grid.At( x, y, z );
                                 if ( !w ) continue;                 // a wall or prop there: further out
                                 if ( *w & kBarrier ) continue;      // another leaf's wall
+                                if ( within && ( *w & kRoom ) != within ) break;
                                 if ( *w & other ) return false;
                                 if ( !( *w & mark ) ) { *w |= mark; q.push_back( Key( x, y, z ) ); }
                                 break;
@@ -371,11 +381,11 @@ namespace pbs::soundmap
                 qb.clear();
             };
             // Both sides at once, the smaller front first: 1 side A is sealed off, 2 side B, 0 they meet.
-            auto flood = [ & ]() -> int
+            auto flood = [ & ]( uint32_t within = 0 ) -> int
             {
                 qa.clear();
                 qb.clear();
-                if ( !seed( qa, kSideA, kSideB ) || !seed( qb, kSideB, kSideA ) || qa.empty() || qb.empty() ) return 0;
+                if ( !seed( qa, kSideA, kSideB, within ) || !seed( qb, kSideB, kSideA, within ) || qa.empty() || qb.empty() ) return 0;
                 size_t ha = 0, hb = 0;
                 const uint64_t cap = std::min( set.floodCap, budget );
                 for ( ;; )
@@ -392,7 +402,7 @@ namespace pbs::soundmap
                     {
                         const int xx = x + f[ 0 ], yy = y + f[ 1 ], zz = z + f[ 2 ];
                         uint32_t* w = grid.At( xx, yy, zz );
-                        if ( !w || ( *w & ( kBarrier | mine ) ) ) continue;
+                        if ( !w || ( *w & ( kBarrier | mine ) ) || ( within && ( *w & kRoom ) != within ) ) continue;
                         if ( *w & theirs ) return 0;
                         *w |= mine;
                         q.push_back( Key( xx, yy, zz ) );
@@ -401,6 +411,7 @@ namespace pbs::soundmap
                 }
             };
             // Only where the door's two sides are one room.
+            std::vector<uint32_t> both;   // the rooms on both sides
             {
                 qa.clear();
                 qb.clear();
@@ -410,19 +421,144 @@ namespace pbs::soundmap
                     for ( uint64_t ka : qa )
                     {
                         const uint32_t r = *grid.At( ka ) & kRoom;
-                        for ( uint64_t kb : qb ) if ( ( *grid.At( kb ) & kRoom ) == r ) { shared = true; break; }
-                        if ( shared ) break;
+                        if ( std::find( both.begin(), both.end(), r ) != both.end() ) continue;
+                        for ( uint64_t kb : qb ) if ( ( *grid.At( kb ) & kRoom ) == r ) { shared = true; both.push_back( r ); break; }
                     }
+                std::sort( both.begin(), both.end() );
                 const bool sides = !qa.empty() && !qb.empty();
                 clearSides();
                 if ( !shared || !sides ) continue;
             }
             result.doorsTried++;
 
-            int sealed = flood();
+            // The door's cut, once it sealed (1 side A, 2 side B): of every room, or `within` one. Returns
+            // whether it changed anything.
             float cover = 1.0f;
+            auto cutAt = [ & ]( int sealed, uint32_t within ) -> bool
+            {
+                // The sealed side: each room in it that also lies beyond the door gives its part here
+                // (and the door's own wall voxels of that room) to a new room.
+                const std::vector<uint64_t>& side = sealed == 1 ? qa : qb;
+                std::vector<uint64_t>& count = counts();
+                // The door's own wall voxels (its leaves' ranges, a closed gap included) that touch the
+                // sealed side: they join it, so the doorway is the door's (and the gap's) face, and
+                // nothing of the wall beside the building or over its roof comes along.
+                const uint32_t sealedMark = sealed == 1 ? kSideA : kSideB;
+                std::vector<uint64_t> wall;
+                for ( int i : group )
+                {
+                    int r0[ 3 ], r1[ 3 ];
+                    grid.Range( leaves[ size_t( i ) ], 0.5f * v + ( cover < 1.0f ? set.gapUnits : 0.0f ), r0, r1 );
+                    for ( int z = r0[ 2 ]; z <= r1[ 2 ]; z++ )
+                        for ( int y = r0[ 1 ]; y <= r1[ 1 ]; y++ )
+                            for ( int x = r0[ 0 ]; x <= r1[ 0 ]; x++ )
+                            {
+                                const uint32_t* w = grid.At( x, y, z );
+                                if ( !w || !( *w & kBarrier ) ) continue;
+                                bool touches = false;
+                                for ( const auto& f : kFace )
+                                    if ( const uint32_t* n = grid.At( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] ); n && ( *n & sealedMark ) ) { touches = true; break; }
+                                if ( touches ) wall.push_back( Key( x, y, z ) );
+                            }
+                }
+                std::sort( wall.begin(), wall.end() );
+                wall.erase( std::unique( wall.begin(), wall.end() ), wall.end() );
+                std::unordered_map<uint32_t, uint64_t> here, inWall;
+                for ( uint64_t k : side ) here[ *grid.At( k ) & kRoom ]++;
+                for ( uint64_t k : wall ) inWall[ *grid.At( k ) & kRoom ]++;
+                std::unordered_map<uint32_t, uint32_t> renamed;
+                std::vector<std::pair<uint32_t, uint64_t>> order( here.begin(), here.end() );
+                std::sort( order.begin(), order.end() );
+                // The door's cut, from the box of its leaves; rooms that meet across it are linked to it.
+                auto addCut = [ & ]()
+                {
+                    DoorCut cut;
+                    cut.axis = axis;
+                    cut.cover = std::clamp( cover, 0.0f, 1.0f );
+                    cut.mins = { 1e30f, 1e30f, 1e30f };
+                    cut.maxs = { -1e30f, -1e30f, -1e30f };
+                    const float grow = 0.5f * v + ( cover < 1.0f ? set.gapUnits : 0.0f );
+                    for ( int i : group )
+                    {
+                        const Leaf& l = leaves[ size_t( i ) ];
+                        cut.doors.push_back( l.door );
+                        cut.mins = { std::min( cut.mins.x, l.lo.x ), std::min( cut.mins.y, l.lo.y ), std::min( cut.mins.z, l.lo.z ) };
+                        cut.maxs = { std::max( cut.maxs.x, l.hi.x ), std::max( cut.maxs.y, l.hi.y ), std::max( cut.maxs.z, l.hi.z ) };
+                    }
+                    for ( int k = 0; k < 3; k++ )
+                    {
+                        if ( k == axis ) continue;
+                        SetAxis( cut.mins, k, Axis( cut.mins, k ) - grow );
+                        SetAxis( cut.maxs, k, Axis( cut.maxs, k ) + grow );
+                    }
+                    cuts.push_back( std::move( cut ) );
+                };
+                // Within one room, a small piece cut off by the door (the strip of lobby in front of a row
+                // of doors, which the hall behind them took in) goes to the room it lies in.
+                if ( within && here[ within ] < minVoxels )
+                {
+                    std::vector<uint64_t> piece = side;
+                    for ( uint64_t k : wall ) if ( ( *grid.At( k ) & kRoom ) == within ) piece.push_back( k );
+                    if ( within >= count.size() || piece.size() >= count[ within ] || ToNeighbour( grid, piece, within, count ) == 0 ) return false;
+                    result.cuts++;
+                    addCut();
+                    return true;
+                }
+                for ( const auto& [ room, n ] : order )
+                {
+                    if ( room == 0 || room >= count.size() || n < minVoxels || rooms >= 65000 ) continue;
+                    // Only a room that goes on beyond the door, by a room's worth.
+                    const uint64_t wallN = inWall.count( room ) ? inWall[ room ] : 0;
+                    if ( n + wallN >= count[ room ] || count[ room ] - n - wallN < minVoxels ) continue;
+                    renamed[ room ] = ++rooms;
+                    count.push_back( 0 );
+                }
+                if ( !renamed.empty() )
+                {
+                    auto rename = [ & ]( uint32_t* w )
+                    {
+                        auto it = renamed.find( *w & kRoom );
+                        if ( it == renamed.end() ) return;
+                        count[ *w & kRoom ]--;
+                        count[ it->second ]++;
+                        *w = ( *w & ~kRoom ) | it->second;
+                    };
+                    for ( uint64_t k : side ) rename( grid.At( k ) );
+                    // The door's wall voxels join the sealed side, so the doorway is on its far face.
+                    for ( uint64_t k : wall ) rename( grid.At( k ) );
+                    result.cuts += uint32_t( renamed.size() );
+                    addCut();
+                    return true;
+                }
+                if ( GiveAway( grid, order, inWall, count, sealed == 1 ? qb : qa, minVoxels ) > 0 )
+                {
+                    // No piece of a room's worth lies beyond the door, but a small one does (the strip of
+                    // corridor an elevator's car took in): it goes to the rooms beside it.
+                    result.cuts++;
+                    addCut();
+                    return true;
+                }
+                return false;
+            };
+            int sealed = flood();
             uint64_t flooded = qa.size() + qb.size();
-            if ( !sealed && set.gapUnits > 0.0f )
+            bool local = false;
+            if ( !sealed )
+            {
+                // Another way round, through other rooms (a cinema's hall with a second way in): the door
+                // still parts the room it stands in when that room alone has no way round it. Before
+                // beta11 it did not, so the hall ran on into the lobby, and shutting its doors shut nothing.
+                clearSides();
+                for ( uint32_t room : both )
+                {
+                    const int side = flood( room );
+                    flooded += qa.size() + qb.size();
+                    if ( side && cutAt( side, room ) ) local = true;
+                    clearSides();
+                }
+                if ( local ) result.sealedInRoom++;
+            }
+            if ( !sealed && !local && set.gapUnits > 0.0f )
             {
                 // A gap beside the door: closed for a second try.
                 clearSides();
@@ -472,99 +608,8 @@ namespace pbs::soundmap
             }
             budget = budget > flooded ? budget - flooded : 0;
             result.voxelsFlooded += flooded;
-            if ( sealed )
-            {
-                result.sealed++;
-                // The sealed side: each room in it that also lies beyond the door gives its part here
-                // (and the door's own wall voxels of that room) to a new room.
-                const std::vector<uint64_t>& side = sealed == 1 ? qa : qb;
-                std::vector<uint64_t>& count = counts();
-                // The door's own wall voxels (its leaves' ranges, a closed gap included) that touch the
-                // sealed side: they join it, so the doorway is the door's (and the gap's) face, and
-                // nothing of the wall beside the building or over its roof comes along.
-                const uint32_t sealedMark = sealed == 1 ? kSideA : kSideB;
-                std::vector<uint64_t> wall;
-                for ( int i : group )
-                {
-                    int r0[ 3 ], r1[ 3 ];
-                    grid.Range( leaves[ size_t( i ) ], 0.5f * v + ( cover < 1.0f ? set.gapUnits : 0.0f ), r0, r1 );
-                    for ( int z = r0[ 2 ]; z <= r1[ 2 ]; z++ )
-                        for ( int y = r0[ 1 ]; y <= r1[ 1 ]; y++ )
-                            for ( int x = r0[ 0 ]; x <= r1[ 0 ]; x++ )
-                            {
-                                const uint32_t* w = grid.At( x, y, z );
-                                if ( !w || !( *w & kBarrier ) ) continue;
-                                bool touches = false;
-                                for ( const auto& f : kFace )
-                                    if ( const uint32_t* n = grid.At( x + f[ 0 ], y + f[ 1 ], z + f[ 2 ] ); n && ( *n & sealedMark ) ) { touches = true; break; }
-                                if ( touches ) wall.push_back( Key( x, y, z ) );
-                            }
-                }
-                std::sort( wall.begin(), wall.end() );
-                wall.erase( std::unique( wall.begin(), wall.end() ), wall.end() );
-                std::unordered_map<uint32_t, uint64_t> here, inWall;
-                for ( uint64_t k : side ) here[ *grid.At( k ) & kRoom ]++;
-                for ( uint64_t k : wall ) inWall[ *grid.At( k ) & kRoom ]++;
-                std::unordered_map<uint32_t, uint32_t> renamed;
-                std::vector<std::pair<uint32_t, uint64_t>> order( here.begin(), here.end() );
-                std::sort( order.begin(), order.end() );
-                for ( const auto& [ room, n ] : order )
-                {
-                    if ( room == 0 || room >= count.size() || n < minVoxels || rooms >= 65000 ) continue;
-                    // Only a room that goes on beyond the door, by a room's worth.
-                    const uint64_t wallN = inWall.count( room ) ? inWall[ room ] : 0;
-                    if ( n + wallN >= count[ room ] || count[ room ] - n - wallN < minVoxels ) continue;
-                    renamed[ room ] = ++rooms;
-                    count.push_back( 0 );
-                }
-                // The door's cut, from the box of its leaves; rooms that meet across it are linked to it.
-                auto addCut = [ & ]()
-                {
-                    DoorCut cut;
-                    cut.axis = axis;
-                    cut.cover = std::clamp( cover, 0.0f, 1.0f );
-                    cut.mins = { 1e30f, 1e30f, 1e30f };
-                    cut.maxs = { -1e30f, -1e30f, -1e30f };
-                    const float grow = 0.5f * v + ( cover < 1.0f ? set.gapUnits : 0.0f );
-                    for ( int i : group )
-                    {
-                        const Leaf& l = leaves[ size_t( i ) ];
-                        cut.doors.push_back( l.door );
-                        cut.mins = { std::min( cut.mins.x, l.lo.x ), std::min( cut.mins.y, l.lo.y ), std::min( cut.mins.z, l.lo.z ) };
-                        cut.maxs = { std::max( cut.maxs.x, l.hi.x ), std::max( cut.maxs.y, l.hi.y ), std::max( cut.maxs.z, l.hi.z ) };
-                    }
-                    for ( int k = 0; k < 3; k++ )
-                    {
-                        if ( k == axis ) continue;
-                        SetAxis( cut.mins, k, Axis( cut.mins, k ) - grow );
-                        SetAxis( cut.maxs, k, Axis( cut.maxs, k ) + grow );
-                    }
-                    cuts.push_back( std::move( cut ) );
-                };
-                if ( !renamed.empty() )
-                {
-                    auto rename = [ & ]( uint32_t* w )
-                    {
-                        auto it = renamed.find( *w & kRoom );
-                        if ( it == renamed.end() ) return;
-                        count[ *w & kRoom ]--;
-                        count[ it->second ]++;
-                        *w = ( *w & ~kRoom ) | it->second;
-                    };
-                    for ( uint64_t k : side ) rename( grid.At( k ) );
-                    // The door's wall voxels join the sealed side, so the doorway is on its far face.
-                    for ( uint64_t k : wall ) rename( grid.At( k ) );
-                    result.cuts += uint32_t( renamed.size() );
-                    addCut();
-                }
-                else if ( GiveAway( grid, order, inWall, count, sealed == 1 ? qb : qa, minVoxels ) > 0 )
-                {
-                    // No piece of a room's worth lies beyond the door, but a small one does (the strip of
-                    // corridor an elevator's car took in): it goes to the rooms beside it.
-                    result.cuts++;
-                    addCut();
-                }
-            }
+            if ( sealed || local ) result.sealed++;
+            if ( sealed ) cutAt( sealed, 0 );
             clearSides();
             for ( uint64_t k : extension ) if ( uint32_t* w = grid.At( k ) ) *w &= ~kBarrier;
             extension.clear();
@@ -683,8 +728,15 @@ namespace pbs::soundmap
             for ( int qi : map.regions[ size_t( p.a ) ].portals )
             {
                 const Portal& q = map.portals[ size_t( qi ) ];
-                if ( ( q.a != p.b && q.b != p.b ) || q.doorCover > 0.0f || !q.doors.empty() || taken.count( qi ) ) continue;
+                if ( q.a != p.b && q.b != p.b ) continue;
                 Vec3 d = q.center - mid;
+                // A much bigger one that the door stands in, wherever in it.
+                if ( q.area > 2.5f * wu * wv * kMetresPerUnit * kMetresPerUnit )
+                {
+                    const float du = std::max( 0.0f, std::fabs( Dot( d, q.axisU ) ) - 0.5f * q.width ), dv = std::max( 0.0f, std::fabs( Dot( d, q.axisV ) ) - 0.5f * q.height ), dn = Dot( d, q.normal );
+                    if ( du * du + dv * dv + dn * dn < 9.0f * v * v ) { other = true; continue; }
+                }
+                if ( q.doorCover > 0.0f || !q.doors.empty() || taken.count( qi ) ) continue;
                 for ( int k = 0; k < 3; k++ ) SetAxis( d, k, std::max( 0.0f, std::fabs( Axis( d, k ) ) - 0.5f * Axis( size, k ) ) );
                 const float dist = std::sqrt( Dot( d, d ) );
                 if ( dist >= nearest ) continue;
@@ -791,12 +843,39 @@ namespace pbs::soundmap
             {
                 const Portal& p = portals[ pi ];
                 if ( p.width <= 0.0f || p.height <= 0.0f ) continue;
+                // A row of doors across one wide opening (beta11: a cinema's seven, 8 % of it each) counts
+                // together: the doors that lie in the opening, facing it.
+                std::vector<float> shares( groups.size(), -1.0f );
+                std::vector<char> inRow( groups.size(), 0 );
+                float row = 0.0f;
+                int rowDoors = 0;
+                for ( size_t gi = 0; gi < groups.size(); gi++ )
+                {
+                    const float s = shares[ gi ] = share( p, glo[ gi ], ghi[ gi ], slack );
+                    if ( s < 0.02f ) continue;
+                    // Leaf by leaf: a pane or a trim prop that touches a door doesn't turn it.
+                    float facing = 0.0f;
+                    for ( int d : groups[ gi ] )
+                    {
+                        const float sd = share( p, lo[ size_t( d ) ], hi[ size_t( d ) ], slack );
+                        if ( sd < 0.02f ) continue;
+                        const Vec3 e = hi[ size_t( d ) ] - lo[ size_t( d ) ];
+                        int thin = 0;
+                        for ( int k = 1; k < 3; k++ ) if ( Axis( e, k ) < Axis( e, thin ) ) thin = k;
+                        const float face = Axis( e, ( thin + 1 ) % 3 ) * Axis( e, ( thin + 2 ) % 3 );
+                        if ( std::fabs( Axis( p.normal, thin ) ) >= 0.7f && sd * p.width * p.height >= 0.6f * face ) facing += sd;
+                    }
+                    if ( facing <= 0.0f ) continue;
+                    inRow[ gi ] = 1;
+                    row += facing;
+                    rowDoors++;
+                }
+                const bool isRow = rowDoors > 1 && row >= coverageMin;
                 for ( size_t gi = 0; gi < groups.size(); gi++ )
                 {
                     if ( pass == 1 && groupLinked[ gi ] ) continue;
-                    const float s = share( p, glo[ gi ], ghi[ gi ], slack );
                     // A doorway a door cut takes any leaf in it; elsewhere the door must cover enough of it.
-                    if ( s < ( p.doorCover > 0.0f ? 0.02f : coverageMin ) ) continue;
+                    if ( shares[ gi ] < ( p.doorCover > 0.0f || ( isRow && inRow[ gi ] ) ? 0.02f : coverageMin ) ) continue;
                     for ( int d : groups[ gi ] )
                     {
                         const float sd = share( p, lo[ size_t( d ) ], hi[ size_t( d ) ], slack );
@@ -885,9 +964,27 @@ namespace pbs::soundmap
             }
             p.door = p.doors.front();
         }
-        uint32_t n = 0;
-        for ( uint8_t l : linked ) n += l;
-        stats.doorsLinked = n;
-        stats.doorsUnlinked = uint32_t( doors.size() ) - n;
+        stats.doorsLinked = stats.doorsUnlinked = stats.doorsInRoom = stats.doorsOther = 0;
+        for ( DoorUse u : DoorUses() )
+            ( u == DoorUse::Linked ? stats.doorsLinked : u == DoorUse::Missed ? stats.doorsUnlinked : u == DoorUse::InRoom ? stats.doorsInRoom : stats.doorsOther )++;
+    }
+
+    std::vector<SoundMap::DoorUse> SoundMap::DoorUses() const
+    {
+        std::vector<DoorUse> use( doors.size(), DoorUse::Other );
+        for ( const Portal& p : portals )
+            for ( int d : p.doors ) if ( d >= 0 && size_t( d ) < use.size() ) use[ size_t( d ) ] = DoorUse::Linked;
+        const std::vector<int> axes = DoorLeafAxes( doors );
+        for ( size_t d = 0; d < doors.size(); d++ )
+        {
+            if ( use[ d ] == DoorUse::Linked || axes[ d ] < 0 ) continue;
+            // The rooms on its two sides, a step off its faces.
+            const Vec3 mid = ( doors[ d ].mins + doors[ d ].maxs ) * 0.5f;
+            Vec3 step{};
+            SetAxis( step, axes[ d ], 0.5f * Axis( doors[ d ].maxs - doors[ d ].mins, axes[ d ] ) + std::max( 16.0f, voxel ) );
+            const int a = RegionAt( mid - step ), b = RegionAt( mid + step );
+            use[ d ] = a >= 0 && b >= 0 && a != b ? DoorUse::Missed : ( a >= 0 || b >= 0 ? DoorUse::InRoom : DoorUse::Other );
+        }
+        return use;
     }
 }

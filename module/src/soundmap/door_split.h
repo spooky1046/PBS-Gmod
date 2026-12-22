@@ -14,6 +14,9 @@
 //    front first, capped. When a side runs out, the shut door seals it off, and the part of each room
 //    on that side that also lies beyond the door becomes a room of its own (pieces under
 //    minRegionM3 are left alone). The portal step then makes the doorway in the door's plane;
+//  - a door with another way round it, through other rooms, still parts the room it stands in when
+//    that room alone has no way round it (a cinema hall with two ways in; beta11). A small piece it
+//    cuts off (the strip of lobby in front of the doors) goes to the room it lies in;
 //  - a door that doesn't seal is tried again with gaps of up to gapUnits next to its leaves closed
 //    (a hangar door 35 units under its lintel). If that seals it, it still cuts, and the doorway
 //    remembers how much of it the door covers (DoorCut::cover): shut, it passes the rest.
@@ -60,6 +63,7 @@ namespace pbs::soundmap
         uint32_t doorsTried = 0;                    // doors (groups of leaves) with one room on both sides
         uint32_t sealed = 0;                        // ... that sealed
         uint32_t sealedWithGap = 0;                 // ... of them only with a gap closed
+        uint32_t sealedInRoom = 0;                  // ... of them only within the room they stand in
         uint32_t cuts = 0;                          // rooms made
         uint64_t voxelsFlooded = 0;
         double seconds = 0.0;

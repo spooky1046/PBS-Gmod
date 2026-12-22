@@ -1570,12 +1570,14 @@ namespace
         const Door leafA{ 11, "prop_door_rotating", { 402, 156, 0 }, { 414, 204, 96 } };
         const Door leafB{ 12, "prop_door_rotating", { 402, 204, 0 }, { 414, 252, 96 } };
         const Door elsewhere{ 13, "func_door", { 100, 100, 0 }, { 112, 150, 96 } };   // stands in a room, shuts nothing
+        const Door crate{ 14, "func_physbox", { 600, 300, 0 }, { 640, 340, 40 } };    // no door at all
         SoundMap m;
-        const bool ok = s.Bake( m, { { 200, 200, 64 } }, { leafA, leafB, elsewhere } );
+        const bool ok = s.Bake( m, { { 200, 200, 64 } }, { leafA, leafB, elsewhere, crate } );
         const Portal* doorway = nullptr;
         for ( const Portal& p : m.portals ) if ( std::fabs( p.center.x - 408 ) < 30 ) doorway = &p;
-        Check( ok && doorway && doorway->doors.size() == 2 && m.stats.doorsLinked == 2 && m.stats.doorsUnlinked == 1,
-            Fmt( "both leaves of the double door are linked to its doorway (%zu), the third door is reported unlinked (%u linked, %u not)", doorway ? doorway->doors.size() : size_t( 0 ), m.stats.doorsLinked, m.stats.doorsUnlinked ) );
+        Check( ok && doorway && doorway->doors.size() == 2 && m.stats.doorsLinked == 2 && m.stats.doorsUnlinked == 0 && m.stats.doorsInRoom == 1 && m.stats.doorsOther == 1,
+            Fmt( "both leaves of the double door are linked to its doorway (%zu), the third door stands in one room, the crate is no door (%u linked, %u missed, %u in one room, %u other)",
+                 doorway ? doorway->doors.size() : size_t( 0 ), m.stats.doorsLinked, m.stats.doorsUnlinked, m.stats.doorsInRoom, m.stats.doorsOther ) );
         const Vec3 L{ 100, 350, 64 }, S{ 700, 60, 64 };
         Propagator all( m );
         const Heard openH = Hear( m, L, S, &all );
@@ -1601,7 +1603,7 @@ namespace
         back.LinkDoors();
         const Portal* again = nullptr;
         for ( const Portal& p : back.portals ) if ( std::fabs( p.center.x - 408 ) < 30 ) again = &p;
-        Check( read && again && again->doors.size() == 1 && again->door == 1 && back.stats.doorsLinked == 1 && back.stats.doorsUnlinked == 1,
+        Check( read && again && again->doors.size() == 1 && again->door == 1 && back.stats.doorsLinked == 1 && back.stats.doorsInRoom == 1,
             Fmt( "a loaded bake links the doors listed now, not those it was baked with (doorway -> door %d)", again ? again->door : -9 ) );
     }
 
@@ -1883,6 +1885,71 @@ namespace
         Check( r.sealed == 1 && r.cuts == 1 && cuts.size() == 1 && cuts[ 0 ].doors.size() == 2 && r.rooms == 3,
             Fmt( "a pair of lift leaves seals the car off and cuts (%u sealed, %u cuts, %u rooms)", r.sealed, r.cuts, r.rooms ) );
         Check( strip1 == 0 && corridor2 == 160 && car1 == 2560, Fmt( "the strip of corridor the car took goes to the corridor (%u of 160 to room 2, %u left in room 1, %u of the car still room 1)", corridor2, strip1, car1 ) );
+    }
+
+    // beta11, cinema_theatron: a hall behind a row of doors that also has a second way in.
+    void TestDoorsInOneRoom()
+    {
+        std::puts( "a door parts the room it stands in, whatever other way round there is (beta11)" );
+        // Plan, 12-unit cubes, 10 high: a wall at x 20..21 with a doorway y 10..15, and at y 30..33 a way round through
+        // room 2 (a passage of its own). `strip`: how far the hall (room 1, x >= 22) runs on through the door into
+        // the lobby: 0 .. 19 is all of it (one room on both sides); 17 .. 19 is a strip in front of the door.
+        for ( int strip : { 0, 17 } )
+        {
+            constexpr int nx = 42, ny = 44, nz = 10;
+            std::vector<uint32_t> labels( size_t( nx ) * ny * nz, 0 );
+            auto cell = [ & ]( int x, int y, int z ) -> uint32_t& { return labels[ size_t( x ) + size_t( nx ) * ( size_t( y ) + size_t( ny ) * size_t( z ) ) ]; };
+            for ( int z = 0; z < nz; z++ )
+                for ( int y = 0; y < ny; y++ )
+                    for ( int x = 0; x < nx; x++ )
+                    {
+                        const bool wall = x == 20 || x == 21;
+                        if ( y < 28 && ( !wall || ( y >= 10 && y < 16 ) ) ) cell( x, y, z ) = x < strip || ( strip && x < 20 && ( y < 10 || y >= 16 ) ) ? 3 : 1;
+                        else if ( ( y >= 30 ) || ( y >= 28 && ( x < 4 || x >= 38 ) ) ) cell( x, y, z ) = 2;   // the passage, open to both sides
+                    }
+            DoorSplitGrid g;
+            g.voxel = 12.0f;
+            g.origin = { 0, 0, 0 };
+            g.nx = nx; g.ny = ny; g.nz = nz;
+            g.label = [ & ]( int x, int y, int z ) -> uint32_t* { return x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz || cell( x, y, z ) == 0 ? nullptr : &cell( x, y, z ); };
+            g.forEach = [ & ]( const std::function<void( uint32_t& )>& visit ) { for ( uint32_t& w : labels ) if ( w ) visit( w ); };
+            const std::vector<Door> doors{ Door{ 1, "func_door_rotating", { 250, 120, 0 }, { 254, 192, 120 } } };
+            std::vector<DoorCut> cuts;
+            const DoorSplitResult r = SplitRoomsAtDoors( g, doors, DoorSplitSettings{}, 3, cuts, nullptr );
+            const uint32_t lobby = cell( 18, 12, 5 ) & 0xFFFFu, far_ = cell( 2, 2, 5 ) & 0xFFFFu, hall = cell( 35, 12, 5 ) & 0xFFFFu;
+            uint32_t marks = 0;
+            for ( uint32_t w : labels ) marks += ( w & ~0xFFFFu ) ? 1 : 0;
+            Check( r.sealed == 1 && r.sealedInRoom == 1 && r.cuts == 1 && cuts.size() == 1 && lobby != hall && lobby == far_ && marks == 0,
+                Fmt( "%s: lobby %u, hall %u (%u cut, %u rooms), no marks left (%u)", strip ? "the hall took a strip of lobby: it goes back" : "hall and lobby were one room: two now", lobby, hall, r.cuts, r.rooms, marks ) );
+        }
+    }
+
+    // beta11: seven doors in one opening, each only 8 % of it.
+    void TestDoorRow()
+    {
+        std::puts( "a row of doors in one wide opening (beta11)" );
+        SoundMap m;
+        m.voxel = 24.0f;
+        m.regions.resize( 2 );
+        Portal p;
+        p.a = 0; p.b = 1;
+        p.center = { 0, 0, 64 };
+        p.normal = { 1, 0, 0 }; p.axisU = { 0, 1, 0 }; p.axisV = { 0, 0, 1 };
+        p.width = 640; p.height = 128;
+        m.portals.push_back( p );
+        for ( int k = 0; k < 7; k++ ) { const float y = -216.0f + 72.0f * float( k ); m.doors.push_back( Door{ 10 + k, "func_door_rotating", { -2, y - 28, 11 }, { 2, y + 28, 104 } } ); }
+        // A pane edge on that touches the last door doesn't take it out of the row; a crate beside the row is no part of it.
+        m.doors.push_back( Door{ 20, "func_breakable", { -40, 250, 0 }, { 40, 252, 100 } } );
+        m.doors.push_back( Door{ 21, "func_physbox", { -50, -330, 0 }, { 50, -290, 60 } } );
+        m.LinkDoors();
+        float sum = 0.0f;
+        for ( float s : m.portals[ 0 ].doorShut ) sum += s;
+        int row = 0, crate = 0;
+        for ( int d : m.portals[ 0 ].doors ) { row += d < 7 ? 1 : 0; crate += d == 8 ? 1 : 0; }
+        Check( row == 7 && crate == 0 && sum > 0.99f, Fmt( "%d of the 7 doors are linked, the crate beside them isn't (%d); together they shut %.2f of it", row, crate, sum ) );
+        m.doors.erase( m.doors.begin() + 1, m.doors.end() );
+        m.LinkDoors();
+        Check( m.stats.doorsLinked == 0, "one of them alone in the same opening is not its door" );
     }
 
     void TestBigDoors()
@@ -2857,6 +2924,8 @@ int main( int argc, char** argv )
         TestBakeScenes();
         TestDoorLinking();
         TestDoorGiveAway();
+        TestDoorsInOneRoom();
+        TestDoorRow();
         TestClosedDoorways();
         TestThinWalls();
         TestPackedLumps();
@@ -2947,6 +3016,8 @@ int main( int argc, char** argv )
     TestBakeScenes();
     TestDoorLinking();
     TestDoorGiveAway();
+    TestDoorsInOneRoom();
+    TestDoorRow();
     TestClosedDoorways();
     TestThinWalls();
     TestPackedLumps();

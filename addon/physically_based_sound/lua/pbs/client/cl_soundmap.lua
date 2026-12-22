@@ -400,6 +400,15 @@ local function LearnRates( info )
 	file.Write( RATES_FILE, util.TableToJSON( { secondsPerAir = R.secondsPerAir, bytesPerAir = R.bytesPerAir } ) )
 end
 
+-- "51 linked to a doorway, 2 missed (red in the room view), 44 inside one room": the doors that can
+-- shut something, not every crate and drawer in the server's list (beta11).
+local function DoorLine( info )
+	local linked, missed, room = info.doorsLinked or 0, info.doorsUnlinked or 0, info.doorsInRoom or 0
+	if ( linked + missed + room == 0 ) then return nil end
+	return string.format( "%d linked to a doorway%s%s", linked, missed > 0 and string.format( ", %d missed (red in the room view)", missed ) or "",
+		room > 0 and string.format( ", %d inside one room", room ) or "" )
+end
+
 --
 -- The quality report (round 12, D3): after each bake, how it went, in the Map tab.
 --
@@ -413,14 +422,13 @@ function SoundMap.Report( info )
 		( info.coarseVoxel or 0 ) > 0 and string.format( " in and round buildings, %.0f in the open air", info.coarseVoxel ) or "",
 		used > asked + 0.5 and string.format( " (asked for %.0f: the map is too big for it)", asked ) or "" )
 	lines[ #lines + 1 ] = string.format( "%d rooms in %d spaces, %d doorways; %d rooms without a doorway", info.regions or 0, info.spaces or 0, info.portals or 0, info.sealedRooms or 0 )
-	if ( ( info.doors or 0 ) > 0 ) then
-		lines[ #lines + 1 ] = string.format( "Doors: %d of %d linked to a doorway%s", info.doorsLinked or 0, info.doors, ( info.doorsUnlinked or 0 ) > 0 and string.format( ", %d not found (red in the room view)", info.doorsUnlinked ) or "" )
-	end
+	local doors = DoorLine( info )
+	if ( doors ) then lines[ #lines + 1 ] = "Doors: " .. doors end
 	lines[ #lines + 1 ] = string.format( "Largest room %s m3; %d %% of the air is outdoors", string.Comma( math.Round( info.largestRoom or 0 ) ), math.Round( ( info.outdoorShare or 0 ) * 100 ) )
 	local verdict
 	if ( info.stale ) then verdict = "Made by an older PBS: it works, but a new bake finds the rooms better"
 	elseif ( used > 24.5 ) then verdict = "Coarse: narrow doors may be missed"
-	elseif ( ( info.doorsUnlinked or 0 ) > 0 ) then verdict = string.format( "%d doors not found", info.doorsUnlinked )
+	elseif ( ( info.doorsUnlinked or 0 ) > 0 ) then verdict = string.format( "%d door%s not found", info.doorsUnlinked, info.doorsUnlinked == 1 and "" or "s" )
 	else verdict = "Good" end
 	return verdict, lines
 end
@@ -497,9 +505,10 @@ PBS.Hook( "PostDrawTranslucentRenderables", "pbs_show_rooms", function( depth, s
 			end
 		end
 	end
-	-- Doors that fell in no doorway: red (round 12, D3).
+	-- Doors between two rooms that fell in no doorway: red (round 12, D3; since beta11 not the crates,
+	-- drawers and doors inside one room, which have no doorway to shut).
 	for _, d in ipairs( SoundMap.doorList or {} ) do
-		if ( !d.linked ) then
+		if ( d.use == "missed" ) then
 			local lo, hi = V( d.mins ), V( d.maxs )
 			if ( ( ( lo + hi ) * 0.5 ):DistToSqr( eye ) < 3000 * 3000 ) then render.DrawWireframeBox( vector_origin, angle_zero, lo, hi, Color( 255, 40, 40 ), true ) end
 		end
@@ -520,9 +529,8 @@ PBS.Hook( "HUDPaint", "pbs_show_rooms", function()
 	local info = SoundMap.info
 	if ( info ) then
 		lines[ #lines + 1 ] = string.format( "  %d rooms in %d spaces (%d outdoors), %d portals (%d with doors), %.0f-unit cubes, baked in %.1f s", info.regions, info.spaces or info.regions, info.outdoorRegions, info.portals, info.portalsWithDoors, info.voxel, info.seconds )
-		if ( info.doors and info.doors > 0 ) then
-			lines[ #lines + 1 ] = string.format( "  doors: %d of %d linked to a doorway%s", info.doorsLinked or 0, info.doors, ( info.doorsUnlinked or 0 ) > 0 and string.format( " (%d in no doorway, red)", info.doorsUnlinked ) or "" )
-		end
+		local doors = DoorLine( info )
+		if ( doors ) then lines[ #lines + 1 ] = "  doors: " .. doors end
 	end
 	local eye = EyePos()
 	local here = PBS.module and PBS.module.SoundMapRegionAt and PBS.module.SoundMapRegionAt( eye.x, eye.y, eye.z )
