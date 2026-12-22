@@ -47,13 +47,13 @@ namespace pbs
         for ( int k = 0; k < kSectors; k++ )
         {
             if ( iplBinauralEffectCreate( context, &audio, &bs, &m_binaural[ k ] ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( context, 1, frameSize, &m_sector[ k ] ) != IPL_STATUS_SUCCESS )
+                 AllocateSilent( context, 1, frameSize, &m_sector[ k ] ) != IPL_STATUS_SUCCESS )
             {
                 Shutdown();
                 return false;
             }
         }
-        if ( iplAudioBufferAllocate( context, 2, frameSize, &m_stereo ) != IPL_STATUS_SUCCESS )
+        if ( AllocateSilent( context, 2, frameSize, &m_stereo ) != IPL_STATUS_SUCCESS )
         {
             Shutdown();
             return false;

@@ -12,6 +12,8 @@
 
 #include <phonon.h>
 
+#include <algorithm>
+
 namespace pbs
 {
     constexpr float kMetresPerUnit = 0.0254f;
@@ -31,6 +33,17 @@ namespace pbs
     inline IPLVector3 ToSteamAudioVelocity( Vec3 v )
     {
         return ToSteamAudioPoint( v );
+    }
+
+    // iplAudioBufferAllocate, silent. Steam Audio hands the memory over as it was left, and a buffer
+    // that is added to (or only cleared once used) plays that: a click at up to 100 times full level
+    // (beta10's first bounces). Allocate every audio buffer with this.
+    inline IPLerror AllocateSilent( IPLContext context, int channels, int samples, IPLAudioBuffer* buffer )
+    {
+        const IPLerror error = iplAudioBufferAllocate( context, channels, samples, buffer );
+        if ( error == IPL_STATUS_SUCCESS )
+            for ( int c = 0; c < channels; c++ ) std::fill( buffer->data[ c ], buffer->data[ c ] + samples, 0.0f );
+        return error;
     }
 
     inline float UnitsToMetres( float units ) { return units * kMetresPerUnit; }

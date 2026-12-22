@@ -388,16 +388,16 @@ namespace pbs
             IPLBinauralEffectSettings binauralSettings{ m_hrtf };
             if ( iplDirectEffectCreate( m_context, &audio, &directSettings, &v->direct ) != IPL_STATUS_SUCCESS ||
                  iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &v->binaural ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->in ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->directOut ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->pathIn ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 1, config.frameSize, &v->in ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 1, config.frameSize, &v->directOut ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 2, config.frameSize, &v->out ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 1, config.frameSize, &v->pathIn ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 2, config.frameSize, &v->pathOut ) != IPL_STATUS_SUCCESS ||
                  iplDirectEffectCreate( m_context, &audio, &directSettings, &v->wayDirect ) != IPL_STATUS_SUCCESS ||
                  iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &v->wayBinaural ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->wayIn ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &v->wayMono ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &v->wayOut ) != IPL_STATUS_SUCCESS )
+                 AllocateSilent( m_context, 1, config.frameSize, &v->wayIn ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 1, config.frameSize, &v->wayMono ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 2, config.frameSize, &v->wayOut ) != IPL_STATUS_SUCCESS )
             {
                 m_voices.push_back( std::move( v ) );
                 error = "could not create voice effects";
@@ -431,8 +431,8 @@ namespace pbs
             b.wetR.assign( size_t( config.frameSize ), 0.0f );
             IPLBinauralEffectSettings binauralSettings{ m_hrtf };
             if ( iplBinauralEffectCreate( m_context, &audio, &binauralSettings, &b.binaural ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, config.frameSize, &b.mono ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 2, config.frameSize, &b.out ) != IPL_STATUS_SUCCESS )
+                 AllocateSilent( m_context, 1, config.frameSize, &b.mono ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 2, config.frameSize, &b.out ) != IPL_STATUS_SUCCESS )
             {
                 error = "could not create the room reverbs";
                 Shutdown();

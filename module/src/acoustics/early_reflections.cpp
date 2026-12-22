@@ -238,6 +238,8 @@ namespace pbs
 
     bool EarlyBus::Init( IPLContext context, IPLHRTF hrtf, int sampleRate, int frameSize )
     {
+        std::fill( m_fed, m_fed + kDirections, false );
+        std::fill( m_ringing, m_ringing + kDirections, 0 );
         m_context = context;
         m_hrtf = hrtf;
         m_frameSize = frameSize;
@@ -245,8 +247,8 @@ namespace pbs
         IPLBinauralEffectSettings settings{ hrtf };
         for ( int k = 0; k < kDirections; k++ )
             if ( iplBinauralEffectCreate( context, &audio, &settings, &m_binaural[ k ] ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( context, 1, frameSize, &m_in[ k ] ) != IPL_STATUS_SUCCESS ) return false;
-        return iplAudioBufferAllocate( context, 2, frameSize, &m_out ) == IPL_STATUS_SUCCESS;
+                 AllocateSilent( context, 1, frameSize, &m_in[ k ] ) != IPL_STATUS_SUCCESS ) return false;
+        return AllocateSilent( context, 2, frameSize, &m_out ) == IPL_STATUS_SUCCESS;
     }
 
     void EarlyBus::Shutdown()

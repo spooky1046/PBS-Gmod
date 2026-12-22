@@ -129,9 +129,9 @@ namespace pbs
         decode.maxOrder = 1;
         if ( iplReflectionEffectCreate( m_context, &audio, &effect, &m_effect ) != IPL_STATUS_SUCCESS ||
              iplAmbisonicsDecodeEffectCreate( m_context, &audio, &decode, &m_decode ) != IPL_STATUS_SUCCESS ||
-             iplAudioBufferAllocate( m_context, 1, frameSize, &m_in ) != IPL_STATUS_SUCCESS ||
-             iplAudioBufferAllocate( m_context, 4, frameSize, &m_ambi ) != IPL_STATUS_SUCCESS ||
-             iplAudioBufferAllocate( m_context, 2, frameSize, &m_out ) != IPL_STATUS_SUCCESS )
+             AllocateSilent( m_context, 1, frameSize, &m_in ) != IPL_STATUS_SUCCESS ||
+             AllocateSilent( m_context, 4, frameSize, &m_ambi ) != IPL_STATUS_SUCCESS ||
+             AllocateSilent( m_context, 2, frameSize, &m_out ) != IPL_STATUS_SUCCESS )
         {
             error = "could not create the reverb effects";
             Shutdown();
@@ -144,8 +144,8 @@ namespace pbs
             ss.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
             if ( iplSourceCreate( m_simulator, &ss, &m_spotSource[ k ] ) != IPL_STATUS_SUCCESS ||
                  iplReflectionEffectCreate( m_context, &audio, &effect, &m_spotEffect[ k ] ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 1, frameSize, &m_spotIn[ k ] ) != IPL_STATUS_SUCCESS ||
-                 iplAudioBufferAllocate( m_context, 4, frameSize, &m_spotAmbi[ k ] ) != IPL_STATUS_SUCCESS )
+                 AllocateSilent( m_context, 1, frameSize, &m_spotIn[ k ] ) != IPL_STATUS_SUCCESS ||
+                 AllocateSilent( m_context, 4, frameSize, &m_spotAmbi[ k ] ) != IPL_STATUS_SUCCESS )
             {
                 error = "could not create the reverb spots";
                 Shutdown();

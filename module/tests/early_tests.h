@@ -199,11 +199,46 @@ namespace earlytests
         bus.Shutdown();
     }
 
+    // Steam Audio's buffers come as the memory was left: the first bounce of a direction must not have
+    // that under it (beta10 had: a click, once per direction and engine start).
+    void TestCleanStart( Engine& engine )
+    {
+        const int n = engine.FrameSize();
+        float loudest = 0.0f;
+        bool made = true;
+        for ( int round = 0; round < 20 && made; round++ )
+        {
+            // Memory of that size, used and given back.
+            std::vector<std::vector<float>> used;
+            for ( int k = 0; k < 64; k++ ) used.emplace_back( size_t( n ), 1.0f );
+            used.clear();
+            EarlyBus bus;
+            made = bus.Init( engine.Context(), engine.Hrtf(), engine.SampleRate(), n );
+            if ( made )
+            {
+                const std::vector<float> silence( size_t( n ), 0.0f );
+                float all[ EarlyBus::kDirections ];
+                std::fill( all, all + EarlyBus::kDirections, 1.0f );
+                std::vector<float> l( size_t( n ), 0.0f ), r( size_t( n ), 0.0f );
+                bus.Begin();
+                bus.Add( silence.data(), all, all );
+                bus.Render( ListenerState{}, false, 1.0f, l.data(), r.data() );
+                for ( int i = 0; i < n; i++ ) if ( !( std::fabs( l[ size_t( i ) ] ) <= loudest ) ) loudest = std::isfinite( l[ size_t( i ) ] ) ? std::fabs( l[ size_t( i ) ] ) : 1e30f;
+                // Leave something in them for the next round.
+                const std::vector<float> loud( size_t( n ), 1.0f );
+                bus.Add( loud.data(), all, all );
+            }
+            bus.Shutdown();
+        }
+        Check( made && loudest == 0.0f, Fmt( "silence bounces as silence from the first block on (loudest %.3g)", loudest ) );
+    }
+
     void TestEarlyInEngine()
     {
         std::puts( "first bounces in the engine" );
         EngineRig rig;
         if ( !rig.Start() ) { Check( false, "engine starts" ); return; }
+        TestCleanStart( rig.engine );
         TestWalk( rig.engine );
         const int rate = rig.engine.SampleRate();
         // A crack: 3 ms of noise with a hard start.
