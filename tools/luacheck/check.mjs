@@ -1,5 +1,5 @@
-// Syntax check of the addon's Lua (GMod's dialect) with a standard Lua parser, so a typo is
-// found before the game loads the file. GMod's extra operators (!=, !, &&, ||, //, /* */,
+// Syntax and global names check of the addon's Lua (GMod's dialect) with a standard Lua parser, so a
+// typo is found before the game loads the file (the names it may use: globals.txt). GMod's extra operators (!=, !, &&, ||, //, /* */,
 // continue) become standard ones first, outside strings and comments.
 // Usage: node tools/luacheck/check.mjs [dir]   (once: npm install, in tools/luacheck)
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -51,11 +51,23 @@ function toStandard(src) {
   return out;
 }
 
+const known = new Set(readFileSync(join(here, "globals.txt"), "utf8").replace(/^#.*$/gm, "").split(/\s+/));
 let bad = 0;
-const all = files(root);
+const all = files(root), uses = [], assigned = new Set();
 for (const f of all) {
-  try { luaparse.parse(toStandard(readFileSync(f, "utf8")), { luaVersion: "5.1" }); }
-  catch (e) { bad++; console.log(`${f}: ${e.message}`); }
+  let ast;
+  try { ast = luaparse.parse(toStandard(readFileSync(f, "utf8")), { luaVersion: "5.1", scope: true, locations: true }); }
+  catch (e) { bad++; console.log(`${f}: ${e.message}`); continue; }
+  (function walk(n) {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (n.type === "AssignmentStatement") for (const v of n.variables) if (v.type === "Identifier" && v.isLocal === false) assigned.add(v.name);
+    if (n.type === "FunctionDeclaration" && !n.isLocal && n.identifier?.type === "Identifier") assigned.add(n.identifier.name);
+    if (n.type === "Identifier" && n.isLocal === false) uses.push([n.name, `${f}:${n.loc.start.line}`]);
+    for (const k in n) if (k !== "loc" && k !== "globals") walk(n[k]);
+  })(ast);
 }
-console.log(`${all.length} files, ${bad} with syntax errors`);
-process.exit(bad ? 1 : 0);
+const unknown = uses.filter(([name]) => !known.has(name) && !assigned.has(name));
+for (const [name, where] of unknown) console.log(`${where}: unknown global ${name}`);
+console.log(`${all.length} files, ${bad} with syntax errors, ${unknown.length} unknown global names`);
+process.exitCode = bad || unknown.length ? 1 : 0;

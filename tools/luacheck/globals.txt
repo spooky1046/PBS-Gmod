@@ -1,0 +1,21 @@
+# Global names the addon may use: GMod's own, and other addons' it looks at (check.mjs). A name that is
+# neither here nor assigned somewhere in the addon is an error: most often a typo, or a local that a
+# variable of the same name hides. Add a name only after checking that it exists on the side that uses it.
+AddCSLuaFile Angle BOTTOM BRANCH CHAN_AUTO CHAN_ITEM CHAN_STATIC CHAN_VOICE CHAN_VOICE2 CHAN_WEAPON CLIENT
+CONTENTS_SOLID CONTENTS_WATER CONTENTS_WINDOW ClientsideModel Color CreateClientConVar CreateConVar CurTime
+DMG_BLAST D_HT DamageInfo Derma_Message Derma_Query ENT EmitSound Entity ErrorNoHalt ErrorNoHaltWithStack
+EyeAngles EyePos FCVAR_ARCHIVE FCVAR_REPLICATED FILL FindMetaTable FrameNumber FrameTime GAMEMODE GM
+GMOD_CHANNEL_PAUSED GMOD_CHANNEL_PLAYING GMOD_CHANNEL_STOPPED GetConVar GetPredictionPlayer Glide HOOK_LOW
+HOOK_MONITOR_HIGH HOOK_MONITOR_LOW HSVToColor HUD_PRINTCONSOLE IN_ATTACK IsValid KEY_F10 LEFT LerpVector
+LocalPlayer LocalToWorld MASK_PLAYERSOLID MASK_PLAYERSOLID_BRUSHONLY MASK_SOLID_BRUSHONLY MAT_ALIENFLESH
+MAT_ANTLION MAT_BLOODYFLESH MAT_COMPUTER MAT_CONCRETE MAT_DIRT MAT_FLESH MAT_FOLIAGE MAT_GLASS MAT_GRASS
+MAT_GRATE MAT_METAL MAT_PLASTIC MAT_SAND MAT_SLOSH MAT_SNOW MAT_TILE MAT_VENT MAT_WOOD MOVETYPE_NOCLIP
+MOVETYPE_PUSH MOVETYPE_VPHYSICS MOVETYPE_WALK Material MsgC MsgN NOTIFY_GENERIC NULL RENDERGROUP_OPAQUE
+RENDERGROUP_OTHER RIGHT ROUTINE_T5 RealTime RecipientFilter RunConsoleCommand SCHED_FORCED_GO_RUN SERVER
+SIMPLE_USE SOLID_NONE SOLID_VPHYSICS ScrH ScrW SoundDuration SysTime TEXT_ALIGN_CENTER TEXT_ALIGN_LEFT
+TEXT_ALIGN_RIGHT TEXT_ALIGN_TOP TOP TYPE_RECIPIENTFILTER TypeID Vector VectorRand _G angle_zero bit chat
+collectgarbage color_black color_white concommand coroutine cvars debug draw engine ents file game gameevent
+gamemode getmetatable gui gwater2 hook include input ipairs isangle isfunction isnumber isstring istable
+isvector jit math net next notification os pairs pbs pcall pk_pills player print rawget render require
+scripted_ents select setmetatable sound spawnmenu string surface system table timer tobool tonumber tostring
+undo unpack util vector_origin vgui weapons xpcall

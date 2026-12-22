@@ -905,6 +905,59 @@ static void TestLoopTypes( Rig& rig )
     Check( !decodes( "smpl_type33", 33, 0, 22049 ), "an unknown smpl loop type is not a loop" );
 }
 
+// Sounds add-ons play straight from a file (beta12): started partway in, and never looping unless told.
+static void TestStartPartway( Rig& rig )
+{
+    std::printf( "starting partway into a file\n" );
+    rig.Settings( []( EngineSettings& s ) { s.hrtf = false; s.airAbsorption = false; } );
+    rig.engine.SetListener( ListenerState{} );
+    // 1 s: silence, then a tone from 0.6 s.
+    auto tone = Sine( rig.rate, rig.rate, 440.0f, 0.5f );
+    for ( int i = 0; i < rig.rate * 6 / 10; i++ ) tone[ size_t( i ) ] = 0.0f;
+    const SoundId id = rig.Load( "partway", MakeWav( tone, 1, rig.rate, 16, 1 ) );
+    auto play = [ & ]( SoundId sound, float start, bool loop, bool once )
+    {
+        PlayParams p; p.sound = sound; p.position = { 50.0f, 0.0f, 0.0f }; p.level = 0; p.startSeconds = start; p.loop = loop; p.once = once;
+        return rig.engine.Play( p );
+    };
+    play( id, 0.0f, false, false );
+    const auto whole = rig.Render( 0.2f );
+    rig.engine.StopAll();
+    rig.Render( 0.1f );
+    play( id, 0.7f, false, false );
+    const auto joined = rig.Render( 0.2f );
+    rig.Render( 0.3f );
+    Check( Rms( whole, 0 ) < 1e-5 && Rms( joined, 0 ) > 1e-3 && rig.engine.Stats().activeVoices == 0, Fmt( "from 0.7 s in, its tone is heard at once (%.4f; from the start %.5f), and it ends 0.3 s later", Rms( joined, 0 ), Rms( whole, 0 ) ) );
+    double steady = 0, first = 0;
+    for ( size_t f = 1; f < joined.size() / 2; f++ )
+    {
+        double& most = f < size_t( rig.rate / 100 ) ? first : steady;
+        most = std::max( most, double( std::fabs( joined[ f * 2 ] - joined[ ( f - 1 ) * 2 ] ) ) );
+    }
+    Check( first <= steady * 1.1, Fmt( "it fades in: no step at its start larger than the tone's own (%.4f, %.4f)", first, steady ) );
+    play( id, 5.0f, false, false );
+    const auto past = rig.Render( 0.1f );
+    Check( PeakAbs( past ) < 1e-6 && rig.engine.Stats().activeVoices == 0, "past the end of the file: nothing, and the voice is given back" );
+    play( id, 5.7f, true, false );
+    const auto wrapped = rig.Render( 0.2f );
+    Check( Rms( wrapped, 0 ) > 1e-3, "past the end of a loop: as far round it" );
+    rig.engine.StopAll();
+    rig.Render( 0.1f );
+
+    // A file with loop points: plays once when told to.
+    auto wav = MakeWav( Sine( rig.rate / 2, rig.rate, 440.0f, 0.5f ), 1, rig.rate, 16, 1 );
+    AddSmplLoop( wav, 0, 100, uint32_t( rig.rate / 2 - 100 ) );
+    const SoundId looped = rig.Load( "partway_loop", wav );
+    const VoiceHandle h = play( looped, 0.0f, false, false );
+    rig.Render( 1.0f );
+    const bool goesOn = rig.engine.VoiceAlive( h );
+    rig.engine.StopAll();
+    rig.Render( 0.1f );
+    const VoiceHandle o = play( looped, 0.0f, false, true );
+    rig.Render( 1.0f );
+    Check( goesOn && !rig.engine.VoiceAlive( o ), "a file with loop points loops, but not when told to play once" );
+}
+
 static void TestDistanceVariant( Rig& rig )
 {
     std::printf( "distance variant (^)\n" );
@@ -2392,6 +2445,7 @@ int main( int argc, char** argv )
     TestDistanceVariant( rig );
     TestLoopPoints( rig );
     TestLoopTypes( rig );
+    TestStartPartway( rig );
     TestEndings();
 
     const auto stats = rig.engine.Stats();

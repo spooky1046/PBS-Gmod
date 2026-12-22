@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 351 checks.
+returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 213 checks,
+`pbs_soundmap_tests` 356 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -113,7 +113,7 @@ the BSP into a scratch folder first with `tools/gma.py` (section 8), and delete 
 ```powershell
 cd tools/luacheck
 npm install      # once
-node check.mjs   # 75 files, 0 errors
+node check.mjs   # 76 files, 0 errors
 ```
 
 Match the surrounding GMod Lua style (tabs, `!` and `!=` as GMod allows, spaces inside parentheses).
@@ -265,6 +265,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_ab` | client | 0 | A/B: 0 = PBS, 1 = vanilla (for comparing). | `cl_engine.lua` |
 | `pbs_emphasis_side` | client | 0 | Stronger left/right: a sound to the side gets quieter in the far ear (0 = natural, 1 = up to 9 dB). | `cl_engine.lua` |
 | `pbs_compat_glide` | client | 1 | Glide's vehicle engines play through PBS: 3D, muffled by walls, with the room's reverb. 0 = Glide plays them itself. | `cl_glide.lua` |
+| `pbs_compat_files` | client | 1 | Sounds add-ons play straight from a file in the world (Combustible Lemon, ROUTINE's robot, Friday the 13th's executions for those who watch) go through PBS. 0 = as the add-on plays them. | `cl_files.lua` |
 | `pbs_compat_gwater2` | client | 1 | With your head in GWater2's water, hear as under water. | `cl_engine.lua` |
 | `pbs_vehicle_muffle` | client | 0.7 | Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest). | `cl_engine.lua` |
 | `pbs_ear_ringing` | client | 1 | Ear ringing after explosions, in PBS instead of the game's (0 = off, 1 = full). | `cl_engine.lua` |

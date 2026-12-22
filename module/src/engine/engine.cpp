@@ -84,6 +84,7 @@ namespace pbs
         float volume = 1.0f, pitch = 1.0f;
 
         double cursor = 0.0;          // read position in source frames
+        int joinLeft = 0;             // started partway into its file: samples of its fade-in left
         int64_t delaySamples = 0;     // speed-of-sound delay still to wait
         bool sourceEnded = false;
         int tailBlocks = 0;           // blocks to keep running after the source ended
@@ -198,6 +199,9 @@ namespace pbs
 
         constexpr int kTailBlocks = 4;   // ~20 ms for the HRTF filters to ring out
 
+        // The fade-in of a voice that starts partway into its file (5 ms), so it doesn't click.
+        int JoinSamples( int sampleRate ) { return std::max( 1, sampleRate / 200 ); }
+
         // Round 14: one NaN or infinity from Lua (a bone or attachment position, a CalcView origin)
         // used to poison a voice slot and the room reverb for good. Everything that comes in is
         // checked here, at the boundary.
@@ -206,7 +210,7 @@ namespace pbs
         bool Finite( const PlayParams& p )
         {
             return Finite( p.position ) && Finite( p.velocity ) && Finite( p.attachOffset ) && Finite( p.volume ) && Finite( p.pitch ) &&
-                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb );
+                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb ) && Finite( p.startSeconds );
         }
         bool Finite( const ListenerState& l ) { return Finite( l.position ) && Finite( l.forward ) && Finite( l.up ) && Finite( l.velocity ); }
         bool Finite( const Body& b ) { return Finite( b.bottom ) && Finite( b.top ) && Finite( b.radius ); }
@@ -683,7 +687,7 @@ namespace pbs
         info.busy = true;
         info.volume = params.volume;
         info.level = params.level;
-        info.loops = params.loop || data->Loops();
+        info.loops = params.loop || ( data->Loops() && !params.once );
         info.position = params.position;
         info.attached = params.attached;
         info.attachOffset = params.attachOffset;
@@ -1144,6 +1148,20 @@ namespace pbs
                 v.pitch = c.play.pitch;
                 v.cursor = 0.0;
                 v.sourceEnded = false;
+                v.joinLeft = 0;
+                if ( v.params.startSeconds > 0.0f && v.data )
+                {
+                    const SoundData& d = *v.data;
+                    v.cursor = double( v.params.startSeconds ) * m_config.sampleRate;
+                    v.joinLeft = JoinSamples( m_config.sampleRate );
+                    const bool fileLoops = d.Loops() && !v.params.once;
+                    const double start = fileLoops ? double( d.loopStart ) : 0.0, end = fileLoops ? double( d.loopEnd ) : double( d.frames );
+                    if ( v.cursor >= end )
+                    {
+                        if ( fileLoops || v.params.loop ) v.cursor = start + std::fmod( v.cursor - start, std::max( 1.0, end - start ) );
+                        else v.sourceEnded = true;
+                    }
+                }
                 v.tailBlocks = kTailBlocks;
                 v.fadeGain = 1.0f;
                 v.fadeStep = 0.0f;
@@ -1761,9 +1779,11 @@ namespace pbs
 
         // Files with a loop (cue or smpl) loop like Source does; params.loop forces looping the
         // whole file (used by the test emitter for files without loop points).
-        const bool loops = v.params.loop || d.Loops();
-        const int64_t loopStart = d.Loops() ? d.loopStart : 0;
-        const int64_t loopEnd = d.Loops() ? d.loopEnd : frames;
+        // params.once: neither (GMod's own file channels, cl_files.lua).
+        const bool fileLoops = d.Loops() && !v.params.once;
+        const bool loops = v.params.loop || fileLoops;
+        const int64_t loopStart = fileLoops ? d.loopStart : 0;
+        const int64_t loopEnd = fileLoops ? d.loopEnd : frames;
         const int64_t loopLen = std::max<int64_t>( 1, loopEnd - loopStart );
 
         auto sampleAt = [ & ]( int64_t f ) -> float
@@ -1787,6 +1807,7 @@ namespace pbs
             const int64_t i0 = int64_t( std::floor( v.cursor ) );
             const float t = float( v.cursor - double( i0 ) );
             in[ i ] = Hermite( sampleAt( i0 - 1 ), sampleAt( i0 ), sampleAt( i0 + 1 ), sampleAt( i0 + 2 ), t );
+            if ( v.joinLeft > 0 ) in[ i ] *= 1.0f - float( v.joinLeft-- ) / float( JoinSamples( m_config.sampleRate ) );
             v.cursor += step;
             if ( loops && v.cursor >= double( loopEnd ) )
                 v.cursor = double( loopStart ) + std::fmod( v.cursor - double( loopStart ), double( loopLen ) );

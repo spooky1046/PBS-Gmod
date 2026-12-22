@@ -76,6 +76,11 @@ namespace pbs
         float tailGateDb = 0.0f;
         // The thing it comes from (Occlusion::SetShapeObject): a car doesn't block its own engine.
         int group = 0;
+        // Sounds add-ons play straight from a file (beta12, cl_files.lua): from this far into the file
+        // (faded in over 5 ms; past the end of one that doesn't loop: nothing), and never looping, even
+        // where the file has loop points (GMod's file channels loop only when told to).
+        float startSeconds = 0.0f;
+        bool once = false;
     };
 
     // A person or NPC, as a capsule (Source units): they block a little of what passes them.

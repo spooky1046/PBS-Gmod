@@ -69,6 +69,7 @@ nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten
 | `pbs/client/cl_deafness.lua` | client | Deafness after blasts (silence, return, tone, voice chat via `SetVoiceVolumeScale`, respawn). |
 | `pbs/client/cl_nearmiss.lua` | client | Bullet crack and whizz. |
 | `pbs/client/cl_glide.lua` | client | Glide's engines through PBS: Glide does its own maths, each engine layer's audio channel is a stand-in that PBS plays (`pbs_compat_glide`). |
+| `pbs/client/cl_files.lua` | client | Sounds add-ons play straight from a file with `sound.PlayFile` and that belong in the world: files with the `3d` flag, ROUTINE's robot, watching a Friday the 13th execution. The add-on gets a stand-in for the audio channel, PBS plays it (`pbs_compat_files`). Music and screen sounds are left alone. |
 | `pbs/client/cl_settings.lua` | client | Settings window (F10): one `OPTIONS` list builds tabs, search, simple/advanced, presets, reset, `pbs_help`. |
 | `pbs/client/cl_benchmark.lua` | client | `pbs_benchmark`: what each preset costs. |
 | `pbs/client/cl_debug.lua` | client | Debug overlay (`pbs_debug`), `pbs_why`. |
