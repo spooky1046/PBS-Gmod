@@ -76,7 +76,9 @@ end )
 
 Wrap( ENTITY, "StopSound", function( orig )
 	return function( self, name, ... )
-		if ( C.OnStopSound and isstring( name ) ) then C.OnStopSound( self, name ) end
+		-- Not for PBS's own stops of a copy the game plays (beta12): the record being stopped was found
+		-- again by its name, and stopped again, without end.
+		if ( C.OnStopSound and isstring( name ) and !C.reemitting ) then C.OnStopSound( self, name ) end
 		return orig( self, name, ... )
 	end
 end )
@@ -87,6 +89,8 @@ do
 		local function wrapper( ent, name, filter, ... )
 			local patch = origCreate( ent, name, filter, ... )
 			if ( patch ) then patchInfo[ patch ] = { ent = ent, name = name, filter = Players( filter ) } end
+			-- Often made a while before it plays: its file can be read by then (client).
+			if ( patch and isstring( name ) and PBS.Engine and PBS.Engine.Ready and PBS.Engine.Ready() ) then PBS.Engine.Preload( name ) end
 			return patch
 		end
 		wrapped[ wrapper ] = true

@@ -113,7 +113,7 @@ the BSP into a scratch folder first with `tools/gma.py` (section 8), and delete 
 ```powershell
 cd tools/luacheck
 npm install      # once
-node check.mjs   # 76 files, 0 errors
+node check.mjs   # 77 files, 0 errors
 ```
 
 Match the surrounding GMod Lua style (tabs, `!` and `!=` as GMod allows, spaces inside parentheses).
@@ -169,6 +169,7 @@ gm_construct.
 | `round8` |  | Bullet near-miss sounds and the voice chat adapter. |
 | `adapters` |  | Bomb pack blasts and MW Base layers in play. |
 | `lastword` |  | PBS gets sounds another addon's hook answered `true` for (LVS), with that addon's changes; a mute still mutes. |
+| `files` |  | beta12's addon sounds: files played with the `3d` flag and their stand-in channel, the gamemode asked once per sound, the game's player filter on PBS, a loop taken over once its file is read. |
 | `partials` |  | The partially supported addons set off in game. |
 | `compat` | `dump` | Server-side survey of installed addon Lua for the compatibility list. |
 | `drop6` | `maxWaves`, `only` | Settings window, presets and the drop 6 features. |
@@ -266,6 +267,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_emphasis_side` | client | 0 | Stronger left/right: a sound to the side gets quieter in the far ear (0 = natural, 1 = up to 9 dB). | `cl_engine.lua` |
 | `pbs_compat_glide` | client | 1 | Glide's vehicle engines play through PBS: 3D, muffled by walls, with the room's reverb. 0 = Glide plays them itself. | `cl_glide.lua` |
 | `pbs_compat_files` | client | 1 | Sounds add-ons play straight from a file in the world (Combustible Lemon, ROUTINE's robot, Friday the 13th's executions for those who watch) go through PBS. 0 = as the add-on plays them. | `cl_files.lua` |
+| `pbs_take_loops` | client | 1 | Loops the game started because PBS hadn't read their file yet are taken over by PBS as soon as it has. 0 = they stay the game's until they start again. | `cl_relay.lua` |
 | `pbs_compat_filters` | client | 1 | The game's player filters (`dsp_player`: Viewfinder's camcorder, loudspeakers) also apply to what PBS plays. 0 = only to the game's own sound. | `sh_compat.lua` |
 | `pbs_compat_gwater2` | client | 1 | With your head in GWater2's water, hear as under water. | `cl_engine.lua` |
 | `pbs_vehicle_muffle` | client | 0.7 | Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest). | `cl_engine.lua` |

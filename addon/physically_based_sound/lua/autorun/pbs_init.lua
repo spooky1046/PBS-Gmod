@@ -46,6 +46,7 @@ AddCSLuaFile( "pbs/tests/cl_loops_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_pill_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_vanilla_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_lastword_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_files_test.lua" )
 
 -- Tests: the performance baseline ("bare") loads nothing of PBS but the performance test.
 if ( string.find( file.Read( "pbs_test/perf.json", "DATA" ) or "", "\"bare\"", 1, true ) ) then
@@ -107,6 +108,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_pill_test.lua" )
 	include( "pbs/tests/cl_vanilla_test.lua" )
 	include( "pbs/tests/cl_lastword_test.lua" )
+	include( "pbs/tests/cl_files_test.lua" )
 	-- </tests>
 else
 	include( "pbs/server/sv_impacts.lua" )
