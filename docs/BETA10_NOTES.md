@@ -1,5 +1,8 @@
 # 2.0.0-beta10: what's new and what to listen for (2026-12-22)
 
+**Replaced by beta11 the same day: beta10 can click loudly when a sound first bounces off a wall
+(see `BETA11_NOTES.md`). Don't play it.**
+
 **Not tried in the game yet.** Everything in the module passed its offline tests; the parts in Lua
 (marked *) only had a syntax check. If something breaks, `pbs_enable 0` switches PBS off, and beta8
 still works (install it again).

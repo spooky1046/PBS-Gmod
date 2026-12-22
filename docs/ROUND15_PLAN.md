@@ -72,8 +72,9 @@ Each step is a zip you can listen to, and the next one starts from what you say 
 
 1. **beta9**: section 1, after a test in the game.
 2. **beta10**: early reflections (P1), moving things (P2), Glide (C1), quick bake (B1).
-3. **beta11**: the rest of baking (B2-B5), direct file sounds (C2), camcorder and loops (C4, C5).
-4. **beta12**: walls and floors (P3), distance (P4), reverb (P5), the rest of the add-ons (C3, C6, C7).
+3. **beta11** (out early, 2026-12-22): the click fix for beta10 and the doors (B3).
+4. **beta12**: the rest of baking (B2, B4, B5), direct file sounds (C2), camcorder and loops (C4, C5).
+5. **beta13**: walls and floors (P3), distance (P4), reverb (P5), the rest of the add-ons (C3, C6, C7).
 
 Every change gets an offline test. Speed is measured in the game before and after each step.
 

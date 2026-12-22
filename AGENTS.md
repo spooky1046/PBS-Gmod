@@ -18,7 +18,7 @@ It has two halves:
 | Binary module | `module/` | C++20 DLL `gmcl_pbs_win64.dll` for the **64-bit Windows GMod client**. Its own audio engine (WASAPI output through miniaudio, Steam Audio 4.8.1 for HRTF), map reading, occlusion, the sound map bake and sound travel. Also builds `pbs_baker.exe` (bakes run in their own process) and two offline test programs. |
 | Lua addon | `addon/physically_based_sound/` | Takes over the game's sounds (server relay plus client capture), drives the module, the settings window (F10), the bake prompt, deafness, doors, addon compatibility and the in-game tests. |
 
-Current version: **2.0.0-beta10** (December 2026). The project owner plays on a listen server with
+Current version: **2.0.0-beta11** (December 2026). The project owner plays on a listen server with
 about four friends; PBS only runs for players who installed it. Releases are private zips for
 friends, built with `tools/make-release.ps1`.
 
@@ -48,7 +48,7 @@ cd tools/luacheck; npm install; node check.mjs       # Lua syntax and globals ch
 ```
 
 All three must be green before you call anything done. Now: `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 346 checks, luacheck 75 files, 0 errors. Two compiler warnings (C4456) are
+`pbs_soundmap_tests` 351 checks, luacheck 75 files, 0 errors. Two compiler warnings (C4456) are
 old and known. `phonon.dll` must sit next to any exe you run; the build copies it there, so
 don't copy an exe somewhere else on its own.
 
@@ -121,6 +121,9 @@ These come from months of working with the owner. They matter as much as the cod
 - Measure directions with broadband sounds; clicks and thuds give misleading left/right numbers.
   The loopback recorder hears all game audio, so use `pbs.Meter()` for PBS-only levels.
 - `near` and `far` are macros in Windows headers; don't use them as names.
+- Steam Audio's `iplAudioBufferAllocate` doesn't clear the buffer. Always allocate with
+  `AllocateSilent` (`module/src/engine/coords.h`); beta10 clicked loudly without it.
+- A test that fails now and then is a bug until proven otherwise: that click was found through one.
 - Two test programs running at once must not share temp files (they use per-process names now).
 - The release zip must stay under 20 MiB to share it in the owner's project chat.
   `make-release.ps1` zips with Python's `zipfile` at deflate level 9 (19.9 MiB at beta8;

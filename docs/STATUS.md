@@ -1,4 +1,4 @@
-# How good is PBS right now (2.0.0-beta10, December 2026)
+# How good is PBS right now (2.0.0-beta11, December 2026)
 
 An honest picture of where PBS stands, for the owner and for whoever works on it next. Every claim
 says how it is known: **heard** (the owner's own words after listening), **measured** (a test or
@@ -71,6 +71,7 @@ Details and where to look are in `docs/ROADMAP.md`.
 - Friends: one friend got "no module" when baking; the cause on their PC is unknown. Voice chat
   going quiet during deafness, bake sharing and players without PBS were never tried with a second
   real player.
+- beta10's first bounces could click loudly (uncleared buffers); fixed in beta11, checked offline.
 - Built for beta10 but only tested offline: the first bounce off the walls round you; cars, props
   and contraptions blocking sound.
 - Built for beta10 with nothing but the Lua check so far: new maps baking by themselves, and Glide's
