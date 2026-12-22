@@ -47,18 +47,21 @@ local function IsMWBase( ent )
 end
 
 local nearmiss = GetConVar( "pbs_nearmiss" )
-local m9kReplace = CLIENT and CreateClientConVar( "pbs_compat_m9k_nearmiss", "1", true, false, "M9K's own bullet whizz: 1 = replaced by PBS's crack and whizz (all guns match), 0 = keep M9K's and PBS adds nothing for M9K.", 0, 1 )
+local m9kReplace = CLIENT and CreateClientConVar( "pbs_compat_m9k_nearmiss", "1", true, true, "M9K's own bullet whizz: 1 = replaced by PBS's crack and whizz (all guns match), 0 = keep M9K's and PBS adds nothing for M9K.", 0, 1 )
 
--- True when M9K's own near-miss sounds stay (and PBS's are skipped for M9K bullets).
-function Compat.KeepM9KNearMiss()
-	return m9kReplace and !m9kReplace:GetBool() or false
+-- True when M9K's own near-miss sounds stay (and PBS's are skipped for M9K bullets). On the server
+-- (M9K plays them there): for this player, as they have it set.
+function Compat.KeepM9KNearMiss( ply )
+	if ( SERVER ) then return IsValid( ply ) and ply:GetInfoNum( "pbs_compat_m9k_nearmiss", 1 ) == 0 end
+	return !m9kReplace:GetBool()
 end
 
 -- True when PBS should not play this sound at all (an addon's stand-in for what PBS simulates).
-function Compat.DropForPBS( data )
+-- ply: on the server, who would hear it.
+function Compat.DropForPBS( data, ply )
 	-- M9K plays the game's near-miss sounds along each bullet itself (bobs_gun_base); with PBS's
 	-- own bullet sounds on, those would play twice.
-	if ( nearmiss and nearmiss:GetBool() and !Compat.KeepM9KNearMiss() and string.find( string.lower( data.SoundName or "" ), "weapons/fx/nearmiss/", 1, true ) and !IsValid( data.Entity ) ) then return true end
+	if ( nearmiss and nearmiss:GetBool() and !Compat.KeepM9KNearMiss( ply ) and string.find( string.lower( data.SoundName or "" ), "weapons/fx/nearmiss/", 1, true ) and !IsValid( data.Entity ) ) then return true end
 	local mode = mwMode:GetInt()
 	if ( mode <= 0 ) then return false end
 	-- The reflection layer is MW Base's far echo; it only goes when PBS makes that echo itself.
@@ -130,6 +133,66 @@ if ( CLIENT ) then
 	end
 	hook.Add( "InitPostEntity", "pbs_compat_blasts", WrapReceivers )
 	timer.Simple( 0, WrapReceivers )
+
+	-- Nukes that play flat in your ears (surface.PlaySound) though they know where they went off
+	-- (Nuke Pack 4, GMissiles): while `fn` runs, such a sound comes from `pos` like the blasts above.
+	-- pos: a place, or a function that knows it once it is needed.
+	local function FromBlast( pos, fn, ... )
+		if ( !PBS.Engine or PBS.Engine.UseVanilla() ) then return fn( ... ) end
+		local flat, inBlast = surface.PlaySound, Compat.inBlast
+		surface.PlaySound = function( name )
+			local at = pos
+			if ( isfunction( at ) ) then at = at() end
+			if ( !isvector( at ) or !IsValid( LocalPlayer() ) ) then return flat( name ) end
+			Compat.NoteBlast( at )
+			LocalPlayer():EmitSound( name, 100, 100, 1 )
+		end
+		Compat.inBlast = true
+		local result = { pcall( fn, ... ) }
+		surface.PlaySound, Compat.inBlast = flat, inBlast
+		if ( !result[ 1 ] ) then ErrorNoHalt( tostring( result[ 2 ] ) .. "\n" ) return end
+		return unpack( result, 2 )
+	end
+
+	local function WrapNukes()
+		-- GMissiles: the message says where, after the sound's name and before it is played.
+		local key = "gmissiles_nuclear_detonation"
+		local original = net.Receivers[ key ]
+		if ( isfunction( original ) and !Compat[ "wrapped_" .. key ] ) then
+			Compat[ "wrapped_" .. key ] = true
+			net.Receivers[ key ] = function( ... )
+				local at
+				local read = net.ReadVector
+				net.ReadVector = function() at = read() return at end
+				FromBlast( function() return at end, original, ... )
+				net.ReadVector = read
+			end
+		end
+		-- Nuke Pack 4: the nuke's own entity plays the flash's rumble and the wave as it passes, a
+		-- global function the bang when it has travelled to you, and the smaller ones an effect.
+		local nuke = scripted_ents.GetStored( "sent_nuke" )
+		nuke = nuke and nuke.t
+		if ( nuke and !nuke.pbsWrapped and isfunction( nuke.Initialize ) and isfunction( nuke.Think ) and isfunction( PlaySplodeSound ) ) then
+			nuke.pbsWrapped = true
+			local init, think, bang = nuke.Initialize, nuke.Think, PlaySplodeSound
+			local where
+			nuke.Initialize = function( self, ... ) where = self:GetPos() return FromBlast( where, init, self, ... ) end
+			nuke.Think = function( self, ... ) return FromBlast( self:GetPos(), think, self, ... ) end
+			PlaySplodeSound = function( ... )
+				if ( where ) then Compat.NoteBlast( where ) end
+				return FromBlast( where, bang, ... )
+			end
+		end
+		local effect = effects.Create( "effect_explosion_scaleable" )
+		if ( effect and !effect.pbsWrapped and isfunction( effect.Init ) ) then
+			effect.pbsWrapped = true
+			local init = effect.Init
+			effect.Init = function( self, data ) return FromBlast( data:GetOrigin(), init, self, data ) end
+			effects.Register( effect, "effect_explosion_scaleable" )
+		end
+	end
+	hook.Add( "InitPostEntity", "pbs_compat_nukes", WrapNukes )
+	timer.Simple( 0, WrapNukes )
 end
 
 --
@@ -164,22 +227,32 @@ if ( CLIENT ) then
 	local epvcAdapter = CreateClientConVar( "pbs_compat_epvc", "1", true, false, "Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles the way PBS hears them.", 0, 1 )
 	local cache = setmetatable( {}, { __mode = "k" } )   -- talker -> { t, factor }
 
-	-- How much of a talker's voice gets to you through the world (0..1), from PBS.
+	-- How much of a sound the game plays itself, from `pos` on `ent`, gets to you through the world
+	-- (0..1), from PBS: walls, corners, doors, water, your car. Ask again as long as it sounds.
+	function Compat.Through( ent, pos )
+		if ( !PBS.module or !PBS.module.HearOther ) then return 1 end
+		local index = ent:EntIndex()
+		local f = PBS.module.HearOther( index, pos.x, pos.y, pos.z, index )
+		local meUnder, itUnder = LocalPlayer():WaterLevel() == 3, ent:WaterLevel() == 3
+		if ( meUnder != itUnder ) then f = f * 0.15 elseif ( meUnder ) then f = f * 0.5 end
+		local cabin = PBS.Engine and PBS.Engine.cabin or 0
+		if ( cabin > 0 and !PBS.Engine.PartOfMyVehicle( ent ) ) then f = f * ( 1 - 0.6 * cabin ) end
+		return math.Clamp( f, 0.03, 1 )
+	end
+
 	function Compat.VoiceFactor( talker )
-		local me = LocalPlayer()
 		local now = CurTime()
 		local c = cache[ talker ]
-		if ( c and now - c.t < 0.2 ) then return c.factor end
-		local eye, mouth = me:EyePos(), talker:EyePos()
-		local f = PBS.module and PBS.module.HearThrough and PBS.module.HearThrough( eye.x, eye.y, eye.z, mouth.x, mouth.y, mouth.z ) or 1
-		local meUnder = PBS.module and PBS.module.Stats().listenerInWater
-		local themUnder = talker:WaterLevel() == 3
-		if ( meUnder != themUnder ) then f = f * 0.15 elseif ( meUnder ) then f = f * 0.5 end
-		local cabin = PBS.Engine and PBS.Engine.cabin or 0
-		if ( cabin > 0 and !PBS.Engine.PartOfMyVehicle( talker ) ) then f = f * ( 1 - 0.6 * cabin ) end
-		f = math.Clamp( f, 0.03, 1 )
+		if ( c and now - c.t < 0.05 ) then return c.factor end
+		local f = Compat.Through( talker, talker:EyePos() )
 		cache[ talker ] = { t = now, factor = f }
 		return f
+	end
+
+	-- Whether Enhanced Proximity Voice Chat sets the voices' volumes (with PBS's part in it, below).
+	function Compat.VoicesTaken()
+		local enabled = GetConVar( "proximity_enabled" )
+		return Compat.epvcWrapped == true and epvcAdapter:GetBool() and enabled != nil and enabled:GetBool()
 	end
 
 	local function Wrap()
@@ -196,7 +269,7 @@ if ( CLIENT ) then
 				local distance = me:GetPos():Distance( talker:GetPos() )
 				volume = math.Clamp( 1 - distance / math.max( 1, radius:GetFloat() ), 0, 1 ) * Compat.VoiceFactor( talker )
 				-- And your hearing after a blast (round 14): this replaces the volume the deafness
-				-- sets (cl_deafness.lua VoiceThink), so with EPVC voices never went quiet.
+				-- sets (cl_voice.lua), so with EPVC voices never went quiet.
 				local deafVoice = GetConVar( "pbs_deaf_voice" )
 				local hearing = deafVoice and deafVoice:GetBool() and PBS.module and PBS.module.Hearing and PBS.module.Hearing() or 1
 				if ( isnumber( hearing ) and hearing < 0.999 ) then volume = volume * math.Clamp( hearing, 0, 1 ) end

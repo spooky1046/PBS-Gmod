@@ -25,6 +25,7 @@
 #include <phonon.h>
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <string>
@@ -165,6 +166,7 @@ namespace pbs
         bool soundMap = false;
         int listenerRegion = -1;
         int roomReverbs = 0;
+        uint32_t reverbsTaken = 0;      // times a room's reverb went to a louder room while it still rang
     };
 
     enum class PlayResult
@@ -238,6 +240,12 @@ namespace pbs
         // How a sound at `source` travels to `listener` through the sound map (diagnostics,
         // pbs_why). Game thread.
         soundmap::Propagation Travel( Vec3 listener, Vec3 source ) const { return !m_propagator ? soundmap::Propagation{} : m_occlusion ? m_occlusion->Travel( *m_propagator, listener, source ) : m_propagator->Compute( listener, source ); }
+
+        // How much of a sound PBS doesn't play itself (voice chat, a video on a screen) reaches you:
+        // 0..1 of what it is in plain view at that distance (mid band; straight, through walls, round
+        // corners, through the rooms). Worked out in the background like a voice's, so ask again as
+        // long as it sounds; key: whose it is (an entity), group: as PlayParams::group. Game thread.
+        float HearOther( int key, Vec3 at, int group = 0 );
 
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );
@@ -315,6 +323,11 @@ namespace pbs
         uint32_t m_heard = 0;         // busy and not stopping
         uint64_t m_playOrder = 0;
         ListenerState m_gameListener;
+        // HearOther: places in the occlusion's list after the voices' own. One not asked about for a
+        // second is free again.
+        static constexpr int kOthers = 16;
+        struct Other { int key = 0; uint16_t generation = 0; bool used = false; std::chrono::steady_clock::time_point asked; };
+        Other m_others[ kOthers ];
         DistanceSettings m_gameDistance;
         EngineSettings m_gameSettings;   // the last settings sent, every value finite (round 14)
         bool m_submerged = false;
@@ -427,6 +440,7 @@ namespace pbs
         std::unique_ptr<RoomBus[]> m_roomBuses;
         std::atomic<int> m_listenerRegionShared{ -1 };
         std::atomic<int> m_roomBusesShared{ 0 };
+        std::atomic<uint32_t> m_reverbsTaken{ 0 };
         EarlyBus m_earlyBus;                              // the first bounces of every voice
         bool m_earlyNow = false;                          // ... wanted, this block
     };

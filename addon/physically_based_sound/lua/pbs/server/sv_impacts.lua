@@ -29,7 +29,7 @@ local stats = { collisions = 0, matched = 0, unmatched = 0, boosted = 0, cut = 0
 Impacts.stats = stats
 
 local function OnCollide( ent, data )
-	if ( ( data.Speed or 0 ) < MIN_SPEED or !enabled:GetBool() ) then return end
+	if ( ( data.Speed or 0 ) < MIN_SPEED or !enabled:GetBool() or !PBS.RelayAnyReady or !PBS.RelayAnyReady() ) then return end
 	local phys = data.PhysObject
 	if ( !IsValid( phys ) ) then return end
 	local m1 = phys:GetMass()

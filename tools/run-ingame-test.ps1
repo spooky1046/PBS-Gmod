@@ -75,7 +75,7 @@ $done = Join-Path $testDir "${Name}_done.txt"
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 $seen = $false
 $samples = New-Object System.Collections.Generic.List[string]
-$samples.Add("time,private_mb,window")
+$samples.Add("time,private_mb,window,log_bytes")   # log_bytes: which line of console.log it had got to, where a map change stands still
 $minimised = $false
 while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $done)) {
     Start-Sleep -Seconds 5
@@ -93,7 +93,9 @@ while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $done)) {
                 $minimised = $true
             }
         }
-        $samples.Add(("{0},{1:F1},{2}" -f [DateTimeOffset]::Now.ToUnixTimeSeconds(), ($main.PrivateMemorySize64 / 1MB), $where))
+        $logBytes = 0
+        try { $logBytes = ([System.IO.FileInfo]$consoleLog).Length } catch {}
+        $samples.Add(("{0},{1:F1},{2},{3}" -f [DateTimeOffset]::Now.ToUnixTimeSeconds(), ($main.PrivateMemorySize64 / 1MB), $where, $logBytes))
     } elseif ($seen) { break }
 }
 $finished = Test-Path -LiteralPath $done
@@ -115,7 +117,11 @@ if ($finished -and $AfterDone -eq "watch-alive") {
 Get-Process -Name gmod -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # An ended game can take its time to go (seen: 8 minutes with the PC short of memory), and holds the DLLs until then.
 $gone = (Get-Date).AddMinutes(12)
-while ((Get-Date) -lt $gone -and (Get-Process -Name gmod -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 1 }
+# Its web helper can start once more while the game goes down (seen: one left over held up the next test for 7 minutes).
+while ((Get-Date) -lt $gone -and (Get-Process -Name gmod -ErrorAction SilentlyContinue)) {
+    Start-Sleep -Seconds 1
+    Get-Process -Name gmod -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -eq 0 } | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 Get-ChildItem -LiteralPath $cfgCopy | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $cfg -Force }
 Remove-Item -LiteralPath $cfgCopy -Recurse -Force
 $crashDir = Join-Path $GModRoot "crashes"

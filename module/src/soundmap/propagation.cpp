@@ -411,15 +411,32 @@ namespace pbs::soundmap
         return Compute( listener, source, -1, -1 );
     }
 
-    void Propagator::SortWays( Propagation& p, WayLegs* legs )
+    float Propagator::Strength( const Way& w )
     {
-        auto energy = []( const Way& w ) { return std::pow( 10.0f, -w.loss[ 1 ] / 10.0f ) / std::max( 1.0f, w.spread * w.spread ); };
-        for ( int i = 1; i < p.wayCount; i++ )
-            for ( int k = i; k > 0 && energy( p.ways[ k ] ) > energy( p.ways[ k - 1 ] ); k-- )
+        return std::pow( 10.0f, -w.loss[ 1 ] / 10.0f ) / std::max( 1.0f, w.spread * w.spread );
+    }
+
+    void Propagator::SortWays( Way* ways, int count, WayLegs::Openings* openings )
+    {
+        for ( int i = 1; i < count; i++ )
+            for ( int k = i; k > 0 && Strength( ways[ k ] ) > Strength( ways[ k - 1 ] ); k-- )
             {
-                std::swap( p.ways[ k ], p.ways[ k - 1 ] );
-                if ( legs ) std::swap( legs->ways[ k ], legs->ways[ k - 1 ] );
+                std::swap( ways[ k ], ways[ k - 1 ] );
+                if ( openings ) std::swap( openings[ k ], openings[ k - 1 ] );
             }
+    }
+
+    void Propagator::TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ] ) const
+    {
+        for ( int band = 0; band < 3; band++ ) out[ band ] = 0.0f;
+        const Portal& p = m_map.portals[ size_t( portal ) ];
+        bool clamped = false;
+        const Vec3 x = Through( p, a, b, clamped ), in = x - a, on = b - x;
+        const float lin = Length( in ), lon = Length( on );
+        if ( !clamped || lin < 1e-3f || lon < 1e-3f ) return;
+        const float turn = std::acos( std::clamp( Dot( in, on ) / ( lin * lon ), -1.0f, 1.0f ) ) * 57.29578f;
+        if ( Internal( p ) && turn < 20.0f ) return;   // a joint inside one space, as in Compute
+        for ( int band = 0; band < 3; band++ ) out[ band ] = BendLoss( lin + lon - Length( b - a ), turn, band );
     }
 
     Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs ) const
@@ -597,16 +614,18 @@ namespace pbs::soundmap
             if ( c < dist[ size_t( pi ) ] ) { dist[ size_t( pi ) ] = c; cameBy[ size_t( pi ) ] = rs; queue.push( { -c, pi } ); }
         }
         std::vector<int> hopsTo( portalCount, 0 );
-        // Only the three shortest ways into your room are used (below; all of them when it has fewer
-        // openings), so the search ends once the next opening is already further than the last of
+        // Only the shortest ways into your room are used (three, six when the caller looks at their
+        // legs; all of them when it has fewer openings), so the search ends once the next opening is already further than the last of
         // those: any way not settled yet is at least that long (round 14; on a big map most of it
         // was searched for every sound). A settled opening is final, so no leg to one is measured.
         std::vector<char> isEntry( portalCount, 0 ), settled( portalCount, 0 );
         int entryCount = 0;
         for ( int pi : m_map.regions[ size_t( rl ) ].portals )
             if ( !isEntry[ size_t( pi ) ] ) { isEntry[ size_t( pi ) ] = 1; entryCount++; }
-        float shortest[ 3 ] = { 1e30f, 1e30f, 1e30f };   // the totals of the entries settled so far, shortest first
-        const float& enough = shortest[ std::clamp( entryCount, 1, 3 ) - 1 ];
+        const int most = legs ? WayLegs::kWays : 3;
+        float shortest[ WayLegs::kWays ];   // the totals of the entries settled so far, shortest first
+        for ( float& s : shortest ) s = 1e30f;
+        const float& enough = shortest[ std::clamp( entryCount, 1, most ) - 1 ];
         while ( !queue.empty() )
         {
             const auto [ negCost, pi ] = queue.top();
@@ -659,10 +678,12 @@ namespace pbs::soundmap
         for ( int pi : m_map.regions[ size_t( rl ) ].portals )
             if ( dist[ size_t( pi ) ] < 1e29f ) entries.push_back( { dist[ size_t( pi ) ] + pointToPortal( rl, listener, pi ), pi } );
         std::sort( entries.begin(), entries.end() );
+        Way ways[ WayLegs::kWays ];
+        int count = 0;
         for ( const auto& [ total, last ] : entries )
         {
             (void)total;
-            if ( out.wayCount >= 3 ) break;
+            if ( count >= most ) break;
             std::vector<int> chain;
             for ( int pi = last; pi >= 0; pi = prev[ size_t( pi ) ] )
             {
@@ -675,6 +696,7 @@ namespace pbs::soundmap
             // to you, each in one room. One in a duct runs along it (round 12): its length, bends and
             // the directions it leaves and arrives in stand for the straight line's.
             std::vector<DuctLeg> duct( n + 1 );
+            std::vector<int> room( n + 1 );
             std::vector<float> ductR0( n + 1, 0.0f );
             bool anyDuct = false;
             for ( size_t k = 0; k <= n; k++ )
@@ -687,6 +709,7 @@ namespace pbs::soundmap
                     const Portal& q = m_map.portals[ size_t( chain[ k ] ) ];
                     region = p.a == q.a || p.a == q.b ? p.a : p.b;
                 }
+                room[ k ] = region;
                 if ( !IsDuct( region ) ) continue;
                 if ( k == 0 ) duct[ k ] = DuctPath( region, source, chain[ 0 ] );
                 else if ( k == n )
@@ -734,6 +757,7 @@ namespace pbs::soundmap
             }
             w.entryHalfWidth = std::max( 48.0f, 0.5f * m_map.portals[ size_t( last ) ].width );
             std::vector<DuctLegSpread> spread( n + 1 );
+            std::vector<std::array<float, 3>> turned( n, { 0.0f, 0.0f, 0.0f } );
             float ductTurn = 0.0f;
             Vec3 at = source;
             for ( size_t i = 0; i < n; i++ )
@@ -758,7 +782,8 @@ namespace pbs::soundmap
                 if ( ductJoint && turn >= 10.0f ) ductTurn += turn;
                 for ( int band = 0; band < 3; band++ )
                 {
-                    if ( bent[ i ] && !freeJoint && !ductJoint ) w.loss[ band ] += BendLoss( excess, turn, band );
+                    if ( bent[ i ] && !freeJoint && !ductJoint ) turned[ i ][ size_t( band ) ] = BendLoss( excess, turn, band );
+                    w.loss[ band ] += turned[ i ][ size_t( band ) ];
                     w.loss[ band ] += -10.0f * std::log10( std::max( 1e-6f, passes( p, band ) ) );
                 }
             }
@@ -778,15 +803,31 @@ namespace pbs::soundmap
             }
             if ( legs )
             {
-                WayLegs::Openings& o = legs->ways[ out.wayCount ];
+                WayLegs::Openings& o = legs->openings[ count ];
                 o = {};
                 o.count = int( std::min<size_t>( n, WayLegs::kMost ) );
-                for ( int i = 0; i < o.count; i++ ) { o.portal[ i ] = chain[ size_t( i ) ]; o.at[ i ] = x[ size_t( i ) ]; }
-                for ( int i = 0; i <= o.count; i++ ) if ( duct[ size_t( i ) ].ok ) o.ducts |= 1u << i;
+                for ( int i = 0; i < o.count; i++ )
+                {
+                    o.portal[ i ] = chain[ size_t( i ) ];
+                    o.at[ i ] = x[ size_t( i ) ];
+                    for ( int band = 0; band < 3; band++ ) o.turn[ i ][ band ] = turned[ size_t( i ) ][ size_t( band ) ];
+                }
+                for ( int i = 0; i <= o.count; i++ )
+                {
+                    o.region[ i ] = room[ size_t( i ) ];
+                    if ( duct[ size_t( i ) ].ok ) o.ducts |= 1u << i;
+                }
             }
-            out.ways[ out.wayCount++ ] = w;
+            ways[ count++ ] = w;
         }
-        SortWays( out, legs );
+        SortWays( ways, count, legs ? legs->openings : nullptr );
+        out.wayCount = std::min( count, 3 );
+        for ( int i = 0; i < out.wayCount; i++ ) out.ways[ i ] = ways[ i ];
+        if ( legs )
+        {
+            legs->count = count;
+            for ( int i = 0; i < count; i++ ) legs->ways[ i ] = ways[ i ];
+        }
         return out;
     }
 }

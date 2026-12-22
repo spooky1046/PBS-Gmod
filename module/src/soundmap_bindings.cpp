@@ -346,17 +346,11 @@ namespace pbs
             }
             auto bake = [ job, world, path, process ]()
             {
-                // Below the game's threads: a bake must never make it stutter. Background mode also
-                // lowers its memory and disk priority, and as an "efficiency" thread (EcoQoS) Windows 11
-                // runs it on the efficiency cores of a hybrid CPU, away from the game's. Measured on
-                // Fazbear's Forgotten with only the lowest priority: 31 ms a frame before, 39 during.
-                SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
-                SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_LOWEST );
-                THREAD_POWER_THROTTLING_STATE eco{};
-                eco.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
-                eco.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
-                eco.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
-                SetThreadInformation( GetCurrentThread(), ThreadPowerThrottling, &eco, sizeof( eco ) );
+                // Handing the job to pbs_baker.exe is a second's work on one thread: a little below the
+                // game's, not in the background mode of a whole bake, where a busy PC's disk and
+                // processor leave it for last. (Starting any program can still take long there: with the
+                // virus scanner busy, 10 to 50 s were measured, 0.05 s without. The step says which it is.)
+                SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
                 job->input.world = world.get();
                 auto fail = [ & ]( const std::string& error, int phase )
                 {
@@ -384,6 +378,7 @@ namespace pbs
                         setStep( "writing the job", 0.0f );
                         if ( !soundmap::WriteBakeJob( jobPath, *job, error ) ) { cleanup(); fail( error, 3 ); return; }
                         if ( g_sm.cancel ) { cleanup(); fail( "", 4 ); return; }
+                        setStep( "starting pbs_baker.exe", 0.0f );
                         soundmap::BakeProcessStatus last;
                         const auto result = soundmap::RunBaker( exe, jobPath, outPath, statusPath, g_sm.cancel,
                             [ & ]( const soundmap::BakeProcessStatus& st )
@@ -415,7 +410,18 @@ namespace pbs
                     cleanup();
                 }
 
-                // 2. Here, on this worker (no baker, or asked to).
+                // 2. Here, on this worker (no baker, or asked to). Far below the game's threads: a bake
+                // must never make it stutter. Background mode also lowers its memory and disk priority,
+                // and as an "efficiency" thread (EcoQoS) Windows 11 runs it on the efficiency cores of a
+                // hybrid CPU, away from the game's. Measured on Fazbear's Forgotten with only the lowest
+                // priority: 31 ms a frame before, 39 during.
+                SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
+                SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_LOWEST );
+                THREAD_POWER_THROTTLING_STATE eco{};
+                eco.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+                eco.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+                eco.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+                SetThreadInformation( GetCurrentThread(), ThreadPowerThrottling, &eco, sizeof( eco ) );
                 job->input.cancel = &g_sm.cancel;
                 job->input.progress = [ & ]( const char* step, float p ) { setStep( step, p ); };
                 auto map = std::make_shared<soundmap::SoundMap>();

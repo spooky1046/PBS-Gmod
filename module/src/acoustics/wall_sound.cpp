@@ -97,6 +97,9 @@ namespace pbs::walls
                 ray.depth = run.t1 * length - 1.0f;
                 ray.metres = metres;
                 ray.layers = layers;
+                // A wall of your own room gives off into it. One seen through an open door gives off
+                // into the room behind that door: you see it (share), but it doesn't fill yours.
+                if ( SpaceAt( map, a + ray.normal * 15.0f ) == listenerSpace )
                 {
                     // The ray's share of the sphere, laid on the wall.
                     const float away = UnitsToMetres( kReach * t );

@@ -57,7 +57,7 @@ nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten
 | `pbs/sh_rules.lua` | shared | Which sounds PBS takes and which stay vanilla; NPC speech taken over with a quiet vanilla copy for lip sync. |
 | `pbs/sh_protocol.lua` | shared | Relay protocol (`N.VERSION`), batching, bit packing, sound name registration; server settings `pbs_relay`, `pbs_bake_share_send`. |
 | `pbs/sh_capture.lua` | shared | Wrappers around Lua sound functions so the hook knows which call fired it, its recipient filter and its `CSoundPatch`. |
-| `pbs/sh_compat.lua` | shared | Addon adapters: MW Base layers, HBOMBS/GB4/GB5 blasts, GWater2 water, M9K near-miss, Enhanced Proximity Voice Chat, LVS and WAC (their own sound delay and doppler). |
+| `pbs/sh_compat.lua` | shared | Addon adapters: MW Base layers, HBOMBS/GB4/GB5 blasts, GWater2 water, nukes that play flat (Nuke Pack 4, GMissiles), M9K near-miss, Enhanced Proximity Voice Chat, LVS and WAC (their own sound delay and doppler). |
 | `pbs/sh_trace.lua` | shared | `pbs_trace`: logs every sound PBS sees and what it did. |
 | `pbs/client/cl_loader.lua` | client | Loads the DLL after checking the 64-bit client, the file and the version; tells the player why not (`pbs_status`, `pbs_notice`). |
 | `pbs/client/cl_engine.lua` | client | Starts the engine, feeds the listener every frame, follows game volume, focus and pause, maps settings to the module (`SetSettings`). |
@@ -66,7 +66,8 @@ nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten
 | `pbs/client/cl_map.lua` | client | Reads the BSP lumps and prop collision hulls, has the module build the sound geometry, tracks moving brush entities (doors, trains) and props; `pbs_map*` commands. |
 | `pbs/client/cl_materials.lua` | client | Acoustic material per surface; `data/pbs/materials.json` overrides. |
 | `pbs/client/cl_soundmap.lua` | client | The sound map: prompt, bake, refine, load, host sharing, estimates, quality report, room view (`pbs_show_rooms`). |
-| `pbs/client/cl_deafness.lua` | client | Deafness after blasts (silence, return, tone, voice chat via `SetVoiceVolumeScale`, respawn). |
+| `pbs/client/cl_deafness.lua` | client | Deafness after blasts (silence, return, tone, respawn). |
+| `pbs/client/cl_voice.lua`, `pbs/server/sv_voice.lua` | client, server | How loud voice chat and Media Player's screens are behind walls and while you are deaf (`SetVoiceVolumeScale`; PBS can't reach their sound itself). |
 | `pbs/client/cl_nearmiss.lua` | client | Bullet crack and whizz. |
 | `pbs/client/cl_glide.lua` | client | Glide's engines through PBS: Glide does its own maths, each engine layer's audio channel is a stand-in that PBS plays (`pbs_compat_glide`). |
 | `pbs/client/cl_files.lua` | client | Sounds add-ons play straight from a file with `sound.PlayFile` and that belong in the world: files with the `3d` flag, ROUTINE's robot, watching a Friday the 13th execution. The add-on gets a stand-in for the audio channel, PBS plays it (`pbs_compat_files`). Music and screen sounds are left alone. |
@@ -162,6 +163,14 @@ blocked, wall thickness per material gives the 3-band loss, and sound bends roun
 once found is held and re-checked, and grows into a chain of up to 3 corners, 5 with
 `pbs_corner_search 1`). `Play` gets a one-ray estimate on the game thread so a sound behind a wall
 never starts at full loudness.
+
+**Round what stands in the open** (`acoustics/way_round.h`, beta14). A way through the rooms
+(`soundmap/propagation.h`) is a chain of openings; where a house, a hill or a shed stands between two of
+them, the stretch between goes round it. `way::Search` looks for that way through the sound map's own air
+cubes (A*, 32 units a step under the sky, 16 indoors, up to 40,000 cubes) and then pulls it tight like a
+string on the real map; each corner of the string costs what a corner costs anywhere else. Results are
+kept per 16-unit cell, and a pass spends at most about 6,000 cubes on new ones. On four real maps it finds
+98 to 100 % of the ways outdoors, where the ray search before it found 65 to 93 %.
 
 **Things** (beta10, `pbs_objects`): cars, props and parts of contraptions block sound too. `cl_map.lua`
 lists every entity that could (solid, second-longest side 24 units or more), looks at the list about

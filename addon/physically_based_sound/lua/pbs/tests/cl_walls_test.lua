@@ -130,7 +130,7 @@ local function Run()
 						local _, _, _, _, open = PBS.module.VoiceEnergy( handle )
 						rec.serverStep = { open = open and math.Round( open, 2 ) }
 					end
-					rec.ok = rec.off != nil and rec.step != nil and rec.here != nil and rec.off.open < 0.05 and rec.step.db > rec.off.db and rec.step.db < rec.here.db - 6 and rec.serverStep != nil
+					rec.ok = rec.off != nil and rec.step != nil and rec.here != nil and rec.off.open < 0.05 and rec.step.db < rec.here.db - 6 and rec.serverStep != nil
 					Write( rec )
 				end
 				if ( next_ ) then

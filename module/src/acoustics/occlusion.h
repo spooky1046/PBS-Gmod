@@ -24,6 +24,7 @@
 #include "../geometry/world.h"
 #include "../soundmap/propagation.h"
 #include "early_reflections.h"
+#include "way_round.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -59,6 +60,8 @@ namespace pbs
         // The least a blocked sound keeps, per band: energy that reaches you some other way
         // (reflections, paths too long to find); 0 disables it.
         float floor[ 3 ] = { 0.18f, 0.08f, 0.03f };
+        // What comes through walls, times this (amplitude; the player's own setting). 1: as worked out.
+        float through = 1.0f;
         bool bending = true;             // look for the way around corners
         // Corner search effort: 0 normal (hold a found corner, brush edges, chains up to 3),
         // 1 thorough (bigger candidate budgets and chains up to 5).
@@ -293,18 +296,35 @@ namespace pbs
         // what is in between, as a sound behind a corner does (Bend); where no way round is found, it
         // is as quiet as any sound behind something in your own room (OcclusionSettings::floor).
         // Only the map itself counts: doors have their own loss at the opening. What was found is
-        // kept by opening and place (to 16 units), as the map doesn't move.
-        struct LegBend { float loss[ 3 ] = { 0, 0, 0 }; float extra = 0.0f; Vec3 corner; bool bent = false; };   // dB, units; corner: the last before its end
+        // kept by opening and place (to 16 units), as the map doesn't move; and the corners last found
+        // from an opening to you or to a sound are held while you or it move on, as HeldBend does.
+        static constexpr int kLegCorners = 12;
+        struct LegBend
+        {
+            float loss[ 3 ] = { 0, 0, 0 };       // dB
+            float extra = 0.0f;                  // units it is longer than the straight line
+            Vec3 corners[ kLegCorners ];         // from the leg's free end (you, the sound) to the opening
+            int count = 0;                       // 0: no way round found
+        };
+        struct LegHold { LegBend last; bool known = false; };
+        // An opening seen from one of its rooms: places in it that aren't in a wall, and one just in
+        // front of it in that room.
+        struct Mouth { std::vector<Vec3> spots; Vec3 front; };
         struct LegCache
         {
-            std::unordered_map<uint64_t, LegBend> legs;
-            std::unordered_map<int, std::vector<Vec3>> spots;   // of an opening: places in it that aren't in a wall
-            void Clear() { legs.clear(); spots.clear(); }
+            std::unordered_map<uint64_t, LegBend> legs, older;   // the older half goes when the newer is full
+            std::unordered_map<uint64_t, LegHold> holds;         // by opening and whose end it is
+            std::unordered_map<int, Mouth> mouths;               // by opening * 2 + side
+            way::Search search;
+            void Clear() { legs.clear(); older.clear(); holds.clear(); mouths.clear(); }
         };
-        // bare: a snapshot of the map alone. near: the listener's fan (empty: made when needed).
-        // searches: how many ways round may still be looked for.
-        void BendLegs( const Snapshot& bare, const soundmap::SoundMap& map, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, const soundmap::WayLegs& legs, soundmap::Propagation& prop,
-            LegCache& cache, int& searches ) const;
+        // The way round from a leg's free end to an opening's mouth in that room (way_round.h); the
+        // corners held from before are kept unless the new way is clearly shorter.
+        bool LegRound( const Snapshot& bare, const soundmap::SoundMap& map, int region, Vec3 end, Vec3 mouth, const LegBend* held, way::Search& search, LegBend& out ) const;
+        bool LegAlong( const Snapshot& bare, Vec3 end, Vec3 mouth, const Vec3* corners, int count, LegBend& out ) const;   // by these corners (a few rays), if they are clear
+        // bare: a snapshot of the map alone. who: the sound (its slot and generation). searches: what
+        // looking for ways round may still cost, in cubes of air (a thousand take about half a millisecond).
+        void BendLegs( const Snapshot& bare, const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, soundmap::WayLegs& legs, soundmap::Propagation& prop, LegCache& cache, uint32_t who, int& searches ) const;
         void Worker();
 
         mutable std::mutex m_mutex;          // guards everything below up to the slots

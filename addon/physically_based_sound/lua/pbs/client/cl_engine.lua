@@ -119,6 +119,11 @@ function Engine.Start()
 	return true
 end
 
+-- The time as the sounds have it: it stands still while singleplayer is paused.
+local pausedAt, pausedFor, lastPaused = nil, 0, nil
+local lastGain = -1
+function Engine.Now() return ( pausedAt or SysTime() ) - pausedFor end
+
 -- Shuts the audio engine down (PBS switched off). Not Engine.Stop, which stops one sound: in 0.7
 -- both had that name, the second replaced the first, and switching PBS off never stopped the
 -- engine (found by the perf test, 2026-10-18).
@@ -126,6 +131,8 @@ function Engine.Shutdown()
 	if ( PBS.module and PBS.engineReady ) then PBS.module.Shutdown() end
 	PBS.engineReady = false
 	Engine.submerged, Engine.cabin, Engine.filter = nil, nil, nil   -- a new engine is told anew
+	if ( pausedAt ) then pausedAt, pausedFor = nil, pausedFor + SysTime() - pausedAt end   -- the clock goes on
+	lastPaused, lastGain = nil, -1
 	PBS.Sounds.Reset()
 	hook.Run( "PBS_EngineStopped" )
 end
@@ -173,11 +180,7 @@ end )
 --
 local volumeCvar = GetConVar( "volume" )
 local muteUnfocused = GetConVar( "snd_mute_losefocus" )
-local lastGain, lastPaused, nextDeviceCheck = -1, nil, 0
-local pausedAt, pausedFor = nil, 0
-
--- The time as the sounds have it: it stands still while singleplayer is paused.
-function Engine.Now() return ( pausedAt or SysTime() ) - pausedFor end
+local nextDeviceCheck = 0
 
 PBS.Hook( "Think", "pbs_engine_state", function()
 	if ( !PBS.engineReady ) then return end
@@ -440,7 +443,8 @@ end
 -- Returns a voice handle, or nil if the sound isn't loaded yet (caller falls back).
 -- Returns a handle, or nil and why: "busy" means every voice is louder than this sound, so
 -- it is dropped (as Source drops it when its channels are full); anything else means PBS
--- can't play it yet and vanilla should.
+-- can't play it yet and vanilla should. With a handle, third: what the volume asked for was times'd by
+-- (a gun heard from behind, a heavy impact), to be kept in later updates.
 function Engine.Play( name, pos, vel, opts )
 	if ( !Engine.Ready() ) then return nil, "notready" end
 	opts = opts or {}
@@ -457,10 +461,11 @@ function Engine.Play( name, pos, vel, opts )
 	vel = vel or vector_origin
 	local cabinExempt = Engine.PartOfMyVehicle( opts.ent )
 	local lowDb, highDb, send = 0, 0, 1
+	local made = 1
 	if ( opts.impactMass ) then
 		local gain
 		lowDb, highDb, send, gain = Engine.ImpactTone( wave, level, opts.impactMass )
-		volume = math.min( 2, volume * gain )
+		volume, made = math.min( 2, volume * gain ), gain
 	end
 	local recordedSend, tailGateDb = RecordedReverb( path, opts )
 	send = send * recordedSend
@@ -478,7 +483,7 @@ function Engine.Play( name, pos, vel, opts )
 		-- A gun heard from behind the shooter is quieter and duller than from in front.
 		if ( opts.chan == CHAN_WEAPON and level >= 100 ) then
 			local gain, dull = Engine.Muzzle( opts.ent, listener )
-			volume, highDb = volume * gain, highDb + dull
+			volume, highDb, made = volume * gain, highDb + dull, made * gain
 		end
 		dip = Engine.GroundDip( pos, listener )
 	end
@@ -499,7 +504,7 @@ function Engine.Play( name, pos, vel, opts )
 		!attach and PBS.Map and PBS.Map.GroupOf( opts.ent ) or 0,
 		opts.start or 0, opts.once == true )   -- partway into its file; never looping (cl_files.lua)
 	if ( handle == 0 ) then return nil, result or "notloaded" end
-	return handle
+	return handle, nil, made
 end
 
 -- most: the highest volume (default 1); inWater: when the caller knows it already.

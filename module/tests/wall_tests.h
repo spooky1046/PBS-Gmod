@@ -3,6 +3,7 @@
 // Walls and floors that carry sound (plan P3; acoustics/wall_sound.h). Included by soundmap_tests.cpp.
 
 #include "acoustics/wall_sound.h"
+#include "acoustics/way_round.h"
 
 namespace walltests
 {
@@ -298,6 +299,111 @@ namespace walltests
             for ( int k = 0; k < w.wayCount; k++ ) std::printf( "%s -%.0f dB over %.0f u by opening %d", k ? "," : ":", w.ways[ k ].loss[ 1 ], w.ways[ k ].length, w.ways[ k ].entry );
             if ( plain.wayCount > 0 ) std::printf( "; without walls in the rooms -%.0f dB over %.0f u; %.1f ms", plain.ways[ 0 ].loss[ 1 ], plain.ways[ 0 ].length, ms );
             std::printf( "\n" );
+        }
+        return 0;
+    }
+
+    // "round <bsp> [voxel]": a real map. Between places in the same room that don't see each other: how
+    // often the way round is found, what it costs, and how steady it is over a walk of 16-unit steps.
+    int RoundMapMode( const std::string& path, float voxel )
+    {
+        geo::Bsp bsp;
+        auto world = std::make_shared<geo::World>();
+        std::vector<AcousticMaterial> materials;
+        std::vector<Vec3> seeds;
+        if ( !bakeprocess::LoadWorld( path, bsp, *world, materials, seeds ) ) return 1;
+        BakeInput in;
+        in.world = world.get();
+        in.materials = materials;
+        in.seeds = seeds;
+        in.settings.voxel = voxel;
+        SoundMap m;
+        std::string error;
+        if ( !soundmap::Bake( in, m, error ) ) { std::printf( "bake failed: %s\n", error.c_str() ); return 1; }
+        uint32_t seed = 12345;
+        auto random = [ & ] { seed = seed * 1664525u + 1013904223u; return float( seed >> 8 ) / 16777216.0f; };
+        auto clear = [ & ]( Vec3 a, Vec3 b ) { return !world->Blocked( a, b, 0.999f ); };
+        auto length = []( Vec3 v ) { return std::sqrt( Dot( v, v ) ); };
+        // Somewhere in a room: from one of its openings, twice as far as it goes some way.
+        auto place = [ & ]( int region, Vec3& at )
+        {
+            const auto& portals = m.regions[ size_t( region ) ].portals;
+            if ( portals.empty() ) return false;
+            const soundmap::Portal& p = m.portals[ size_t( portals[ size_t( random() * float( portals.size() ) ) % portals.size() ] ) ];
+            at = p.center + p.normal * ( p.b == region ? 16.0f : -16.0f );
+            for ( int hop = 0; hop < 2; hop++ )
+            {
+                const float yaw = random() * 6.2831853f, pitch = ( random() - 0.5f ) * 0.6f;
+                const Vec3 d{ std::cos( yaw ) * std::cos( pitch ), std::sin( yaw ) * std::cos( pitch ), std::sin( pitch ) };
+                at = at + d * ( std::max( 0.0f, world->FirstHit( at, at + d * 1500.0f ) * 1500.0f - 24.0f ) * random() );
+            }
+            return m.RegionAt( at ) == region && !world->InsideBlockingSolid( at );
+        };
+        auto total = [ & ]( Vec3 from, const std::vector<Vec3>& c, Vec3 to ) { float l = 0.0f; Vec3 at = from; for ( const Vec3& x : c ) { l += length( x - at ); at = x; } return l + length( to - at ); };
+        way::Search search;
+        way::End end = way::End::Found;
+        constexpr float kDetour = 1500.0f;   // as on a way through the rooms (occlusion.cpp)
+        for ( const bool outdoor : { true, false } )
+        {
+            double longer = 0.0;
+            seed = 12345;
+            int tried = 0, found = 0, uneven = 0, corners[ 10 ] = {}, steps = 0, jumps = 0, lost = 0, ends[ 5 ] = {}, mostCubes = 0;
+            double rays = 0.0, looked = 0.0, sum = 0.0;
+            std::vector<double> ms;
+            const auto round = [ & ]( int region, Vec3 a, Vec3 b, std::vector<Vec3>& way )
+            {
+                end = search.Find( *world, m, region, a, b, kDetour, way );
+                return end == way::End::Found;
+            };
+            for ( size_t r = 0; r < m.regions.size(); r++ )
+            {
+                if ( ( m.regions[ r ].skyFraction > 0.1f ) != outdoor ) continue;
+                const int pairs = outdoor ? 400 : 12;
+                for ( int i = 0; i < pairs; i++ )
+                {
+                    Vec3 a, b;
+                    if ( !place( int( r ), a ) || !place( int( r ), b ) || clear( a, b ) || length( b - a ) > 2500.0f ) continue;
+                    std::vector<Vec3> way, back;
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const bool ok = round( int( r ), a, b, way );
+                    ms.push_back( std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count() );
+                    ends[ int( end ) ]++;
+                    if ( !ok ) std::printf( "    not found (%d, %d cubes): %.0f %.0f %.0f to %.0f %.0f %.0f, room %d\n", int( end ), search.Cubes(), a.x, a.y, a.z, b.x, b.y, b.z, int( r ) );
+                    if ( ok ) longer += total( a, way, b );
+                    rays += search.Rays();
+                    looked += search.Cubes();
+                    mostCubes = std::max( mostCubes, search.Cubes() );
+                    const bool okBack = round( int( r ), b, a, back );
+                    tried++;
+                    found += ok;
+                    if ( ok ) corners[ std::min<size_t>( way.size(), 9 ) ]++;
+                    if ( ok != okBack ) uneven++;
+                    if ( ok && okBack ) { const float x = total( a, way, b ), y = total( b, back, a ); if ( std::fabs( x - y ) > 0.1f * std::min( x, y ) ) uneven++; }
+                    // A walk from a, 16 units a step.
+                    const float yaw = random() * 6.2831853f;
+                    const Vec3 d{ std::cos( yaw ), std::sin( yaw ), 0.0f };
+                    const float far_ = std::min( 256.0f, world->FirstHit( a, a + d * 300.0f ) * 300.0f - 24.0f );
+                    float last = ok ? total( a, way, b ) : -1.0f;
+                    for ( float s = 16.0f; s < far_; s += 16.0f )
+                    {
+                        const Vec3 at = a + d * s;
+                        const bool sees = clear( at, b ), now = !sees && round( int( r ), at, b, way );
+                        const float l = sees ? length( b - at ) : now ? total( at, way, b ) : -1.0f;
+                        steps++;
+                        if ( ( l < 0.0f ) != ( last < 0.0f ) ) lost++;
+                        else if ( l > 0.0f && std::fabs( l - last ) > 0.2f * std::min( l, last ) + 32.0f ) jumps++;
+                        last = l;
+                    }
+                }
+            }
+            if ( tried == 0 ) continue;
+            std::sort( ms.begin(), ms.end() );
+            for ( double x : ms ) sum += x;
+            std::printf( "%s: %d pairs that don't see each other, a way found for %.1f %%; %.2f ms each (95 %% under %.2f, at most %.2f); corners 1: %d, 2: %d, 3: %d, 4: %d, 5: %d, 6: %d, 7: %d, 8: %d, more: %d\n", outdoor ? "under the sky" : "indoors",
+                tried, 100.0 * found / tried, sum / double( tried ), ms[ ms.size() * 95 / 100 ], ms.back(), corners[ 1 ], corners[ 2 ], corners[ 3 ], corners[ 4 ], corners[ 5 ], corners[ 6 ], corners[ 7 ], corners[ 8 ], corners[ 9 ] );
+            std::printf( "  from the other end another result: %d; walking 16 units: %d steps, %d times found on one side only, %d times much longer or shorter\n", uneven, steps, lost, jumps );
+            std::printf( "  %.0f units on average\n", longer / std::max( 1, found ) );
+            std::printf( "  %.0f cubes (at most %d) and %.0f rays each; not found: shut %d, too long %d, gave up %d\n", looked / tried, mostCubes, rays / tried, ends[ int( way::End::Shut ) ], ends[ int( way::End::TooLong ) ], ends[ int( way::End::GaveUp ) ] );
         }
         return 0;
     }

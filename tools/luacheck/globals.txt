@@ -21,3 +21,4 @@ scripted_ents select setmetatable sound spawnmenu string surface system table ti
 undo unpack util vector_origin vgui weapons xpcall
 CHAN_BODY
 SafeRemoveEntityDelayed
+MediaPlayer error effects

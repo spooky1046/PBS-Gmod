@@ -70,6 +70,8 @@ namespace pbs
 
         constexpr float kBendRange = 1200.0f;            // units (30 m) the fans reach
         constexpr float kBendMaxDetour = 1000.0f;        // units: longer detours aren't looked for
+        constexpr float kLegDetour = 1500.0f;            // ... on a way through the rooms
+        constexpr int kLegCubes = 6000, kLegRays = 500;  // a pass's search for ways round, in cubes looked at; what the rays of one search count for
         constexpr float kBandHz[ 3 ] = { 400.0f, 2500.0f, 10000.0f };   // the bands' middles
 
         // Whether the segment a-b passes through the box (slabs), to skip a moving object's own tests
@@ -841,6 +843,8 @@ namespace pbs
         {
             if ( s.settings.thickness ) Transmission( s, listener, probe, r.transmission, nullptr );
             else r.transmission[ 0 ] = r.transmission[ 1 ] = r.transmission[ 2 ] = 0.0f;
+            if ( s.settings.through != 1.0f )
+                for ( float& t : r.transmission ) t = std::min( 1.0f, t * s.settings.through );
             if ( floor )
                 for ( int k = 0; k < 3; k++ ) r.transmission[ k ] = std::max( r.transmission[ k ], s.settings.floor[ k ] );
         }
@@ -1238,25 +1242,59 @@ namespace pbs
         }
     }
 
-    void Occlusion::BendLegs( const Snapshot& bare, const soundmap::SoundMap& map, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, const soundmap::WayLegs& legs, soundmap::Propagation& prop,
-        LegCache& cache, int& searches ) const
+    bool Occlusion::LegAlong( const Snapshot& bare, Vec3 end, Vec3 mouth, const Vec3* corners, int count, LegBend& out ) const
     {
-        if ( !bare.world || prop.wayCount == 0 ) return;
+        if ( count <= 0 || count > kLegCorners ) return false;
+        DirectPath r;
+        if ( !Rebend( bare, end, mouth, { corners, corners + count }, r ) || r.bendLength > Length( mouth - end ) + kLegDetour ) return false;
+        out.count = count;
+        for ( int i = 0; i < count; i++ ) out.corners[ i ] = corners[ i ];
+        for ( int c = 0; c < 3; c++ ) out.loss[ c ] = -20.0f * std::log10( std::max( 1e-3f, r.bend[ c ] ) );
+        out.extra = std::max( 0.0f, r.bendLength - Length( mouth - end ) );
+        return true;
+    }
+
+    bool Occlusion::LegRound( const Snapshot& bare, const soundmap::SoundMap& map, int region, Vec3 end, Vec3 mouth, const LegBend* held, way::Search& search, LegBend& out ) const
+    {
+        LegBend old, fresh;
+        const bool still = held && LegAlong( bare, end, mouth, held->corners, held->count, old );
+        std::vector<Vec3> corners;
+        const bool found = search.Find( *bare.world, map, region, end, mouth, kLegDetour, corners ) == way::End::Found && LegAlong( bare, end, mouth, corners.data(), int( corners.size() ), fresh );
+        const float straight = Length( mouth - end );
+        if ( still && ( !found || straight + fresh.extra > 0.95f * ( straight + old.extra ) ) ) out = old;
+        else if ( found ) out = fresh;
+        else return false;
+        return true;
+    }
+
+    void Occlusion::BendLegs( const Snapshot& bare, const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, soundmap::WayLegs& legs, soundmap::Propagation& prop, LegCache& cache, uint32_t who, int& searches ) const
+    {
+        if ( !bare.world || legs.count == 0 ) return;
         const geo::World& world = *bare.world;
+        const soundmap::SoundMap& map = rooms.Map();
         const auto clear = [ & ]( Vec3 a, Vec3 b ) { return !world.Blocked( a, b, kEndSlack ); };
-        if ( cache.legs.size() > 8192 ) cache.legs.clear();
-        // Places in an opening: its middle, and halfway to its sides.
-        const auto spotsOf = [ & ]( int portal ) -> const std::vector<Vec3>&
+        if ( cache.legs.size() > 4096 ) { cache.older = std::move( cache.legs ); cache.legs.clear(); }
+        if ( cache.holds.size() > 2048 ) cache.holds.clear();
+        if ( cache.mouths.size() > 1024 ) cache.mouths.clear();
+        const auto sideOf = [ & ]( int portal, int region ) { return portal * 2 + ( map.portals[ size_t( portal ) ].b == region ? 1 : 0 ); };
+        const auto mouthOf = [ & ]( int side ) -> Mouth&
         {
-            const auto [ it, added ] = cache.spots.try_emplace( portal );
+            const auto [ it, added ] = cache.mouths.try_emplace( side );
+            Mouth& mouth = it->second;
             if ( added )
             {
-                const soundmap::Portal& p = map.portals[ size_t( portal ) ];
+                const soundmap::Portal& p = map.portals[ size_t( side / 2 ) ];
                 const Vec3 u = p.axisU * ( 0.25f * p.width ), v = p.axisV * ( 0.25f * p.height );
                 for ( const Vec3 at : { p.center, p.center + u, p.center - u, p.center + v, p.center - v } )
-                    if ( !world.InsideBlockingSolid( at ) ) it->second.push_back( at );
+                    if ( !world.InsideBlockingSolid( at ) ) mouth.spots.push_back( at );
+                if ( !mouth.spots.empty() )
+                {
+                    // Out of the frame, where the corners of the wall it is in can be seen from.
+                    const Vec3 out = p.normal * ( side % 2 ? 32.0f : -32.0f );   // normal: a -> b
+                    mouth.front = mouth.spots[ 0 ] + out * std::max( 0.0f, world.FirstHit( mouth.spots[ 0 ], mouth.spots[ 0 ] + out ) - 0.25f );
+                }
             }
-            return it->second;
+            return mouth;
         };
         // The way passes an opening at its very edge, in the frame: a little towards its middle.
         const auto inside = [ & ]( int portal, Vec3 at )
@@ -1270,11 +1308,27 @@ namespace pbs
             const auto c = []( float x ) { return uint64_t( int64_t( std::floor( x / 16.0f ) ) & 0xFFFF ); };
             return c( p.x ) | c( p.y ) << 16 | c( p.z ) << 32;
         };
-        bool changed = false;
-        for ( int w = 0; w < prop.wayCount; w++ )
+        // dB where no way round is found: about three square corners, or the settings' least for a
+        // blocked sound where that is louder. (In the game that least is off with ways through the
+        // rooms on, and such a way was 60 dB down, gone.)
+        float nothing[ 3 ] = { 23.0f, 30.0f, 40.0f };
+        for ( int c = 0; c < 3; c++ ) nothing[ c ] = std::min( nothing[ c ], -20.0f * std::log10( std::max( 1e-3f, bare.settings.floor[ c ] ) ) );
+
+        soundmap::Way ready[ soundmap::WayLegs::kWays ];
+        int readyCount = 0;
+        for ( int w = 0; w < legs.count; w++ )
         {
-            soundmap::Way& way = prop.ways[ w ];
-            const soundmap::WayLegs::Openings& o = legs.ways[ w ];
+            soundmap::Way way = legs.ways[ w ];
+            const soundmap::WayLegs::Openings& o = legs.openings[ w ];
+            // What stands in a way only makes it weaker: done once three are stronger than the rest.
+            if ( readyCount >= 3 )
+            {
+                int stronger = 0;
+                for ( int i = 0; i < readyCount; i++ ) stronger += soundmap::Propagator::Strength( ready[ i ] ) >= soundmap::Propagator::Strength( way );
+                if ( stronger >= 3 ) break;
+            }
+            LegBend round[ soundmap::WayLegs::kMost + 1 ];
+            bool shut = false, cornered = false;
             for ( int k = 0; k <= o.count; k++ )
             {
                 if ( o.ducts >> k & 1 ) continue;
@@ -1283,53 +1337,91 @@ namespace pbs
                 const int pa = last ? -1 : o.portal[ k ], pb = first ? -1 : o.portal[ k - 1 ];
                 const Vec3 a = last ? listener : inside( pa, o.at[ k ] ), b = first ? source : inside( pb, o.at[ k - 1 ] );
                 if ( clear( a, b ) ) continue;
-                static const std::vector<Vec3> none;
-                const std::vector<Vec3>& as = last ? none : spotsOf( pa );
-                const std::vector<Vec3>& bs = first ? none : spotsOf( pb );
-                if ( ( !last && as.empty() ) || ( !first && bs.empty() ) ) continue;   // an opening in a wall: can't tell
+                const int sa = last ? -1 : sideOf( pa, o.region[ k ] ), sb = first ? -1 : sideOf( pb, o.region[ k ] );
+                Mouth* ma = last ? nullptr : &mouthOf( sa );
+                Mouth* mb = first ? nullptr : &mouthOf( sb );
+                if ( ( ma && ma->spots.empty() ) || ( mb && mb->spots.empty() ) ) continue;   // an opening in a wall: can't tell
                 bool open = false;
-                if ( last ) for ( const Vec3& q : bs ) open = open || clear( a, q );
-                else if ( first ) for ( const Vec3& q : as ) open = open || clear( q, b );
-                else open = clear( as[ 0 ], bs[ 0 ] ) || clear( as[ 0 ], b ) || clear( a, bs[ 0 ] );
+                if ( last || first )
+                {
+                    const Mouth& m = last ? *mb : *ma;
+                    const Vec3 end = last ? a : b;
+                    open = clear( end, m.front );
+                    for ( const Vec3& q : m.spots ) open = open || clear( end, q );
+                }
+                else open = clear( ma->front, mb->front ) || clear( ma->spots[ 0 ], mb->spots[ 0 ] ) || clear( ma->spots[ 0 ], b ) || clear( a, mb->spots[ 0 ] );
                 if ( open ) continue;
 
                 // Openings by number, places by cell; bit 63 tells one opening and a place from two.
+                const Vec3 end = last ? a : first ? b : mb->front;
+                const Vec3 mouth = last ? mb->front : ma->front;
+                const int side = last ? sb : sa;
                 uint64_t key = 0;
-                if ( last || first ) key = ( cell( last ? a : b ) * 0x9E3779B97F4A7C15ull ^ uint64_t( last ? pb : pa ) * 0xC2B2AE3D27D4EB4Full ) | 1ull << 63;
-                else key = ( uint64_t( pa ) << 24 | uint64_t( pb ) ) & ~( 1ull << 63 );
+                if ( last || first ) key = ( cell( end ) * 0x9E3779B97F4A7C15ull ^ uint64_t( side ) * 0xC2B2AE3D27D4EB4Full ) | 1ull << 63;
+                else key = ( uint64_t( sa ) << 28 | uint64_t( sb ) ) & ~( 1ull << 63 );
+                LegHold* hold = last || first ? &cache.holds[ uint64_t( side ) << 32 | ( last ? 0u : who ) ] : nullptr;
                 LegBend found;
-                const auto it = cache.legs.find( key );
+                auto it = cache.legs.find( key );
+                if ( it == cache.legs.end() )
+                {
+                    if ( const auto old = cache.older.find( key ); old != cache.older.end() ) it = cache.legs.emplace( key, old->second ).first;
+                }
                 if ( it != cache.legs.end() ) found = it->second;
+                else if ( !bare.settings.bending ) {}
+                else if ( searches > 0 )
+                {
+                    LegRound( bare, map, o.region[ k ], end, mouth, hold && hold->known ? &hold->last : nullptr, cache.search, found );
+                    searches -= kLegRays + cache.search.Cubes();
+                    cache.legs.emplace( key, found );
+                }
+                // No time left to look: the corners held from the place before, or what was last found;
+                // for a new sound two square corners, until its turn comes.
+                else if ( hold && hold->known && LegAlong( bare, end, mouth, hold->last.corners, hold->last.count, found ) ) {}
+                else if ( hold && hold->known ) found = hold->last;
                 else
                 {
-                    for ( int c = 0; c < 3; c++ ) found.loss[ c ] = -20.0f * std::log10( std::max( 1e-3f, bare.settings.floor[ c ] ) );
-                    if ( bare.settings.bending && searches > 0 )
-                    {
-                        searches--;
-                        const Vec3 from = last ? a : as[ 0 ], to = first ? b : bs[ 0 ];
-                        std::vector<Vec3> own;
-                        if ( !last || near.empty() ) Fan( bare, from, 24, true, own );
-                        DirectPath r;
-                        Bend( bare, from, to, last && !near.empty() ? near : own, r );
-                        if ( r.bent )
-                        {
-                            for ( int c = 0; c < 3; c++ ) found.loss[ c ] = std::min( found.loss[ c ], -20.0f * std::log10( std::max( 1e-3f, r.bend[ c ] ) ) );
-                            found.extra = std::max( 0.0f, r.bendLength - Length( to - from ) );
-                            found.corner = r.bendFrom;
-                            found.bent = true;
-                        }
-                        cache.legs.emplace( key, found );
-                    }
+                    for ( int c = 0; c < 3; c++ ) way.loss[ c ] += soundmap::TurnLossCapDb( 180.0f, c );
+                    continue;
                 }
-                for ( int c = 0; c < 3; c++ ) way.loss[ c ] += found.loss[ c ];
+                if ( hold ) *hold = { found, true };
+                if ( found.count == 0 )
+                {
+                    // As quiet as it gets behind something, however often that happens on the way.
+                    if ( !shut ) for ( int c = 0; c < 3; c++ ) way.loss[ c ] += nothing[ c ];
+                    shut = true;
+                    continue;
+                }
+                for ( int c = 0; c < 3; c++ ) way.loss[ c ] += std::min( found.loss[ c ], nothing[ c ] );
                 way.length += found.extra;
                 way.spread += found.extra;
-                if ( found.bent && last ) { way.via = way.from; way.from = found.corner; }   // round the corner in your own room
-                else if ( found.bent && k == o.count - 1 ) way.via = found.corner;
-                changed = true;
+                round[ k ] = found;
+                cornered = true;
+                if ( last )   // round the corner in your own room
+                {
+                    way.via = way.from;
+                    way.from = found.corners[ 0 ];
+                    way.entryHalfWidth = 48.0f;
+                }
+                else if ( k == o.count - 1 ) way.via = found.corners[ found.count - 1 ];
             }
+            // Next to a leg with corners the way turns at the opening towards the corner, not straight
+            // at what is behind the wall.
+            for ( int i = 0; cornered && i < o.count; i++ )
+            {
+                const LegBend& before = round[ i ];
+                const LegBend& after = round[ i + 1 ];
+                if ( ( before.count == 0 && after.count == 0 ) || ( o.ducts >> i & 3 ) ) continue;
+                const Vec3 a = before.count ? before.corners[ before.count - 1 ] : i == 0 ? source : o.at[ i - 1 ];
+                const Vec3 b = after.count ? after.corners[ i + 1 == o.count ? after.count - 1 : 0 ] : i + 1 == o.count ? listener : o.at[ i + 1 ];
+                float turn[ 3 ];
+                rooms.TurnLoss( o.portal[ i ], a, b, turn );
+                for ( int c = 0; c < 3; c++ ) way.loss[ c ] = std::max( 0.0f, way.loss[ c ] + turn[ c ] - o.turn[ i ][ c ] );
+            }
+            ready[ readyCount++ ] = way;
         }
-        if ( changed ) soundmap::Propagator::SortWays( prop, nullptr );
+        soundmap::Propagator::SortWays( ready, readyCount, nullptr );
+        prop.wayCount = std::min( readyCount, 3 );
+        for ( int i = 0; i < prop.wayCount; i++ ) prop.ways[ i ] = ready[ i ];
     }
 
     soundmap::Propagation Occlusion::Travel( const soundmap::Propagator& rooms, Vec3 listener, Vec3 source ) const
@@ -1340,8 +1432,8 @@ namespace pbs
         if ( !s.world ) return prop;
         Snapshot bare{ s.world, nullptr, nullptr, s.settings };
         LegCache cache;
-        int searches = 1000;
-        BendLegs( bare, rooms.Map(), s.world->InsideBlockingSolid( listener ) ? OutOfSolid( *s.world, source, listener ) : listener, OutOfSolid( *s.world, listener, source ), {}, legs, prop, cache, searches );
+        int searches = 1 << 30;
+        BendLegs( bare, rooms, s.world->InsideBlockingSolid( listener ) ? OutOfSolid( *s.world, source, listener ) : listener, OutOfSolid( *s.world, listener, source ), legs, prop, cache, 1, searches );
         return prop;
     }
 
@@ -1465,7 +1557,8 @@ namespace pbs
         Vec3 wallsFrom{ 1e9f, 1e9f, 1e9f };
         int wallsSpace = -1;
         auto wallsTime = std::chrono::steady_clock::now();
-        Vec3 openEar;                        // where the listener last was in the open
+        Vec3 openEar;                        // where the listener last was in the open...
+        bool earWasOpen = false;             // ... if they ever were
         LegCache legCache;                   // ways through the rooms that meet a wall in one of them
         std::shared_ptr<const geo::World> legWorld;
         std::vector<size_t> order, late;     // a pass's sounds in turn; those started during it
@@ -1490,8 +1583,13 @@ namespace pbs
             pass++;
             // An ear in a wall or a floor (noclip, a camera) hears from just out of it, on the side it
             // came from. (Until beta13 nothing was blocked for it: everything jumped to full level.)
-            if ( !s.world->InsideBlockingSolid( listener ) ) openEar = listener;
-            else listener = OutOfSolid( *s.world, openEar, listener );
+            // Deep in a solid (a cliff, a foundation) there is no way out near: from where it went in.
+            if ( !s.world->InsideBlockingSolid( listener ) ) { openEar = listener; earWasOpen = true; }
+            else
+            {
+                listener = OutOfSolid( *s.world, openEar, listener );
+                if ( earWasOpen && s.world->InsideBlockingSolid( listener ) ) listener = openEar;
+            }
             if ( s.soundMap != propagationMap )
             {
                 propagationMap = s.soundMap;
@@ -1504,9 +1602,9 @@ namespace pbs
                 wallRays.clear();
                 legCache.Clear();
             }
-            if ( legWorld != s.world ) { legWorld = s.world; legCache.Clear(); }
+            if ( legWorld != s.world ) { legWorld = s.world; legCache.Clear(); earWasOpen = earWasOpen && !s.world->InsideBlockingSolid( openEar ); }
             const Snapshot bare{ s.world, nullptr, nullptr, s.settings };
-            int searches = 3;   // ways round looked for in one pass (about a millisecond each at most)
+            int searches = kLegCubes;
             int listenerRegion = -1;
             if ( propagator )
             {
@@ -1597,7 +1695,7 @@ namespace pbs
                 {
                     soundmap::WayLegs legs;
                     prop = propagator->Compute( listener, in.position, listenerRegion, propagator->HoldRegion( in.position, held.hold ), &legs );
-                    BendLegs( bare, *propagationMap, listener, source, near, legs, prop, legCache, searches );
+                    BendLegs( bare, *propagator, listener, source, legs, prop, legCache, uint32_t( i + 1 ) << 16 | in.generation, searches );
                 }
                 const bool otherRoom = prop.valid && prop.sourceRegion != prop.listenerRegion;
                 if ( otherRoom && !wallRays.empty() ) prop.wall = walls::Hear( wallRays, spaceOf( prop.sourceRegion ), listener, in.position, clear );
@@ -1649,11 +1747,15 @@ namespace pbs
             // New sounds first, then the others (round 14): a sound started in another room waits
             // for its first travel through the rooms from here (Engine::Play no longer works it out),
             // and one that starts while the pass runs is taken in after the sound at hand, not after
-            // the whole pass. The order changes nothing else: each sound's result is its own.
+            // the whole pass. Another one begins each pass, so that the searches it has time for
+            // (BendLegs) don't always go to the same sounds; else the order changes nothing.
             order.clear();
             for ( int fresh = 1; fresh >= 0; fresh-- )
-                for ( size_t i = 0; i < inputs.size(); i++ )
+                for ( size_t k = 0; k < inputs.size(); k++ )
+                {
+                    const size_t i = ( k + size_t( pass ) * 7 ) % inputs.size();
                     if ( inputs[ i ].active && ( sourceHold[ i ].generation != inputs[ i ].generation ) == bool( fresh ) ) order.push_back( i );
+                }
             done.assign( inputs.size(), false );
             for ( size_t k = 0; k < order.size(); k++ )
             {

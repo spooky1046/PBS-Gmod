@@ -136,6 +136,7 @@ namespace pbs
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
         bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
         int awaitBlocks = 0;
+        float wayLowDb = 0.0f, wayHighDb = 0.0f;   // the last block's: they go along with the gain
         Shelf wayLow[ 2 ], wayHigh[ 2 ];   // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
         float appliedOwnSend = -1.0f; // to your room's reverb
         float appliedNearSend = 0.0f; // to the next room's reverb
@@ -450,7 +451,8 @@ namespace pbs
         m_audioSettings = audio;
         m_repairedVoices = 0;
         m_heard = 0;
-        m_occlusion = std::make_unique<Occlusion>( slots );
+        m_occlusion = std::make_unique<Occlusion>( slots + kOthers );
+        for ( Other& o : m_others ) o = {};
         m_occlusion->Start();
         m_send.assign( size_t( config.frameSize ), 0.0f );
         m_farSend.assign( size_t( config.frameSize ), 0.0f );
@@ -863,6 +865,48 @@ namespace pbs
             for ( size_t i = 0; i < m_slots.size(); i++ ) MarkStopping( uint32_t( i ) );
     }
 
+    float Engine::HearOther( int key, Vec3 at, int group )
+    {
+        if ( !m_initialised || !m_occlusion || !m_occlusion->HasWorld() || !std::isfinite( at.x + at.y + at.z ) ) return 1.0f;
+        int slot = -1;
+        for ( int i = 0; i < kOthers && slot < 0; i++ ) if ( m_others[ i ].used && m_others[ i ].key == key ) slot = i;
+        for ( int i = 0; i < kOthers && slot < 0; i++ )
+            if ( !m_others[ i ].used )
+            {
+                slot = i;
+                m_others[ i ].used = true;
+                m_others[ i ].key = key;
+                if ( ++m_others[ i ].generation == 0 ) m_others[ i ].generation = 1;
+            }
+        DirectPath path;
+        soundmap::Propagation travel;
+        if ( slot >= 0 )
+        {
+            Other& o = m_others[ slot ];
+            o.asked = std::chrono::steady_clock::now();
+            const uint32_t place = uint32_t( m_slots.size() ) + uint32_t( slot );
+            m_occlusion->SetSource( place, o.generation, at, group );
+            if ( !m_occlusion->Result( place, o.generation, path ) ) path = m_occlusion->Estimate( m_gameListener.position, at, group );
+            else m_occlusion->PropagationFor( place, o.generation, travel );
+        }
+        else path = m_occlusion->Estimate( m_gameListener.position, at, group );   // more of them than there are places
+        const Vec3 to = at - m_gameListener.position;
+        const float away = std::max( 1.0f, std::sqrt( to.x * to.x + to.y * to.y + to.z * to.z ) );
+        const float straight = path.occlusion + ( 1.0f - path.occlusion ) * path.transmission[ 1 ];
+        float energy = straight * straight;
+        if ( path.bent && path.bendLength > 1.0f )
+        {
+            const float round = path.bend[ 1 ] * std::min( 1.0f, away / path.bendLength );
+            energy += round * round;
+        }
+        for ( int w = 0; w < travel.wayCount; w++ )
+        {
+            const float nearer = away / std::max( away, travel.ways[ w ].spread );
+            energy += std::pow( 10.0f, -travel.ways[ w ].loss[ 1 ] / 10.0f ) * nearer * nearer;
+        }
+        return std::min( 1.0f, std::sqrt( energy ) );
+    }
+
     void Engine::SetListener( const ListenerState& listener )
     {
         if ( !m_initialised ) return;
@@ -888,6 +932,12 @@ namespace pbs
             if ( m_reflections && s.level > 0 ) m_reflections->SetPathSource( i, s.generation, s.position, s.level );
         }
         if ( m_occlusion ) m_occlusion->SetListener( listener.position );
+        for ( int i = 0; i < kOthers; i++ )
+            if ( m_others[ i ].used && std::chrono::steady_clock::now() - m_others[ i ].asked > std::chrono::seconds( 1 ) )
+            {
+                m_others[ i ].used = false;
+                if ( m_occlusion ) m_occlusion->ClearSource( uint32_t( m_slots.size() ) + uint32_t( i ) );
+            }
         if ( m_reflections )
         {
             m_reflections->SetListener( listener );
@@ -1109,6 +1159,7 @@ namespace pbs
         s.soundMap = m_soundMap != nullptr;
         s.listenerRegion = m_listenerRegionShared.load( std::memory_order_relaxed );
         s.roomReverbs = m_roomBusesShared.load( std::memory_order_relaxed );
+        s.reverbsTaken = m_reverbsTaken.load( std::memory_order_relaxed );
         if ( m_device && m_device->initialised )
         {
             const auto& pb = m_device->device.playback;
@@ -2453,9 +2504,12 @@ namespace pbs
         const float gainStart = v.appliedGain < 0.0f ? gain : v.appliedGain;
         const float gainStep = ( gain - gainStart ) / float( block );
         for ( int i = 0; i < block; i++ ) in[ i ] *= gainStart + gainStep * float( i + 1 );
+        if ( v.appliedGain < 0.0f ) { v.wayLowDb = tone.lowDb; v.wayHighDb = tone.highDb; }
         v.appliedGain = gain;
-        for ( Shelf& f : v.wayLow ) f.Process( in, block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), tone.lowDb, false );
-        for ( Shelf& f : v.wayHigh ) f.Process( in, block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), tone.highDb, true );
+        for ( Shelf& f : v.wayLow ) f.Process( in, block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), v.wayLowDb, tone.lowDb, false );
+        for ( Shelf& f : v.wayHigh ) f.Process( in, block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), v.wayHighDb, tone.highDb, true );
+        v.wayLowDb = tone.lowDb;
+        v.wayHighDb = tone.highDb;
         // Air absorption over the primary arrival's length (the straight line, or the held way),
         // the one thing the direct effect still does.
         if ( m_settings.airAbsorption && audible )
@@ -2658,6 +2712,7 @@ namespace pbs
             // Taken while still ringing (round 11): its tail moves to a retiring bus and fades out
             // over kRetireSeconds instead of being cut. The swap only exchanges buffers (no
             // allocation); the retiring bus's old, silent reverb is set up for the new room below.
+            m_reverbsTaken.fetch_add( 1, std::memory_order_relaxed );
             RoomBus* ret = nullptr;
             for ( int k = kRoomBuses; k < kRoomBuses + kRetireBuses; k++ )
             {
@@ -2684,7 +2739,10 @@ namespace pbs
         pick->region = region;
         pick->idle = 0;
         pick->fed = false;
-        pick->asked = pick->loud = 0.0f;
+        // As loud as it was given for, not from nothing: the room that lost it would take it back in
+        // the next block, and so on for as long as both sound.
+        pick->asked = 0.0f;
+        pick->loud = amp * amp;
         pick->own = -1.0f;
         pick->appliedGain = -1.0f;
         pick->hasFrom = false;

@@ -367,7 +367,8 @@ namespace bakeprocess
             DeleteFileW( badJob.c_str() );
         }
 
-        // Cancel: the process ends at once and writes nothing.
+        // Cancel: the process, at work, ends at once and writes nothing. (Not after a fixed time: on a PC
+        // whose virus scanner is busy it may take half a minute to start at all.)
         {
             Scene big;
             big.Shell( { 0, 0, 0 }, { 6000, 6000, 600 } );
@@ -380,15 +381,15 @@ namespace bakeprocess
             DeleteFileW( bigOut.c_str() );
             WriteBakeJob( bigJob, bj, error );
             std::atomic<bool> stop{ false };
-            std::thread timer( [ & ]() { std::this_thread::sleep_for( std::chrono::milliseconds( 1500 ) ); stop = true; } );
             const auto c0 = std::chrono::steady_clock::now();
+            auto asked = c0;
+            const auto seen = [ & ]( const BakeProcessStatus& now ) { if ( !stop && now.step != "starting" ) { asked = std::chrono::steady_clock::now(); stop = true; } };
             std::string why;
             BakeProcessStatus st;
-            const BakerResult r = RunBaker( exe, bigJob, bigOut, bigStatus, stop, nullptr, st, why );
-            const double took = std::chrono::duration<double>( std::chrono::steady_clock::now() - c0 ).count();
-            timer.join();
-            Check( r == BakerResult::Cancelled && GetFileAttributesW( bigOut.c_str() ) == INVALID_FILE_ATTRIBUTES && took < 3.0,
-                   Fmt( "a cancel ends the baker (stopped %.2f s after starting, cancelled at 1.5 s, at step \"%s\"); no file is written", took, st.step.c_str() ) );
+            const BakerResult r = RunBaker( exe, bigJob, bigOut, bigStatus, stop, seen, st, why );
+            const double took = std::chrono::duration<double>( std::chrono::steady_clock::now() - asked ).count(), before = std::chrono::duration<double>( asked - c0 ).count();
+            Check( r == BakerResult::Cancelled && GetFileAttributesW( bigOut.c_str() ) == INVALID_FILE_ATTRIBUTES && took < 1.5,
+                   Fmt( "a cancel ends the baker (in %.2f s, asked %.1f s after its start at step \"%s\"); no file is written", took, before, st.step.c_str() ) );
             DeleteFileW( bigJob.c_str() );
             DeleteFileW( bigStatus.c_str() );
         }

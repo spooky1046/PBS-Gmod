@@ -35,6 +35,7 @@ local stats = { taken = 0, reemits = 0, sentBytes = 0, sentEvents = 0, dropped =
 PBS.RelayStats = stats
 
 function PBS.RelayReady( ply ) return ready[ ply ] == true end
+function PBS.RelayAnyReady() return next( ready ) != nil end   -- anyone running PBS at all
 
 local function Queue( ply )
 	local q = queues[ ply ]
@@ -223,8 +224,26 @@ local function Reemit( data, pos, entIndex, players )
 	stats.reemits = stats.reemits + 1
 end
 
+-- A sound on an entity's channel replaces what played on that channel, as in Source
+-- (CHAN_STATIC never does; plan A7). On CHAN_AUTO the same sound again plays alongside the
+-- first, as in Source (in-game check 2026-11-02, reports/raw/r11_vanilla), unless it loops:
+-- a loop replaces itself. World sounds (entity 0) never replace each other, and a patch
+-- replaces itself.
+local function ReplaceOnChannel( entIndex, chan, name, loops, patch )
+	if ( chan != CHAN_STATIC and entIndex != 0 ) then
+		for _, other in ipairs( OnEntity( entIndex ) ) do
+			if ( other.chan != CHAN_STATIC and ( chan == CHAN_AUTO and other.name == name and ( loops or other.loops ) or chan != CHAN_AUTO and other.chan == chan ) ) then StopInstance( other, 0.02 ) end
+		end
+	end
+	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
+end
+
 local function OnEmit( data )
-	if ( C.reemitting or !relayCvar:GetBool() or next( ready ) == nil ) then return end
+	if ( C.reemitting or !relayCvar:GetBool() ) then return end
+	-- With nobody on PBS just now only the loops handed to the game matter (SwitchLoops): their stops
+	-- and changes, and what replaces them, so none comes back that has ended.
+	local nobody = next( ready ) == nil
+	if ( nobody and next( instances ) == nil ) then return end
 
 	local flags = data.Flags or 0
 	local entIndex = Rules.EntityIndex( data.Entity )
@@ -263,6 +282,11 @@ local function OnEmit( data )
 		return false
 	end
 
+	if ( nobody ) then
+		ReplaceOnChannel( entIndex, data.Channel or CHAN_AUTO, name, Rules.Loops( name ) or loopingNames[ name ] == true, patch )
+		return
+	end
+
 	local class = Rules.Classify( data )
 	local speech = class == "speech" and Rules.TakeSpeech()
 	if ( class != "take" and !speech ) then if ( T ) then T.Note( "vanilla: " .. class, data ) end return end
@@ -296,7 +320,14 @@ local function OnEmit( data )
 	end
 	if ( #pbsPlayers == 0 ) then if ( T ) then T.Note( "vanilla: nobody with PBS hears it", data ) end return end
 	-- Addon stand-ins for what PBS simulates (sh_compat.lua): players running PBS don't get them.
-	if ( PBS.Compat and PBS.Compat.DropForPBS( data ) ) then
+	local dropped = 0
+	for i = #pbsPlayers, 1, -1 do
+		if ( PBS.Compat and PBS.Compat.DropForPBS( data, pbsPlayers[ i ] ) ) then
+			table.remove( pbsPlayers, i )
+			dropped = dropped + 1
+		end
+	end
+	if ( dropped > 0 and #pbsPlayers == 0 ) then
 		if ( #vanillaPlayers > 0 ) then Reemit( data, pos, entIndex, vanillaPlayers ) end
 		stats.compatDropped = ( stats.compatDropped or 0 ) + 1
 		if ( T ) then T.Note( "compat_drop", data ) end
@@ -306,18 +337,8 @@ local function OnEmit( data )
 	-- who doesn't run PBS in earshot it stays fully vanilla.
 	if ( speech and #vanillaPlayers > 0 ) then if ( T ) then T.Note( "vanilla: speech, a listener without PBS", data ) end return end
 
-	-- A sound on an entity's channel replaces what played on that channel, as in Source
-	-- (CHAN_STATIC never does; plan A7). On CHAN_AUTO the same sound again plays alongside the
-	-- first, as in Source (in-game check 2026-11-02, reports/raw/r11_vanilla), unless it loops:
-	-- a loop replaces itself. World sounds (entity 0) never replace each other, and a patch
-	-- replaces itself.
 	local chan = data.Channel or CHAN_AUTO
-	if ( chan != CHAN_STATIC and entIndex != 0 ) then
-		for _, other in ipairs( OnEntity( entIndex ) ) do
-			if ( other.chan != CHAN_STATIC and ( chan == CHAN_AUTO and other.name == name and ( loops or other.loops ) or chan != CHAN_AUTO and other.chan == chan ) ) then StopInstance( other, 0.02 ) end
-		end
-	end
-	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
+	ReplaceOnChannel( entIndex, chan, name, loops, patch )
 
 	-- A free id (round 14): ids wrap at 65,535 while a long-lived loop keeps its own, and a reused
 	-- one made the client drop that loop's record without stopping it (it played on for good).
@@ -336,8 +357,17 @@ local function OnEmit( data )
 	byEnt[ entIndex ][ inst.id ] = true
 	if ( patch ) then byPatch[ patch ] = inst end
 
+	-- (Played low it lasts longer. A length the server can't read, for want of the file: a minute, so a
+	-- stop still finds it.)
 	local ok, duration = pcall( SoundDuration, name )
-	inst.expires = CurTime() + ( ok and isnumber( duration ) and duration > 0 and duration or 3 ) + 1
+	local known = ok and isnumber( duration ) and duration > 0
+	inst.expires = CurTime() + ( known and duration / math.Clamp( ( data.Pitch or 100 ) / 100, 0.1, 2.55 ) or 60 ) + 1
+	-- A patch may be faded and bent and stopped much later, so it is kept; but one that plays a file to
+	-- its end is over then, and add-ons that make a new one for every shot never stop them.
+	if ( patch and known and !loops and PBS.ServerReads( name ) ) then
+		inst.finite = true
+		inst.expires = inst.expires + duration + 5
+	end
 	local slot = math.floor( inst.expires / SLOT )
 	ending[ slot ] = ending[ slot ] or {}
 	table.insert( ending[ slot ], inst )
@@ -472,7 +502,7 @@ hook.Add( "Tick", "pbs_relay_send", function()
 			if ( list ) then
 				local keep
 				for _, inst in ipairs( list ) do
-					if ( instances[ inst.id ] == inst and !Lifecycle( inst ) ) then
+					if ( instances[ inst.id ] == inst and ( !Lifecycle( inst ) or inst.finite and loopingNames[ inst.name ] != true ) ) then
 						if ( now > inst.expires ) then Forget( inst ) else keep = keep or {} keep[ #keep + 1 ] = inst end
 					end
 				end
@@ -566,6 +596,35 @@ local function TellReady( ply )
 	end
 end
 
+-- A player switches PBS on or off (or compares): the loops they hear go on the other way, as loud and
+-- as high as they are now. Until beta13 they fell silent until their add-on started them anew.
+local function SwitchLoops( ply, toPBS )
+	for _, inst in pairs( instances ) do
+		if ( inst.loops or loopingNames[ inst.name ] == true ) then
+			local rf = RecipientFilter()
+			rf:AddPlayer( ply )
+			if ( toPBS and inst.vanillaPlayers and table.RemoveByValue( inst.vanillaPlayers, ply ) ) then
+				C.reemitting = true
+				EmitSound( inst.name, inst.pos, inst.entIndex, inst.chan or CHAN_AUTO, 0, 75, 4 --[[ SND_STOP ]], 100, 0, rf )
+				C.reemitting = false
+				inst.players[ ply ] = true
+				local id = SoundId( inst.name )
+				Register( ply, id )
+				local q = Queue( ply )
+				q.evr[ #q.evr + 1 ] = { type = N.START, inst = inst.id, sound = id, ent = inst.entIndex, pos = IsValid( inst.ent ) and inst.ent:GetPos() or inst.pos, chan = inst.chan,
+					level = inst.level, vol = inst.vol, pitch = inst.pitch, flags = 0, delayMs = 0, patch = inst.patch != nil }
+			elseif ( !toPBS and inst.players[ ply ] ) then
+				inst.players[ ply ] = nil
+				inst.vanillaPlayers = inst.vanillaPlayers or {}
+				table.insert( inst.vanillaPlayers, ply )
+				C.reemitting = true
+				EmitSound( inst.name, inst.pos, inst.entIndex, inst.chan or CHAN_AUTO, inst.vol, inst.level or 75, 0, inst.pitch, 0, rf )
+				C.reemitting = false
+			end
+		end
+	end
+end
+
 net.Receive( N.READY, function( _, ply )
 	local version = net.ReadUInt( 16 )
 	local isReady = net.ReadBool()
@@ -573,10 +632,15 @@ net.Receive( N.READY, function( _, ply )
 		local was = ready[ ply ]
 		ready[ ply ] = true
 		registered[ ply ] = {}   -- the client starts with an empty name table
-		if ( !was ) then TellReady( ply ) end
+		if ( !was ) then
+			TellReady( ply )
+			SwitchLoops( ply, true )
+		end
 	else
+		local was = ready[ ply ]
 		ready[ ply ] = nil
 		queues[ ply ] = nil
+		if ( was ) then SwitchLoops( ply, false ) end
 	end
 end )
 
@@ -594,6 +658,7 @@ local function ServerReads( name )
 	end
 	return true
 end
+PBS.ServerReads = ServerReads
 
 -- A client says a sound loops (its file has loop points). Round 14: the mark is for every player,
 -- so only a ready client is heard, only for sounds whose files the server can't read itself,

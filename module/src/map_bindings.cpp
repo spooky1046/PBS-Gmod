@@ -760,6 +760,16 @@ namespace pbs
             return 1;
         }
 
+        // pbs.HearOther( key, x, y, z [, group] ) -> the same for your own ears, with the ways through
+        // the rooms and doors, worked out in the background: ask again as long as it sounds (key:
+        // the entity it comes from).
+        LUA_FUNCTION( HearOther )
+        {
+            const int group = LUA->IsType( 5, Type::Number ) ? int( LUA->GetNumber( 5 ) ) : 0;
+            LUA->PushNumber( g_map.engine ? double( g_map.engine->HearOther( int( LUA->CheckNumber( 1 ) ), ArgVec( LUA, 2 ), group ) ) : 1.0 );
+            return 1;
+        }
+
         // pbs.OcclusionOf( handle ) -> occlusion, tLow, tMid, tHigh | nil
         LUA_FUNCTION( OcclusionOf )
         {
@@ -789,6 +799,7 @@ namespace pbs
             s.cornerSearch = std::clamp( int( TableNumber( LUA, 1, "cornerSearch", float( s.cornerSearch ) ) ), 0, 1 );
             s.early = std::clamp( int( TableNumber( LUA, 1, "early", float( s.early ) ) ), int( EARLY_OFF ), int( EARLY_ALL ) );
             s.things = std::clamp( TableNumber( LUA, 1, "things", s.things ), 0.0f, 4.0f );
+            s.through = std::clamp( TableNumber( LUA, 1, "through", s.through ), 0.0f, 4.0f );
             s.walls = TableBool( LUA, 1, "walls", s.walls );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
@@ -1066,7 +1077,7 @@ namespace pbs
             { "MapBuild", MapBuild }, { "MapStatus", MapStatus }, { "MapCancel", MapCancel }, { "MapClear", MapClear },
             { "MapStats", MapStats }, { "MapSurfaces", MapSurfaces }, { "MapActivate", MapActivate }, { "MapSaveOBJ", MapSaveOBJ },
             { "MapTrace", MapTrace }, { "MapTraceInfo", MapTraceInfo }, { "MapInside", MapInside }, { "MapCrossings", MapCrossings },
-            { "SoundWhy", SoundWhy }, { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings }, { "HearThrough", HearThrough },
+            { "SoundWhy", SoundWhy }, { "OcclusionCompute", OcclusionCompute }, { "OcclusionOf", OcclusionOf }, { "SetOcclusionSettings", SetOcclusionSettings }, { "HearThrough", HearThrough }, { "HearOther", HearOther },
             { "OcclusionStats", OcclusionStatsLua }, { "SetReverbSettings", SetReverbSettings }, { "ReverbStats", ReverbStats }, { "ReverbImpulse", ReverbImpulse }, { "ReverbImpulseResult", ReverbImpulseResult },
             { "SetPathingSettings", SetPathingSettings }, { "BakeStatus", BakeStatusLua }, { "PathOf", PathOf },
             { "ObjectModel", ObjectModel }, { "ObjectHulls", ObjectHulls }, { "ObjectShape", ObjectShape }, { "ObjectProp", ObjectProp }, { "SetOwnVehicle", SetOwnVehicle }, { "ObjectMove", ObjectMove }, { "ObjectRemove", ObjectRemove },

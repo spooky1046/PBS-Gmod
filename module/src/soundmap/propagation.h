@@ -120,19 +120,25 @@ namespace pbs::soundmap
         WallSound wall;
     };
 
-    // The openings each way passes, from the sound to you, and where in them (Compute). The Propagator
-    // only knows rooms: whether something stands in a leg between two of them is for who has the
-    // walls to find out (Occlusion::BendLegs).
+    // The ways found and the openings each passes, from the sound to you (Compute). The Propagator only
+    // knows rooms: whether something stands in a leg between two openings is for who has the walls to
+    // find out (Occlusion::BendLegs). So there are more ways here than the three that are heard: the
+    // shortest three may all turn out to lead through a wall while the door you look at is the fourth.
     struct WayLegs
     {
         static constexpr int kMost = 14;   // maxHops + 2
+        static constexpr int kWays = 6;
         struct Openings
         {
             int count = 0;
             int portal[ kMost ];
             Vec3 at[ kMost ];
-            uint32_t ducts = 0;            // bit k: leg k (0: from the sound, count: to you) runs along a duct
-        } ways[ 3 ];
+            int region[ kMost + 1 ];       // the room leg k runs in (0: from the sound, count: to you)
+            float turn[ kMost ][ 3 ];      // dB the way loses by turning at each opening, in its loss
+            uint32_t ducts = 0;            // bit k: leg k runs along a duct
+        } openings[ kWays ];
+        Way ways[ kWays ];                 // strongest first, as the openings
+        int count = 0;
     };
 
     class Propagator
@@ -153,8 +159,11 @@ namespace pbs::soundmap
         Propagation Compute( Vec3 listener, Vec3 source ) const;
         // The same with the rooms already decided (e.g. by HoldRegion); -1 looks one up.
         Propagation Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs = nullptr ) const;
-        // Ways strongest first (spreading over the way's spreading length and the mid-band loss).
-        static void SortWays( Propagation& p, WayLegs* legs );
+        // How strong a way is (spreading over its spreading length, and the mid-band loss).
+        static float Strength( const Way& w );
+        static void SortWays( Way* ways, int count, WayLegs::Openings* openings );   // strongest first
+        // dB lost by turning at an opening on the way from a to b.
+        void TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ] ) const;
 
         // A room with hysteresis (round 11, directions.md 4.3): a point that steps into another room
         // counts there only after 2 calls in a row (50 ms at the worker's 40 Hz) or once it is a

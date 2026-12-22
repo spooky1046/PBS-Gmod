@@ -619,7 +619,8 @@ net.Receive( "pbs_bake_offer", function()
 	if ( !net.ReadBool() ) then ShareDone( false, "the host has no sound map to send" ) return end
 	share.total, share.chunks, share.compressed, share.crc = net.ReadUInt( 32 ), net.ReadUInt( 16 ), net.ReadBool(), net.ReadString()
 	if ( share.total <= 0 or share.total > SHARE_MAX or share.chunks <= 0 ) then ShareDone( false, "too big" ) return end
-	timer.Create( "pbs_bake_share", 60, 1, function() ShareDone( false, "the transfer stalled" ) end )
+	share.wait = function() timer.Create( "pbs_bake_share", 60, 1, function() ShareDone( false, "the transfer stalled" ) end ) end
+	share.wait()
 end )
 
 net.Receive( "pbs_bake_chunk", function( len )
@@ -627,6 +628,7 @@ net.Receive( "pbs_bake_chunk", function( len )
 	local index, size = net.ReadUInt( 16 ), net.ReadUInt( 16 )
 	if ( index != #share.parts + 1 or size * 8 > len ) then ShareDone( false, "a part went missing" ) return end
 	share.parts[ index ] = net.ReadData( size )
+	share.wait()   -- a minute without another part, not a minute for all of them
 	net.Start( "pbs_bake_ack" ) net.WriteUInt( index, 16 ) net.SendToServer()
 	if ( index < share.chunks ) then return end
 	local data = table.concat( share.parts )

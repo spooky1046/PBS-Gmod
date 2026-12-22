@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (after beta13): `pbs_tests` 217 checks,
-`pbs_soundmap_tests` 384 checks.
+returns 0 only when nothing failed. In December 2026 (after beta13): `pbs_tests` 218 checks,
+`pbs_soundmap_tests` 399 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -94,8 +94,9 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `early` | Only the first bounces off the walls (beta10). |
 | `objects` | Only cars, props and contraptions that block sound (beta10). |
 | `walls` | Only walls and floors that carry sound, and sounds that touch them (beta13). With a map, `walls <bsp> [voxel]`: every room's walls, and what a noise on the floor or roof right above gets through (in sight, through, round corners, by the openings). |
-| `review` | One check for each mistake the review of beta13 found: layered walls, ways that ran through a roof, terrain, two doorways, switches without a click, reverbs that give way. |
+| `review` | One check for each mistake the review of beta13 found: layered walls, ways that ran through a roof, terrain, two doorways, switches without a click, reverbs that give way, the string round what stands in the open. |
 | `walls <bsp> [voxel]` | A real map: what a look at the walls costs, and how many steps on the floors above are in plain hearing. |
+| `round <bsp> [voxel]` | A real map: how often a way round what stands in the open is found (from each end, and as you walk), and what a search costs. |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |
@@ -116,7 +117,7 @@ the BSP into a scratch folder first with `tools/gma.py` (section 8), and delete 
 ```powershell
 cd tools/luacheck
 npm install      # once
-node check.mjs   # 79 files, 0 errors
+node check.mjs   # 83 files, 0 errors
 ```
 
 Match the surrounding GMod Lua style (tabs, `!` and `!=` as GMod allows, spaces inside parentheses).
@@ -179,6 +180,7 @@ gm_construct.
 | `lastword` |  | PBS gets sounds another addon's hook answered `true` for (LVS), with that addon's changes; a mute still mutes. |
 | `files` |  | beta12's addon sounds: files played with the `3d` flag and their stand-in channel, the gamemode asked once per sound, the game's player filter on PBS, a loop taken over once its file is read. |
 | `walls` | `map`, `spots` | beta13: noises and steps on the floor above and in the room next door, with walls carrying sound off and on (needs a bake of this version). |
+| `beta14` | `map` | Loops that go to the game and back when you compare, voice chat through a wall (a bot), nukes from their direction. |
 | `partials` |  | The partially supported addons set off in game. |
 | `compat` | `dump` | Server-side survey of installed addon Lua for the compatibility list. |
 | `drop6` | `maxWaves`, `only` | Settings window, presets and the drop 6 features. |
@@ -258,7 +260,9 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_deaf_silence` | client | 1 | Deafness: how long the silence lasts (x0.5 to x2). | `cl_deafness.lua` |
 | `pbs_deaf_return` | client | 1 | Deafness: how long hearing takes to come back (x0.5 to x2). | `cl_deafness.lua` |
 | `pbs_ring_tone` | client | 1 | Deafness: the ringing tone's level (0 = none). | `cl_deafness.lua` |
-| `pbs_deaf_voice` | client | 1 | Deafness silences voice chat too. | `cl_deafness.lua` |
+| `pbs_deaf_voice` | client | 1 | Deafness silences voice chat too. | `cl_voice.lua` |
+| `pbs_voice_walls` | client | 1 | Walls make voice chat quieter: 0 off, 1 voices the server plays from the player (proximity voice), 2 every voice. | `cl_voice.lua` |
+| `pbs_media_walls` | client | 1 | Walls make Media Player's screens and radios quieter. | `cl_voice.lua` |
 | `pbs_deaf_respawn` | client | 1 | Respawning ends the deafness. | `cl_deafness.lua` |
 | `pbs_deaf_respawn_fade` | client | 0.5 | How long hearing takes to come back when you respawn deaf (seconds). | `cl_deafness.lua` |
 | `pbs_debug` | client | 0 | Show the PBS debug overlay. | `cl_debug.lua` |
@@ -301,7 +305,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_occlusion` | client | 1 | Walls and objects block and muffle sound. | `cl_map.lua` |
 | `pbs_occlusion_thickness` | client | 1 | Thicker walls muffle more. | `cl_map.lua` |
 | `pbs_occlusion_samples` | client | 16 | Rays per sound for occlusion (1-64). | `cl_map.lua` |
-| `pbs_occlusion_floor` | client | 1 | How much of a blocked sound still comes through (1 = default, 0 = none). | `cl_map.lua` |
+| `pbs_occlusion_floor` | client | 1 | How much of a sound comes through the walls themselves (1 = as worked out, 2 = twice as much, 0 = none; ways round them stay). | `cl_map.lua` |
 | `pbs_occlusion_bend` | client | 1 | Sound bends around corners and through doorways (no baking needed). | `cl_map.lua` |
 | `pbs_corner_search` | client | 0 | How hard the corner search looks for a way round (0 = normal, 1 = thorough). | `cl_map.lua` |
 | `pbs_reverb` | client | 1 | Room reverb and outdoor echo from the map's geometry. | `cl_map.lua` |

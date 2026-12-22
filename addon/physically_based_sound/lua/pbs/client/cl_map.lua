@@ -14,7 +14,7 @@ local cv = {
 	occlusion = CreateClientConVar( "pbs_occlusion", "1", true, false, "Walls and objects block and muffle sound." ),
 	thickness = CreateClientConVar( "pbs_occlusion_thickness", "1", true, false, "Thicker walls muffle more." ),
 	samples = CreateClientConVar( "pbs_occlusion_samples", "16", true, false, "Rays per sound for occlusion (1-64).", 1, 64 ),
-	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a blocked sound still comes through (1 = default, 0 = none).", 0, 4 ),
+	floor = CreateClientConVar( "pbs_occlusion_floor", "1", true, false, "How much of a sound comes through the walls themselves (1 = as worked out, 2 = twice as much, 0 = none; ways round them stay).", 0, 4 ),
 	bend = CreateClientConVar( "pbs_occlusion_bend", "1", true, false, "Sound bends around corners and through doorways (no baking needed).", 0, 1 ),
 	cornerSearch = CreateClientConVar( "pbs_corner_search", "0", true, false, "How hard the corner search looks for a way round (0 = normal, 1 = thorough).", 0, 1 ),
 	reverb = CreateClientConVar( "pbs_reverb", "1", true, false, "Room reverb and outdoor echo from the map's geometry." ),
@@ -94,6 +94,7 @@ function Map.PushSettings()
 		cornerSearch = cv.cornerSearch:GetInt(),
 		early = PBS.cvars.early:GetInt(),
 		things = cv.objects:GetFloat(),
+		through = cv.floor:GetFloat(),
 		walls = PBS.cvars.walls:GetFloat() > 0,
 	} )
 	if ( PBS.module.SetReverbSettings ) then

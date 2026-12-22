@@ -31,7 +31,7 @@ local OPTIONS = {
 	-- Quick.
 	{ tab = "quick", section = "Strength", cvar = "pbs_volume", kind = "slider", label = "Volume", min = 0, max = 2, decimals = 2, help = "On top of the game's own volume.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_reverb_level", kind = "slider", label = "Reverb and echo", min = 0, max = 2, decimals = 2, help = "1 is the rooms' own level, 0 is none.", cost = "none" },
-	{ tab = "quick", section = "Strength", cvar = "pbs_occlusion_floor", kind = "slider", label = "Through walls", min = 0, max = 4, decimals = 2, help = "How much of a sound behind a wall still comes through when there is no way round it. 1 is the default.", cost = "none" },
+	{ tab = "quick", section = "Strength", cvar = "pbs_occlusion_floor", kind = "slider", label = "Through walls", min = 0, max = 4, decimals = 2, help = "How much of a sound comes through the walls themselves. 1 is as worked out, 2 twice as much, 0 only what finds a way round.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_distance_scale", kind = "slider", label = "Distance", min = 0.5, max = 3, decimals = 2, help = "Above 1, everything carries further.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_other_rooms", kind = "slider", label = "Sound from other rooms", min = 0, max = 3, decimals = 2, help = "Through doorways and down hallways, and the next room's echo through its door. 1 is the default, 0 is none.", cost = "none" },
 	{ tab = "quick", section = "Strength", cvar = "pbs_doppler", kind = "slider", label = "Doppler", min = 0, max = 2, decimals = 2, help = "Pitch change of moving sounds. 0 is off.", cost = "none" },
@@ -103,11 +103,13 @@ local OPTIONS = {
 
 	-- Compatibility.
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_epvc", kind = "check", label = "Proximity voice chat follows PBS", help = "With Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles.", cost = "low", costText = "one wall check per talker, 5 times a second" },
+	{ tab = "compat", section = "Addons", cvar = "pbs_media_walls", kind = "check", label = "Walls make Media Player quieter", help = "Its screens and radios get quieter behind walls and shut doors. Only their loudness: they don't sound muffled and don't echo.", cost = "low", costText = "like one more sound per screen" },
+	{ tab = "compat", section = "Voice chat", cvar = "pbs_voice_walls", kind = "choice", label = "Walls make voice chat quieter", choices = { { "Off", 0 }, { "Voices in 3D (proximity voice)", 1 }, { "Every voice", 2 } }, help = "In 3D: when the server plays each voice from the player who talks. Every voice: also when everyone hears everyone, so a friend far away behind walls is hard to hear.", cost = "low", costText = "like one more sound per talker" },
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_glide", kind = "check", label = "Glide vehicle engines in 3D", help = "Glide's engines come from the car's engine, are muffled by walls and ring in rooms, like every other sound. Off: Glide plays them itself, flat.", cost = "low", costText = "up to 8 sounds per running engine" },
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_files", kind = "check", label = "Sounds add-ons play from a file", help = "Combustible Lemon, ROUTINE's robot and watching a Friday the 13th execution: muffled by walls, with the room's echo. Music and menu sounds stay as they are. Off: as the add-on plays them.", cost = "low", costText = "like any other sound" },
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_filters", kind = "check", label = "Camera and speaker filters", help = "Viewfinder's camcorder sound (muffled microphone, overload) and other addons' filters over everything you hear also apply to PBS. Off: only to the game's own sound.", cost = "low", costText = "one filter, only while used" },
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_gwater2", kind = "check", label = "GWater2 water counts as water", cost = "low" },
-	{ tab = "compat", section = "Addons", cvar = "pbs_compat_mwbase", kind = "check", label = "MW Base guns", advanced = true, cost = "none" },
+	{ tab = "compat", section = "Addons", cvar = "pbs_compat_mwbase", kind = "choice", label = "MW Base guns' own echo", choices = { { "Keep it", 0 }, { "PBS makes the echo", 1 }, { "Also drop their distant layer", 2 } }, server = true, advanced = true, cost = "none" },
 	{ tab = "compat", section = "Server", cvar = "pbs_impacts", kind = "check", label = "Physics impacts as loud as they hit", server = true, cost = "none" },
 	{ tab = "compat", section = "Server", cvar = "pbs_take_speech", kind = "check", label = "Take over NPC speech", help = "Lip sync and captions keep working.", server = true, cost = "none" },
 	{ tab = "compat", section = "Server", cvar = "pbs_relay", kind = "check", label = "Send game sounds to players running PBS", server = true, advanced = true, cost = "low" },
@@ -242,6 +244,7 @@ local function Control( parent, o, prefix )
 		local current = GetConVar( o.cvar ) and GetConVar( o.cvar ):GetFloat() or 0
 		for _, choice in ipairs( o.choices ) do combo:AddChoice( choice[ 1 ], choice[ 2 ], math.abs( choice[ 2 ] - current ) < 1e-3 ) end
 		combo.OnSelect = function( _, _, _, value ) RunConsoleCommand( o.cvar, tostring( value ) ) end
+		if ( o.server and !Settings.CanChangeServer() ) then combo:SetEnabled( false ) end
 	end
 	if ( o.help ) then Note( parent, o.help ) end
 	Cost( parent, o )

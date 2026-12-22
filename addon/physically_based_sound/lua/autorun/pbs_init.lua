@@ -17,6 +17,7 @@ AddCSLuaFile( "pbs/client/cl_materials.lua" )
 AddCSLuaFile( "pbs/client/cl_map.lua" )
 AddCSLuaFile( "pbs/client/cl_soundmap.lua" )
 AddCSLuaFile( "pbs/client/cl_deafness.lua" )
+AddCSLuaFile( "pbs/client/cl_voice.lua" )
 AddCSLuaFile( "pbs/client/cl_debug.lua" )
 AddCSLuaFile( "pbs/client/cl_settings.lua" )
 AddCSLuaFile( "pbs/client/cl_benchmark.lua" )
@@ -48,6 +49,7 @@ AddCSLuaFile( "pbs/tests/cl_vanilla_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_lastword_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_files_test.lua" )
 AddCSLuaFile( "pbs/tests/cl_walls_test.lua" )
+AddCSLuaFile( "pbs/tests/cl_beta14_test.lua" )
 
 -- Tests: the performance baseline ("bare") loads nothing of PBS but the performance test.
 if ( string.find( file.Read( "pbs_test/perf.json", "DATA" ) or "", "\"bare\"", 1, true ) ) then
@@ -80,6 +82,7 @@ if ( CLIENT ) then
 	include( "pbs/client/cl_map.lua" )
 	include( "pbs/client/cl_soundmap.lua" )
 	include( "pbs/client/cl_deafness.lua" )
+	include( "pbs/client/cl_voice.lua" )
 	include( "pbs/client/cl_debug.lua" )
 	include( "pbs/client/cl_settings.lua" )
 	include( "pbs/client/cl_benchmark.lua" )
@@ -111,6 +114,7 @@ if ( CLIENT ) then
 	include( "pbs/tests/cl_lastword_test.lua" )
 	include( "pbs/tests/cl_files_test.lua" )
 	include( "pbs/tests/cl_walls_test.lua" )
+	include( "pbs/tests/cl_beta14_test.lua" )
 	-- </tests>
 else
 	include( "pbs/server/sv_impacts.lua" )
@@ -119,6 +123,7 @@ else
 	include( "pbs/server/sv_relay.lua" )
 	include( "pbs/server/sv_doors.lua" )
 	include( "pbs/server/sv_status.lua" )
+	include( "pbs/server/sv_voice.lua" )
 	include( "pbs/server/sv_bakeshare.lua" )
 	-- <tests>
 	include( "pbs/tests/sv_m1_test.lua" )
@@ -144,6 +149,7 @@ else
 	include( "pbs/tests/sv_mapswitch_test.lua" )
 	include( "pbs/tests/sv_loops_test.lua" )
 	include( "pbs/tests/sv_walls_test.lua" )
+	include( "pbs/tests/sv_beta14_test.lua" )
 	include( "pbs/tests/sv_mover_test.lua" )
 	include( "pbs/tests/sv_pill_test.lua" )
 	include( "pbs/tests/sv_vanilla_test.lua" )

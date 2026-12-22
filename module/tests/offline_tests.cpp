@@ -905,6 +905,26 @@ static void TestLoopTypes( Rig& rig )
     Check( !decodes( "smpl_type33", 33, 0, 22049 ), "an unknown smpl loop type is not a loop" );
 }
 
+// Broken files (beta14): a chunk that claims 4 GB sent the reader round and round, and a data chunk
+// longer than the file asked for all that memory.
+static void TestBrokenWavs( Rig& rig )
+{
+    std::printf( "broken WAV files\n" );
+    const auto start = std::chrono::steady_clock::now();
+    int read = 0;
+    for ( const uint32_t claimed : { 0xFFFFFFF8u, 0xFFFFFFF7u, 0xFFFFFFFFu, 0x7FFFFFFFu } )
+        for ( const bool data : { false, true } )
+        {
+            auto wav = MakeWav( Sine( 2205, 22050, 440.0f, 0.5f ), 1, 22050, 16, 1 );
+            if ( data ) std::memcpy( &wav[ 40 ], &claimed, 4 );
+            else { PutTag( wav, "junk" ); PutU32( wav, claimed ); PutU32( wav, 0 ); }
+            const SoundData* d = rig.engine.Sounds().Get( rig.Load( Fmt( "broken_%.0f_%.0f", double( claimed ), double( data ) ), wav ) );
+            if ( d && d->frames > 0 && d->frames < 10000 ) read++;
+        }
+    const double seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - start ).count();
+    Check( seconds < 5.0, Fmt( "8 files with chunks of up to 4 GB on paper: read through in %.2f s, %.0f with what sound they have", seconds, read ) );
+}
+
 // Sounds add-ons play straight from a file (beta12): started partway in, and never looping unless told.
 static void TestStartPartway( Rig& rig )
 {
@@ -2501,6 +2521,7 @@ int main( int argc, char** argv )
     TestDistanceVariant( rig );
     TestLoopPoints( rig );
     TestLoopTypes( rig );
+    TestBrokenWavs( rig );
     TestStartPartway( rig );
     TestToneFilter( rig );
     TestEndings();

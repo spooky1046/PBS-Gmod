@@ -83,8 +83,9 @@ namespace reviewtests
             std::printf( "    %s: %.1f dB over %.0f u; with the walls %.1f dB over %.0f u\n", tries[ i ].what, before[ i ], length[ i ], after[ i ], longer[ i ] );
         }
         Check( after[ 0 ] == before[ 0 ] && longer[ 0 ] == length[ 0 ], "in front of the open door nothing changes" );
-        Check( after[ 1 ] > before[ 1 ] + 4.0f && longer[ 1 ] >= length[ 1 ], Fmt( "on the roof over you: over its edge and in by the door, %.1f dB (straight through the roof it was %.1f)", after[ 1 ], before[ 1 ] ) );
-        Check( after[ 2 ] > before[ 2 ] + 4.0f, Fmt( "behind the house: round it, %.1f dB (straight through the house %.1f)", after[ 2 ], before[ 2 ] ) );
+        // Over the roof's rim and down to the door; round two of the house's corners to it.
+        Check( longer[ 1 ] > length[ 1 ] + 40.0f && longer[ 1 ] < 600.0f && after[ 1 ] > 5.0f, Fmt( "on the roof over you: over its edge and in by the door, %.0f units and %.1f dB (straight through the roof %.0f units)", longer[ 1 ], after[ 1 ], length[ 1 ] ) );
+        Check( longer[ 2 ] > length[ 2 ] + 60.0f && longer[ 2 ] < 1200.0f && after[ 2 ] > 6.0f, Fmt( "behind the house: round it, %.0f units and %.1f dB (straight through the house %.0f units)", longer[ 2 ], after[ 2 ], length[ 2 ] ) );
 
         // The same with the places swapped, and the worker's results for playing sounds.
         const Propagation in = o.Travel( rooms, tries[ 1 ].at, you );
@@ -106,6 +107,99 @@ namespace reviewtests
         const bool got = rig.engine.GetOcclusion()->PropagationFor( ( h & 0xFFFF ) - 1, uint16_t( h >> 16 ), heard );
         Check( got && heard.wayCount > 0 && std::fabs( heard.ways[ 0 ].loss[ 1 ] - after[ 1 ] ) < 1.5f, Fmt( "a playing sound gets the same: %.1f dB", heard.wayCount ? heard.ways[ 0 ].loss[ 1 ] : 0.0f ) );
         rig.engine.Shutdown();
+    }
+
+    // Round 2: walking round a house with a sound in it (and the other way round), the way is found
+    // everywhere, and nothing jumps from one step to the next.
+    void TestRoundTheHouse()
+    {
+        std::puts( "a walk round the house" );
+        Scene s = HouseOutside();
+        SoundMap m;
+        if ( !s.Bake( m, { { 0, 0, 64 }, { 0, -900, 64 } } ) ) { Check( false, "the house bakes" ); return; }
+        Occlusion o( 4 );
+        OcclusionSettings settings;
+        settings.floor[ 0 ] = 0.07f; settings.floor[ 1 ] = 0.03f; settings.floor[ 2 ] = 0.01f;   // as in the game (cl_map.lua)
+        o.SetSettings( settings );
+        o.SetWorld( s.world, s.materials );
+        const Propagator rooms( m );
+        const Vec3 inHouse{ 0, 0, 64 };
+        const auto level = []( const Propagation& p ) { return p.wayCount ? -p.ways[ 0 ].loss[ 1 ] - 20.0f * std::log10( std::max( 1.0f, p.ways[ 0 ].spread ) ) : -200.0f; };
+        int places = 0, lost = 0;
+        float jump = 0.0f, uneven = 0.0f, most = 0.0f;
+        Vec3 jumpAt, unevenAt;
+        const auto start = std::chrono::steady_clock::now();
+        for ( const float r : { 260.0f, 330.0f, 400.0f, 600.0f, 900.0f } )
+        {
+            float last = 0.0f;
+            const int steps = int( 8.0f * r / 16.0f );
+            for ( int i = 0; i <= steps; i++ )
+            {
+                // Round the square, from the middle of its front.
+                const float along = 8.0f * r * float( i ) / float( steps ), side = std::fmod( along + r, 2.0f * r ) - r;
+                const int edge = int( ( along + r ) / ( 2.0f * r ) ) % 4;
+                const Vec3 at = edge == 0 ? Vec3{ side, -r, 64 } : edge == 1 ? Vec3{ r, side, 64 } : edge == 2 ? Vec3{ -side, r, 64 } : Vec3{ -r, -side, 64 };
+                const Propagation out = o.Travel( rooms, at, inHouse ), in = o.Travel( rooms, inHouse, at );
+                const float a = level( out ), b = level( in );
+                places++;
+                if ( out.wayCount && out.ways[ 0 ].loss[ 1 ] > 29.0f ) lost++;
+                most = std::max( most, out.wayCount ? out.ways[ 0 ].loss[ 1 ] : 99.0f );
+                if ( i > 0 && std::fabs( a - last ) > jump ) { jump = std::fabs( a - last ); jumpAt = at; }
+                if ( std::fabs( a - b ) > uneven ) { uneven = std::fabs( a - b ); unevenAt = at; }
+                last = a;
+            }
+        }
+        const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
+        std::printf( "    %d places: no way round found from %d, at most %.1f dB, %.2f ms each\n", places, lost, most, ms / double( places * 2 ) );
+        Check( lost == 0, Fmt( "a way round is found from everywhere (not from %d of %d)", lost, places ) );
+        Check( jump < 3.0f, Fmt( "the biggest jump in 16 units is %.1f dB, at %.0f %.0f", jump, jumpAt.x, jumpAt.y ) );
+        Check( uneven < 3.0f, Fmt( "you and the sound swapped: %.1f dB apart at most, at %.0f %.0f", uneven, unevenAt.x, unevenAt.y ) );
+    }
+
+    // The string itself (way_round.h): a wall in the open, a room with no way out, a crate in a nook.
+    void TestString()
+    {
+        std::puts( "a string round what stands in the way" );
+        Scene s( 0.1f );
+        s.Shell( { -800, -800, 0 }, { 800, 800, 600 } );
+        s.Add( { -200, -8, 0 }, { 200, 8, 200 } );                                        // a free wall, 200 high
+        s.Add( { 500, 500, 0 }, { 700, 516, 160 } ); s.Add( { 500, 684, 0 }, { 700, 700, 160 } );   // a shed with no door
+        s.Add( { 500, 516, 0 }, { 516, 684, 160 } ); s.Add( { 684, 516, 0 }, { 700, 684, 160 } );
+        s.Add( { 500, 500, 160 }, { 700, 700, 176 } );
+        s.Add( { -700, 300, 0 }, { -620, 700, 200 } ); s.Add( { -608, 300, 0 }, { -528, 700, 200 } );   // a gap of 12 units
+        SoundMap m;
+        if ( !s.Bake( m, { { 0, -400, 64 } } ) ) { Check( false, "the yard bakes" ); return; }
+        way::Search search;
+        std::vector<Vec3> way, back;
+        const auto length = []( Vec3 a, const std::vector<Vec3>& c, Vec3 b ) { float l = 0.0f; for ( const Vec3& x : c ) { l += std::sqrt( Dot( x - a, x - a ) ); a = x; } return l + std::sqrt( Dot( b - a, b - a ) ); };
+        // Straight over the wall is the shortest from its middle: 2 x sqrt( 100^2 + 136^2 ) and its 16 units.
+        const Vec3 a{ 0, -108, 64 }, b{ 0, 108, 64 };
+        const int yard = m.RegionAt( a );
+        const way::End there = search.Find( *s.world, m, yard, a, b, 1500.0f, way );
+        const float got = search.Units();
+        for ( const Vec3& c : way ) std::printf( "    corner %.0f %.0f %.0f\n", c.x, c.y, c.z );
+        const way::End again = search.Find( *s.world, m, yard, b, a, 1500.0f, back );
+        const float want = 2.0f * std::sqrt( 100.0f * 100.0f + 136.0f * 136.0f ) + 16.0f, other = search.Units();
+        Check( there == way::End::Found && again == way::End::Found && got > want - 1.0f && got < want * 1.06f && std::fabs( got - other ) < 0.03f * want, Fmt( "over a free wall: %.0f units, back %.0f (geometry says %.0f), %zu corners", got, other, want, way.size() ) );
+        Check( search.Find( *s.world, m, yard, a, { 0, -500, 64 }, 1500.0f, way ) == way::End::Straight && way.empty(), "in plain view there are no corners" );
+        Check( search.Find( *s.world, m, yard, a, { 600, 600, 64 }, 1500.0f, way ) == way::End::Shut, "into a shed without a door there is no way" );
+        Check( search.Find( *s.world, m, yard, a, b, 40.0f, way ) == way::End::TooLong, "a way longer than asked for isn't given" );
+        // In a gap narrower than a cube, near its open end.
+        const Vec3 nook{ -614, 330, 64 };
+        const way::End out = search.Find( *s.world, m, yard, { -400, 500, 64 }, nook, 1500.0f, way );
+        Check( out == way::End::Found && length( { -400, 500, 64 }, way, nook ) < 500.0f, Fmt( "into a gap 12 units wide: %s, %.0f units", out == way::End::Found ? "found" : "not found", length( { -400, 500, 64 }, way, nook ) ) );
+        // How much comes through walls is the player's to say.
+        Occlusion o( 4 );
+        OcclusionSettings settings;
+        settings.bending = false;
+        for ( float& f : settings.floor ) f = 0.0f;
+        o.SetSettings( settings );
+        o.SetWorld( s.world, s.materials );
+        const float before = o.Compute( a, { 0, 40, 30 } ).transmission[ 1 ];
+        settings.through = 2.0f;
+        o.SetSettings( settings );
+        const float after = o.Compute( a, { 0, 40, 30 } ).transmission[ 1 ];
+        Check( before > 0.0f && std::fabs( after / before - 2.0f ) < 0.01f, Fmt( "\"Through walls\" at 2: %.1f times as much through the wall", after / std::max( 1e-9f, before ) ) );
     }
 
     // Steps beside a wall shared with you aren't made on that wall; what leans on it is.
@@ -193,6 +287,36 @@ namespace reviewtests
             most = std::max( most, o.Compute( { -100, -120, 104 }, { 500, -120, 40 + up } ).occlusion );
         }
         Check( least > 0.99f && most < 0.05f, Fmt( "in the open %.0f %% in sight at least (100), behind a wall %.0f %% at most (0)", least * 100.0f, most * 100.0f ) );
+    }
+
+    // A sound in the middle of a wall is heard on both its sides alike, one a little into its face on
+    // that side only; an ear in a wall (noclip, a camera) hears what is next to it; feet a little into
+    // a lift's floor are on it, not under it.
+    void TestInsideWalls()
+    {
+        std::puts( "sounds and ears inside walls and lift floors" );
+        Scene s( 0.1f );
+        s.Shell( { -800, -800, 0 }, { 800, 800, 600 } );
+        s.Add( { -32, -800, 0 }, { 32, 800, 600 } );   // a wall 64 thick from side to side
+        s.Finish();
+        Occlusion o( 4 );
+        o.SetWorld( s.world, s.materials );
+        const Vec3 left{ -300, 10, 64 }, right{ 300, 10, 64 };
+        const float middle[ 2 ] = { o.Compute( left, { 0, 0, 64 } ).occlusion, o.Compute( right, { 0, 0, 64 } ).occlusion };
+        Check( std::fabs( middle[ 0 ] - middle[ 1 ] ) < 0.02f, Fmt( "in the middle of a wall: %.0f %% in sight from the left, %.0f %% from the right", middle[ 0 ] * 100.0f, middle[ 1 ] * 100.0f ) );
+        const float mine = o.Compute( left, { -29, 0, 64 } ).occlusion, theirs = o.Compute( right, { -29, 0, 64 } ).occlusion;
+        Check( mine > 0.95f && theirs < 0.05f, Fmt( "3 units into its left face: %.0f %% in sight from the left, %.0f %% from the right", mine * 100.0f, theirs * 100.0f ) );
+        const float ear[ 2 ] = { o.Compute( { -4, 0, 64 }, left ).occlusion, o.Compute( { -28, 0, 64 }, left ).occlusion };
+        Check( ear[ 0 ] > 0.95f && ear[ 1 ] > 0.95f, Fmt( "an ear in the wall hears what is beside it: %.0f %% deep inside, %.0f %% near its face", ear[ 0 ] * 100.0f, ear[ 1 ] * 100.0f ) );
+
+        // A lift: a floor of 12 units, 200 up, that isn't part of the map.
+        Occlusion lift( 4 );
+        lift.SetWorld( s.world, s.materials );
+        lift.SetShape( "lift", BoxHull( { -100, -100, 0 }, { 100, 100, 12 } ), 0 );
+        const bool there = lift.SetShapeObject( 7, "lift", 0, geo::Transform::FromAngles( { -400, 0, 200 }, { 0, 0, 0 } ) );
+        const Vec3 feet{ -400, 0, 209 };   // 3 units into it
+        const float on = lift.Compute( { -440, 20, 276 }, feet ).occlusion, under = lift.Compute( { -400, 20, 64 }, feet ).occlusion;
+        Check( there && on > 0.95f && under < 0.05f, Fmt( "feet 3 units into a lift's floor: %.0f %% in sight on it, %.0f %% under it", on * 100.0f, under * 100.0f ) );
     }
 
     // A steady tone; the worst step between two samples' slopes over a time in which something
@@ -308,6 +432,29 @@ namespace reviewtests
         };
         const double alone = tail( false ), among = tail( true );
         Check( m->regions.size() >= 9 && std::fabs( alone - among ) < 1.5, Fmt( "%zu rooms, faint loops in eight: the ninth's ring is %+.1f dB of what it is alone", m->regions.size(), among - alone ) );
+
+        // Loops in all the rooms, 6 dB apart: two rooms don't take a reverb from each other every block.
+        EngineRig rig;
+        if ( !rig.Start() ) { Check( false, "engine starts" ); return; }
+        rig.Use( s, m );
+        ListenerState l;
+        l.position = { 1350, 100, 64 };
+        rig.engine.SetListener( l );
+        PlayParams p;
+        p.sound = rig.noise;
+        p.loop = true;
+        for ( int i : { 0, 1, 2, 3, 5, 6, 7, 8, 4 } )
+        {
+            p.position = { 300.0f * float( i ) + 150, 500, 64 };
+            p.volume = i == 4 ? 0.5f : 0.25f;
+            rig.engine.Play( p );
+        }
+        for ( int i = 0; i < 40; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+        const uint32_t before = rig.engine.Stats().reverbsTaken;
+        rig.Render( 2.0f );
+        const uint32_t taken = rig.engine.Stats().reverbsTaken - before;
+        Check( taken < 5, Fmt( "nine rooms with steady loops: a reverb changes hands %u times in 2 s", taken ) );
+        rig.engine.Shutdown();
     }
 
     // Out of the map (noclip through the wall, a plane over it): the last way in is over.
@@ -341,10 +488,47 @@ namespace reviewtests
         rig.engine.Shutdown();
     }
 
+    // Voice chat and videos, which the game plays: how loud they may be.
+    void TestHearOther()
+    {
+        std::puts( "sounds the game plays itself: how much of them reaches you" );
+        Scene s( 0.1f );
+        for ( int b = 0; b < 3; b++ ) s.materials[ 0 ].transmission[ b ] = 0.0001f;
+        s.materials[ 0 ].referenceMetres = UnitsToMetres( 16.0f );
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 160, 144 } );
+        s.Add( { 400, 240, 0 }, { 416, 400, 144 } );
+        Door d;
+        d.entIndex = 7;
+        d.classname = "prop_door_rotating";
+        d.mins = { 400, 160, 0 };
+        d.maxs = { 416, 240, 144 };
+        auto m = std::make_shared<SoundMap>();
+        EngineRig rig;
+        if ( !s.Bake( *m, { { 200, 200, 64 }, { 600, 200, 64 } }, { d } ) || !rig.Start() ) { Check( false, "the rooms bake and the engine starts" ); return; }
+        rig.Use( s, m );
+        ListenerState l;
+        l.position = { 200, 60, 64 };
+        auto hear = [ & ]( Vec3 at )
+        {
+            float f = 1.0f;
+            for ( int i = 0; i < 12; i++ ) { rig.engine.SetListener( l ); f = rig.engine.HearOther( 3, at ); rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 30 ) ); }
+            return Db( f );
+        };
+        const float beside = hear( { 300, 100, 64 } ), next = hear( { 600, 60, 64 } );
+        for ( size_t k = 0; k < m->doors.size(); k++ ) rig.engine.SetDoorOpen( int( k ), 0.0f );
+        const float shut = hear( { 600, 60, 64 } );
+        Check( beside > -0.5f && next < -3.0f && next > -20.0f && shut < next - 10.0f, Fmt( "in your room %.1f dB, in the next through the open door %.1f, the door shut %.1f", beside, next, shut ) );
+        rig.engine.Shutdown();
+    }
+
     void All()
     {
         TestLayers();
         TestLegs();
+        TestRoundTheHouse();
+        TestString();
+        TestInsideWalls();
         TestBesideAWall();
         TestLevelNextDoor();
         TestTwoDoorways();
@@ -352,5 +536,6 @@ namespace reviewtests
         TestSwitches();
         TestReverbsGiveWay();
         TestLeavingTheMap();
+        TestHearOther();
     }
 }

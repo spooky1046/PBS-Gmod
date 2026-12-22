@@ -324,6 +324,7 @@ hook.Add( "PostCleanupMap", "pbs_doors", function()
 end )
 
 timer.Create( "pbs_doors", 0.2, 0, function()
+	if ( !PBS.RelayAnyReady or !PBS.RelayAnyReady() ) then return end   -- nobody runs PBS; the first who does gets what changed since at the next look
 	local changed = {}
 	for id, d in pairs( doors ) do
 		local open = IsValid( d.ent ) and Openness( d.ent, d.class, d ) or 1   -- gone (broken): open
