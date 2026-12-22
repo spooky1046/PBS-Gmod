@@ -155,6 +155,19 @@ once found is held and re-checked, and grows into a chain of up to 3 corners, 5 
 `pbs_corner_search 1`). `Play` gets a one-ray estimate on the game thread so a sound behind a wall
 never starts at full loudness.
 
+### The first bounce off the walls (`acoustics/early_reflections.h`, beta10)
+
+With a sound map, each sound near you (`pbs_early 1`, or all with `2`) also comes back once off up to
+6 flat surfaces round you. The occlusion worker keeps a list of those surfaces (96 rays a search,
+7 sets of directions in turn; again after 32 units or 0.25 s) and, ten times a second per sound,
+mirrors the sound in each: the mirror point must lie on the surface and both legs must be clear,
+moving objects included. It hands the audio thread planes, not places, so the audio thread mirrors
+the sound anew every block and the delay and direction follow you smoothly. Each voice keeps its
+last 0.17 s in a delay line; the echoes go into ten directions fixed in the world, each played with
+the HRTF once for all sounds. Loudness: spreading from 1 m on, times what the material reflects;
+less than 0.3 m of extra way is left out (it would only colour the sound), and from 20 m on the far
+echo takes over. A sound that has ended keeps its voice until its last bounce is out (up to 0.12 s).
+
 ### Reverb without a sound map (`acoustics/reflections.h`, `acoustics/far_echo.h`)
 
 On a map with no sound map, Steam Audio's listener-centric reflections give the room reverb.

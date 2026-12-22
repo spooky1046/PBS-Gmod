@@ -56,6 +56,9 @@ local OPTIONS = {
 	{ tab = "reverb", section = "Reverb", cvar = "pbs_reverb", kind = "check", label = "Reverb and echo", help = "With a sound map every room rings by itself: yours all round you, the next rooms from their doorways.", cost = "low", costText = "with a sound map: a few room reverbs on the audio thread" },
 	{ tab = "reverb", section = "Reverb", cvar = "pbs_reverb_loud", kind = "slider", label = "Reverb of very loud sounds", min = 0, max = 1, decimals = 2, help = "Explosions and gunshots: 1 treats them like any sound, lower is drier.", cost = "none" },
 	{ tab = "reverb", section = "Reverb", cvar = "pbs_reverb_recorded", kind = "check", label = "Sounds that have their own echo", help = "Many weapon sounds have an echo recorded in. With a sound map, a room that rings shortens that echo and rings with its own reverb instead; without one, PBS's reverb backs off so the two don't stack. Off: both play in full.", cost = "none" },
+	{ tab = "reverb", section = "Nearby walls", cvar = "pbs_early", kind = "choice", label = "Slap off nearby walls", choices = { { "Off", 0 }, { "Near sounds (within 12 m)", 1 }, { "All sounds", 2 } },
+		help = "The first bounce of a sound off the walls, floor and ceiling round you, each from its own side: a shot in a corridor cracks off its walls, and you hear that a wall is close. Needs a sound map, and \"Reverb and echo\" on.", cost = "low", costText = "audio thread, up to 0.5 ms per block with 64 sounds; background thread" },
+	{ tab = "reverb", section = "Nearby walls", cvar = "pbs_early_level", kind = "slider", label = "How loud it is", min = 0, max = 3, decimals = 2, help = "1 is what the walls give back.", cost = "none" },
 	{ tab = "reverb", section = "Far echo", cvar = "pbs_far_echo", kind = "slider", label = "Far echo", min = 0, max = 2, decimals = 2, help = "Gunfire and explosions echo back from distant buildings, cliffs and hills, seconds later and duller.", cost = "low", costText = "a few traces when you move 4 m" },
 	{ tab = "reverb", section = "Far echo", cvar = "pbs_far_horizon", kind = "slider", label = "Far echo from the horizon", min = 0, max = 2, decimals = 2, help = "Where the map is open sky to its edge, a faint rolling echo from beyond.", cost = "none" },
 	{ tab = "reverb", section = "Without a sound map", cvar = "pbs_reverb_rays", kind = "slider", label = "Simulated reverb: rays", min = 512, max = 16384, decimals = 0, advanced = true, cost = "high", costText = "background thread, 10 to 26 ms per update" },
@@ -111,9 +114,9 @@ Settings.OPTIONS = OPTIONS
 
 -- Presets (Quick tab): what each sets. "Light" for weak PCs.
 local PRESETS = {
-	{ name = "Light", values = { pbs_occlusion_samples = 8, pbs_bake_quality = 0, pbs_reverb_rays = 1024, pbs_reverb_bounces = 32, pbs_reverb_duration = 1.5, pbs_reverb_rate = 4 } },
-	{ name = "Balanced", values = { pbs_occlusion_samples = 16, pbs_bake_quality = 1, pbs_reverb_rays = 4096, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 6 } },
-	{ name = "Detailed", values = { pbs_occlusion_samples = 32, pbs_bake_quality = 2, pbs_reverb_rays = 8192, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 8 } },
+	{ name = "Light", values = { pbs_occlusion_samples = 8, pbs_bake_quality = 0, pbs_early = 0, pbs_reverb_rays = 1024, pbs_reverb_bounces = 32, pbs_reverb_duration = 1.5, pbs_reverb_rate = 4 } },
+	{ name = "Balanced", values = { pbs_occlusion_samples = 16, pbs_bake_quality = 1, pbs_early = 1, pbs_reverb_rays = 4096, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 6 } },
+	{ name = "Detailed", values = { pbs_occlusion_samples = 32, pbs_bake_quality = 2, pbs_early = 2, pbs_reverb_rays = 8192, pbs_reverb_bounces = 64, pbs_reverb_duration = 3, pbs_reverb_rate = 8 } },
 }
 Settings.PRESETS = PRESETS   -- the benchmark tries each (cl_benchmark.lua)
 

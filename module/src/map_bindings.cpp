@@ -774,7 +774,7 @@ namespace pbs
             return 4;
         }
 
-        // pbs.SetOcclusionSettings{ enabled, thickness, samples, radius, rate, floor = {3}, bending, cornerSearch }
+        // pbs.SetOcclusionSettings{ enabled, thickness, samples, radius, rate, floor = {3}, bending, cornerSearch, early }
         LUA_FUNCTION( SetOcclusionSettings )
         {
             LUA->CheckType( 1, Type::Table );
@@ -787,6 +787,7 @@ namespace pbs
             TableBands( LUA, 1, "floor", s.floor );
             s.bending = TableBool( LUA, 1, "bending", s.bending );
             s.cornerSearch = std::clamp( int( TableNumber( LUA, 1, "cornerSearch", float( s.cornerSearch ) ) ), 0, 1 );
+            s.early = std::clamp( int( TableNumber( LUA, 1, "early", float( s.early ) ) ), int( EARLY_OFF ), int( EARLY_ALL ) );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
         }
@@ -803,6 +804,9 @@ namespace pbs
             LUA->PushNumber( s.maxPassMs );              LUA->SetField( -2, "maxPassMs" );
             LUA->PushNumber( s.activeSources );          LUA->SetField( -2, "sources" );
             LUA->PushNumber( s.objects );                LUA->SetField( -2, "objects" );
+            LUA->PushNumber( s.earlyMs );                LUA->SetField( -2, "earlyMs" );
+            LUA->PushNumber( s.earlySurfaces );          LUA->SetField( -2, "earlySurfaces" );
+            LUA->PushNumber( s.earlyPaths );             LUA->SetField( -2, "earlyPaths" );
             return 1;
         }
 

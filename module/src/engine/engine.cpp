@@ -145,6 +145,9 @@ namespace pbs
         Vec3 dirWorld;                // the eased world-space direction (unit; zero until the first block)
         int primEntry = -1;           // the entry opening used for air absorption and tone (hysteresis)
         float primChallengeMs = 0.0f; // how long a louder entry has challenged primEntry
+        EarlyVoice early;             // its first bounces off the walls (beta10)
+        bool earlyUsed = false;       // ... have run for this sound
+        int earlyTail = 0;            // blocks since the sound itself ended (it stays until they are out)
     };
 
     // A room's reverb (PBS 2): rings for one room of the sound map. Your own room is heard all
@@ -406,10 +409,17 @@ namespace pbs
             pathSettings.spatialize = IPL_TRUE;
             pathSettings.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
             pathSettings.hrtf = m_hrtf;
+            v->early.Init( config.sampleRate, config.frameSize );
             if ( iplPathEffectCreate( m_context, &audio, &pathSettings, &v->path ) != IPL_STATUS_SUCCESS ) v->path = nullptr;   // pathing just stays off for it
             m_voices.push_back( std::move( v ) );
         }
 
+        if ( !m_earlyBus.Init( m_context, m_hrtf, config.sampleRate, config.frameSize ) )
+        {
+            error = "could not create the wall reflections";
+            Shutdown();
+            return false;
+        }
         // kRoomBuses for the rooms, then kRetireBuses for tails that had to give theirs away.
         m_roomBuses = std::make_unique<RoomBus[]>( size_t( kRoomBuses + kRetireBuses ) );
         for ( int k = 0; k < kRoomBuses + kRetireBuses; k++ )
@@ -549,6 +559,7 @@ namespace pbs
             }
         }
         m_roomBuses.reset();
+        if ( m_context ) m_earlyBus.Shutdown();
         m_regions = nullptr;
         m_regionCount = 0;
         m_regionTables.clear();
@@ -888,7 +899,7 @@ namespace pbs
         if ( !m_initialised ) return;
         // Round 14: a setting that isn't finite (a cvar set to "nan" reads as NaN) keeps its last
         // value; it reached every voice's gain and the reverbs, and the output stayed silenced.
-        static_assert( sizeof( EngineSettings ) == 72 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
+        static_assert( sizeof( EngineSettings ) == 76 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
         EngineSettings settings = requested;
         const EngineSettings& last = m_gameSettings;
         auto keep = []( float& f, float previous ) { if ( !std::isfinite( f ) ) f = previous; };
@@ -909,6 +920,7 @@ namespace pbs
         keep( settings.wind, last.wind );
         keep( settings.bodyBlock, last.bodyBlock );
         keep( settings.otherRooms, last.otherRooms );
+        keep( settings.earlyLevel, last.earlyLevel );
         m_gameSettings = settings;
         Command c;
         c.type = CommandType::Settings;
@@ -1177,6 +1189,9 @@ namespace pbs
                 v.appliedOwnSend = -1.0f;
                 v.appliedNearSend = 0.0f;
                 v.nearRegion = -1;
+                v.early.Start();
+                v.earlyUsed = false;
+                v.earlyTail = 0;
                 if ( v.wayDirect ) iplDirectEffectReset( v.wayDirect );
                 if ( v.wayBinaural ) iplBinauralEffectReset( v.wayBinaural );
                 v.delaySamples = 0;
@@ -1443,6 +1458,8 @@ namespace pbs
                 }
             }
         }
+        m_earlyNow = mapped && m_occlusion && m_settings.earlyLevel > 0.0f;
+        m_earlyBus.Begin();
         m_lastBlockRegion = m_blockRegion;
         m_listenerRegionShared.store( listenerRegion, std::memory_order_relaxed );
         for ( auto& v : m_voices )
@@ -1488,7 +1505,11 @@ namespace pbs
             if ( int( m_meterCopy[ 0 ].size() ) < block ) { m_meterCopy[ 0 ].resize( size_t( block ) ); m_meterCopy[ 1 ].resize( size_t( block ) ); }
             std::copy( left, left + block, m_meterCopy[ 0 ].begin() );
             std::copy( right, right + block, m_meterCopy[ 1 ].begin() );
-            if ( mapped ) RenderRoomBuses( left, right );
+            if ( mapped )
+            {
+                RenderRoomBuses( left, right );
+                m_earlyBus.Render( m_listener, m_settings.hrtf, m_listenerInWater ? 0.35f : 1.0f, left, right );
+            }
             else m_roomBusesShared.store( 0, std::memory_order_relaxed );
             if ( reverb )
             {
@@ -1609,6 +1630,8 @@ namespace pbs
             if ( !std::isfinite( b.appliedGain ) ) b.appliedGain = -1.0f;
             if ( !std::isfinite( b.retireGain ) ) b.retireGain = 0.0f;
         }
+        m_earlyBus.Reset();
+        for ( auto& v : m_voices ) v->early.Start();
         m_ringShelfState[ 0 ] = m_ringShelfState[ 1 ] = 0.0f;
         for ( float& w : m_windState ) w = 0.0f;
         for ( auto& m : m_meter )
@@ -1990,6 +2013,29 @@ namespace pbs
             }
         }
 
+        // The first bounces off the walls (beta10, acoustics/early_reflections.h), each from its own
+        // side and as much later as its way is longer. The voice keeps its last moments from its start,
+        // so a bounce the occlusion thread finds a few ms into a shot still has the shot's crack.
+        float earlyHeard = 0.0f;
+        const bool bounces = m_earlyNow && v.params.level > 0 && !( flags & ( SOUND_DRYMIX | SOUND_OMNI ) );
+        if ( bounces || v.earlyUsed )
+        {
+            early::Paths paths;
+            const bool have = bounces && m_occlusion->EarlyFor( v.slot, v.generation, paths );
+            EarlyVoice::Block b;
+            b.in = in;
+            b.source = v.position;
+            b.listener = m_listener.position;
+            b.straight = metres;
+            b.level = v.params.level;
+            b.distance = &m_settings.distance;
+            const float send = std::max( 0.0f, v.params.reverbSend ) * mediumGain * ( m_listenerInWater ? 0.15f : 1.0f ) * m_settings.earlyLevel * m_roomLevel;
+            b.gain = v.volume * v.fadeGain * send;
+            b.air = m_settings.airAbsorption;
+            earlyHeard = std::sqrt( v.early.Process( b, have ? &paths : nullptr, m_earlyBus ) ) * send;
+            v.earlyUsed = true;
+        }
+
         // Pathing: the blocked part of the sound (1 - occlusion) also arrives around the obstacle,
         // along the shortest baked path, from the direction it arrives from. Its loudness over
         // the path's length comes from the same distance model (a callback in the simulation).
@@ -2230,8 +2276,9 @@ namespace pbs
         }
         if ( m_heardNow )
         {
-            const float dry = amp[ 1 ] * mediumGain;
-            m_heardNow[ v.slot ].gain.store( std::sqrt( dry * dry + reverbHeard * reverbHeard ), std::memory_order_relaxed );
+            // Once the sound itself has ended, only its last bounces are left.
+            const float dry = v.sourceEnded ? 0.0f : amp[ 1 ] * mediumGain, ringing = v.sourceEnded ? 0.0f : reverbHeard;
+            m_heardNow[ v.slot ].gain.store( std::sqrt( dry * dry + ringing * ringing + earlyHeard * earlyHeard ), std::memory_order_relaxed );
             m_heardNow[ v.slot ].generation.store( v.generation, std::memory_order_release );
         }
         // Our three-band tone (gain and two shelves, as the way render had); flat needs no design.
@@ -2415,7 +2462,12 @@ namespace pbs
             if ( --v.fadeFlush <= 0 ) ReleaseVoice( v );
             return;
         }
-        if ( v.sourceEnded && --v.tailBlocks <= 0 ) ReleaseVoice( v );
+        // One that ended by itself stays until its last bounce off the walls has been heard.
+        if ( v.sourceEnded )
+        {
+            v.earlyTail++;
+            if ( --v.tailBlocks <= 0 && ( !v.earlyUsed || v.earlyTail > v.early.TailBlocks() ) ) ReleaseVoice( v );
+        }
     }
 
     Engine::RoomBus* Engine::RoomBusFor( int region )

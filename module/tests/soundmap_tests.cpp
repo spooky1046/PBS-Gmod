@@ -2806,6 +2806,7 @@ namespace
 #include "handover_tests.h"        // round 13 (the game thread when a bake or a file becomes the map in use)
 #include "ultra_tests.h"           // round 13 (Ultra: adaptive cube sizes)
 #include "walk_tests.h"            // beta9 (walks through doorways, as heard)
+#include "early_tests.h"           // beta10 (the first bounce off the walls)
 
 int main( int argc, char** argv )
 {
@@ -2909,6 +2910,14 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "early": only the first bounces off the walls.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "early" )
+    {
+        earlytests::TestSurfaces();
+        earlytests::TestEarlyInEngine();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {
@@ -2962,6 +2971,8 @@ int main( int argc, char** argv )
     TestDirections();
     walks::TestDoorwayWalk();
     walks::TestGiveWay();
+    earlytests::TestSurfaces();
+    earlytests::TestEarlyInEngine();
     TestDeafness();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );

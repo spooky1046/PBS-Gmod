@@ -23,6 +23,7 @@
 #include "../engine/types.h"
 #include "../geometry/world.h"
 #include "../soundmap/propagation.h"
+#include "early_reflections.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -61,6 +62,8 @@ namespace pbs
         // Corner search effort: 0 normal (hold a found corner, brush edges, chains up to 3),
         // 1 thorough (bigger candidate budgets and chains up to 5).
         int cornerSearch = 0;
+        // The first bounce off the walls (early_reflections.h), with a sound map: EarlyMode.
+        int early = EARLY_OFF;
     };
 
     struct DirectPath
@@ -86,6 +89,9 @@ namespace pbs
         uint64_t updates = 0;            // per-sound results computed
         double lastPassMs = 0.0;         // time of the last pass over all sounds
         double maxPassMs = 0.0;
+        double earlyMs = 0.0;            // ... of which the first bounces (early_reflections.h)
+        int earlySurfaces = 0;           // flat surfaces round the listener
+        int earlyPaths = 0;              // bounces reaching you now, all sounds together
         int activeSources = 0;
         int objects = 0;
     };
@@ -143,6 +149,10 @@ namespace pbs
         void SetDoorOpen( int door, float open );   // the door's index in the sound map, 0 shut .. 1 open
         // Audio thread, lock-free: the latest for a voice (false: none yet, or no sound map).
         bool PropagationFor( uint32_t slot, uint16_t generation, soundmap::Propagation& out ) const;
+        // Audio thread, lock-free: a voice's first bounces off the walls (false: none worked out yet).
+        bool EarlyFor( uint32_t slot, uint16_t generation, early::Paths& out ) const;
+        // The bounces between two places now (tests, pbs_why); any thread.
+        early::Paths ComputeEarly( Vec3 listener, Vec3 source ) const;
         int ListenerRegion() const { return m_listenerRegion.load( std::memory_order_relaxed ); }
 
         OcclusionStats Stats() const;
@@ -261,6 +271,15 @@ namespace pbs
             soundmap::Propagation data;
         };
         std::unique_ptr<PropagationSlot[]> m_propagation;
+        struct EarlySlot
+        {
+            std::atomic<uint32_t> sequence{ 0 };
+            uint16_t generation = 0;
+            early::Paths data;
+        };
+        std::unique_ptr<EarlySlot[]> m_early;
+        std::atomic<double> m_earlyMs{ 0.0 };
+        std::atomic<int> m_earlySurfaces{ 0 }, m_earlyPaths{ 0 };
         std::atomic<int> m_listenerRegion{ -1 };
     };
 

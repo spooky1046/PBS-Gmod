@@ -37,7 +37,7 @@ plan first.
 
 | # | What | Background | Where it would go |
 |---|---|---|---|
-| 3.1 | **Early reflections on baked maps**: the first bounces off nearby walls from their real direction, as a setting (Off, Near sounds, All). | Planned in `docs/ROUND11_PLAN.md` stages 6 and 8 and in `docs/PBS2_PLAN.md` milestone 8; not built. On baked maps the room reverb has no early slap. | Rays from the listener on the occlusion worker; a few taps per voice in the engine; a new option in `cl_settings.lua`. |
+| 3.1 | **Early reflections on baked maps**: built for beta10 (`pbs_early`: Off, Near sounds, All), to be heard in the game. | Planned since round 11. How loud it should be is the owner's to say (`pbs_early_level`). | `acoustics/early_reflections.h`, "Slap off nearby walls" in `cl_settings.lua`. |
 | 3.2 | **Max preset** that turns everything up, with each preset's cost shown after `pbs_benchmark`. | Planned in `docs/ROUND11_PLAN.md` stage 8; the owner allowed a new top preset (round 8, Q22). Presets today: Light, Balanced, Detailed. | `PRESETS` in `cl_settings.lua`; `cl_benchmark.lua`. |
 | 3.3 | **A/B key picker** in the menu: built (`pbs_ab_key`), to be tried in the game. | The owner asked for a key you can turn on in the menu (2026-10-11). | Quick tab in `cl_settings.lua`. |
 | 3.4 | Audio settings from the first plan: limiter ceiling, output device, buffer size. | `IMPLEMENTATION_PLAN.md` A17; only the volume and HRTF switches exist. | `engine/limiter.h`, `cl_engine.lua`, `cl_settings.lua`. |

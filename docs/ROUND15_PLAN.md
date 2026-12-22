@@ -1,7 +1,8 @@
 # Round 15 plan: the big overhaul (sound physics, baking, mod compatibility)
 
-Section 1 is already built. Nothing in sections 2 to 4 is built yet: I need your OK first. The
-questions are in section 6.
+**Approved on 2026-12-22** ("yes start"), with the recommended answers to questions 2 and 3, and no
+game tests for now. Questions 4 to 7 are still open. Built so far: section 1, and P1 (offline
+tests only).
 
 **[V]** = verified: measured, or read in the code. **[H]** = a guess I still have to prove.
 

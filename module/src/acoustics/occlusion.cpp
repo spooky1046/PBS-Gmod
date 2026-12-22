@@ -130,7 +130,7 @@ namespace pbs
     }
 
     Occlusion::Occlusion( int slots ) : m_inputs( size_t( slots ) ), m_slots( size_t( slots ) ), m_pattern( SamplePattern() ), m_bendCache( size_t( slots ) ),
-        m_propagation( std::make_unique<PropagationSlot[]>( size_t( slots ) ) ) {}
+        m_propagation( std::make_unique<PropagationSlot[]>( size_t( slots ) ) ), m_early( std::make_unique<EarlySlot[]>( size_t( slots ) ) ) {}
 
     void Occlusion::SetSoundMap( std::shared_ptr<const soundmap::SoundMap> map, std::shared_ptr<const soundmap::Propagator> built )
     {
@@ -165,6 +165,35 @@ namespace pbs
             return true;
         }
         return false;
+    }
+
+    bool Occlusion::EarlyFor( uint32_t slot, uint16_t generation, early::Paths& out ) const
+    {
+        if ( slot >= m_slots.size() ) return false;
+        const EarlySlot& es = m_early[ slot ];
+        for ( int attempt = 0; attempt < 3; attempt++ )
+        {
+            const uint32_t before = es.sequence.load( std::memory_order_acquire );
+            if ( before & 1u ) continue;   // being written
+            const uint16_t g = es.generation;
+            const early::Paths copy = es.data;
+            std::atomic_thread_fence( std::memory_order_acquire );
+            if ( es.sequence.load( std::memory_order_relaxed ) != before ) continue;
+            if ( g != generation || copy.count < 0 || copy.count > early::kMaxPaths ) return false;
+            out = copy;
+            return true;
+        }
+        return false;
+    }
+
+    early::Paths Occlusion::ComputeEarly( Vec3 listener, Vec3 source ) const
+    {
+        const Snapshot s = Take();
+        if ( !s.world || !s.materials ) return {};
+        std::vector<early::Surface> surfaces;
+        for ( int turn = 0; turn < early::kTurns; turn++ ) early::FindSurfaces( *s.world, *s.materials, listener, surfaces, turn );
+        return early::Reflect( *s.world, *s.materials, surfaces, listener, OutOfSolid( *s.world, listener, source ),
+            [ & ]( Vec3 a, Vec3 b ) { return Visibility( s, a, b ) > 0.5f; } );
     }
 
     float EdgeLossDb( float excessMetres, float hz )
@@ -964,6 +993,9 @@ namespace pbs
         st.updates = m_updates.load();
         st.lastPassMs = m_lastPassMs.load();
         st.maxPassMs = m_maxPassMs.load();
+        st.earlyMs = m_earlyMs.load();
+        st.earlySurfaces = m_earlySurfaces.load();
+        st.earlyPaths = m_earlyPaths.load();
         st.activeSources = m_active.load();
         return st;
     }
@@ -982,6 +1014,14 @@ namespace pbs
         Vec3 nearFrom{ 1e9f, 1e9f, 1e9f };
         auto nearTime = std::chrono::steady_clock::now();
         uint64_t pass = 0;
+        // The first bounces: the surfaces round the listener, and each sound's last result.
+        std::vector<early::Surface> surfaces;
+        const geo::World* surfacesWorld = nullptr;
+        int surfacesTurn = 0;
+        Vec3 surfacesFrom{ 1e9f, 1e9f, 1e9f };
+        auto surfacesTime = std::chrono::steady_clock::now();
+        struct EarlyHold { uint16_t generation = 0; int count = 0; };
+        std::vector<EarlyHold> earlyHold( m_bendCache.size() );
         std::vector<size_t> order, late;     // a pass's sounds in turn; those started during it
         std::vector<bool> done;
         for ( ;; )
@@ -1027,8 +1067,51 @@ namespace pbs
                 nearFrom = listener;
                 nearTime = t0;
             }
+            // The surfaces that can mirror a sound to the listener: again when they moved 32 units or
+            // after a quarter second (doors, a car driving past don't count: only the map's own).
+            const bool early = s.settings.early != EARLY_OFF && propagator && s.materials;
+            double earlyMs = 0.0;
+            if ( !early || surfacesWorld != s.world.get() ) { surfaces.clear(); surfacesWorld = nullptr; }
+            if ( early && ( !surfacesWorld || Length( listener - surfacesFrom ) > 32.0f || t0 - surfacesTime > std::chrono::milliseconds( 250 ) ) )
+            {
+                const auto e0 = std::chrono::steady_clock::now();
+                // A new map, or somewhere else at once (a teleport): every direction now.
+                const bool all = !surfacesWorld || Length( listener - surfacesFrom ) > 400.0f;
+                for ( int k = 0; k < ( all ? early::kTurns : 1 ); k++ ) early::FindSurfaces( *s.world, *s.materials, listener, surfaces, surfacesTurn++ );
+                surfacesWorld = s.world.get();
+                surfacesFrom = listener;
+                surfacesTime = t0;
+                earlyMs += std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - e0 ).count();
+            }
+            m_earlySurfaces = int( surfaces.size() );
+            // A sound's first bounces, when it starts and then ten times a second (every fourth pass);
+            // the audio thread follows both ends in between.
+            auto bounces = [ & ]( size_t i )
+            {
+                const SourceInput& in = inputs[ i ];
+                EarlyHold& held = earlyHold[ i ];
+                const bool fresh = held.generation != in.generation;
+                if ( !fresh && ( !early ? held.count == 0 : ( pass + i ) % 4 != 0 ) ) return;
+                early::Paths paths;
+                if ( early && ( s.settings.early == EARLY_ALL || Length( in.position - listener ) <= early::kNearSounds ) )
+                {
+                    const auto e0 = std::chrono::steady_clock::now();
+                    paths = early::Reflect( *s.world, *s.materials, surfaces, listener, OutOfSolid( *s.world, listener, in.position ),
+                        [ & ]( Vec3 a, Vec3 b ) { return Visibility( s, a, b ) > 0.5f; } );
+                    earlyMs += std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - e0 ).count();
+                }
+                held = { in.generation, paths.count };
+                EarlySlot& es = m_early[ i ];
+                const uint32_t sequence = es.sequence.load( std::memory_order_relaxed );
+                es.sequence.store( sequence + 1, std::memory_order_relaxed );
+                std::atomic_thread_fence( std::memory_order_release );
+                es.generation = in.generation;
+                es.data = paths;
+                es.sequence.store( sequence + 2, std::memory_order_release );
+            };
             auto run = [ & ]( size_t i )
             {
+                bounces( i );   // first: a shot's own bounce is only a few ms behind it
                 const SourceInput& in = inputs[ i ];
                 soundmap::Propagation prop;
                 SourceHold& held = sourceHold[ i ];
@@ -1107,6 +1190,13 @@ namespace pbs
             }
             const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
             m_lastPassMs = ms;
+            m_earlyMs = earlyMs;
+            {
+                int paths = 0;
+                for ( size_t i = 0; i < inputs.size(); i++ )
+                    if ( inputs[ i ].active && earlyHold[ i ].generation == inputs[ i ].generation ) paths += earlyHold[ i ].count;
+                m_earlyPaths = paths;
+            }
             if ( ms > m_maxPassMs.load() ) m_maxPassMs = ms;
             m_active = int( std::count( done.begin(), done.end(), true ) );   // a sound replaced mid-pass counts once
         }

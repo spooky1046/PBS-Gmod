@@ -72,7 +72,7 @@ known. Anything else is new.
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
 returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 325 checks.
+`pbs_soundmap_tests` 338 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -91,6 +91,7 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `corners` | Only the corner search tests (round 11). |
 | `directions` | Only the one-direction-per-sound tests (round 11). |
 | `engine` | Only the engine test that plays through a sound map. |
+| `early` | Only the first bounces off the walls (beta10). |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |
@@ -276,6 +277,8 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_ground_effect` | client | 1 | Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_muzzle` | client | 1 | Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_other_rooms` | client | 1 | Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3). | `cl_engine.lua` |
+| `pbs_early` | client | 1 | The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound. | `cl_engine.lua` |
+| `pbs_early_level` | client | 1 | How loud the first bounces off the walls are (1 = as the walls reflect them). | `cl_engine.lua` |
 | `pbs_settings_version` | client | 0 | Internal: version of the saved PBS settings. | `cl_engine.lua` |
 | `pbs_notice` | client | 1 | Say in chat when Physically Based Sound can't run. | `cl_loader.lua` |
 | `pbs_map_auto` | client | 1 | Process each map automatically when it loads. | `cl_map.lua` |

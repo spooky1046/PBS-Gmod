@@ -31,7 +31,7 @@ matter most:
    one offline scene). Nothing can replace the owner's ears here.
 2. **A real session with friends**: the friend's "no module" report, voice chat during deafness,
    a friend without the DLL, and the weakest friend PC's benchmark.
-3. **Early reflections** on baked maps and a **Max preset**: planned in round 11, not built.
+3. A **Max preset**: planned in round 11, not built. (Early reflections are built for beta10.)
 4. **An A/B key picker in the menu**: built for beta9, not tried in the game yet.
 
 See `docs/ROADMAP.md` for the plan.
@@ -114,7 +114,7 @@ See `docs/ROADMAP.md` for the plan.
 | On big maps the shot's echo cut out suddenly | 10-12, 10-27 | Done | Far echo from buildings, cliffs and the horizon (`acoustics/far_echo.h`, `pbs_far_echo`, `pbs_far_horizon`); endings fix in beta4 (recorded-echo tail gate). |
 | Many sounds "echo and then just stop" | 10-27 round 11 | Done | Beta4 endings work (tail gate, room tails), `docs/ROUND11_PLAN.md` stage 3. |
 | More ray bounces and checks for better sound, as optional quality settings | 10-27 | Done | Reverb measured with rays during the bake (`room_rays.h`, Accurate and Ultra); `pbs_reverb_rays`, `pbs_reverb_bounces` without a sound map. |
-| Early reflections (the slap off nearby walls) as a setting: off, near sounds, all | 10-28 plan, answer to round 11 | Open | Planned in `docs/ROUND11_PLAN.md` stage 6 and 8, not built. |
+| Early reflections (the slap off nearby walls) as a setting: off, near sounds, all | 10-28 plan, answer to round 11 | Built, not heard yet | beta10: `pbs_early` 0/1/2 (Near sounds by default), `pbs_early_level`. Offline tests only. |
 | Explosions indoors sounded wonky (too much echo) | 10-12 | Done | Very loud sounds feed the reverb less (`pbs_reverb_loud` 0.6). |
 
 ## 6. The sound map bake
@@ -254,4 +254,4 @@ other real-life sound effects were missing.
 - A session with friends: the "no module" friend's `pbs_status`, voice chat during deafness, a
   friend without the DLL, the weakest PC's `pbs_benchmark` file.
 - Whether to keep GWater2 (it crashes gm_boreas on the owner's AMD card, without PBS involved).
-- Whether to build the planned early reflections and Max preset next (see `docs/ROADMAP.md`).
+- Whether to build the planned Max preset next (see `docs/ROADMAP.md`).

@@ -10,6 +10,7 @@
 //  - audio thread: Render(), called by the device. No locks, no allocation, no file IO.
 //  - decoder thread: inside SoundBank.
 
+#include "../acoustics/early_reflections.h"
 #include "../acoustics/occlusion.h"
 #include "../acoustics/reflections.h"
 #include "../soundmap/propagation.h"
@@ -107,6 +108,9 @@ namespace pbs
         // through them): x0 .. x3 on top of PBS's own level, which is already 3 dB over the
         // physics (drop 9: "through a door too quiet").
         float otherRooms = 1.0f;
+        // The first bounce off the walls (acoustics/early_reflections.h; which sounds get it is the
+        // occlusion's setting): 1 as the surfaces reflect it, 0 off. It follows the reverb's strength.
+        float earlyLevel = 1.0f;
     };
 
     // Deafness after a blast (PBS 2, milestone 5; the player's numbers): after the bang itself,
@@ -407,5 +411,7 @@ namespace pbs
         std::unique_ptr<RoomBus[]> m_roomBuses;
         std::atomic<int> m_listenerRegionShared{ -1 };
         std::atomic<int> m_roomBusesShared{ 0 };
+        EarlyBus m_earlyBus;                              // the first bounces of every voice
+        bool m_earlyNow = false;                          // ... wanted, this block
     };
 }

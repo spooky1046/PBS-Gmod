@@ -33,15 +33,11 @@ local cv = {
 	horizon = CreateClientConVar( "pbs_far_horizon", "1", true, false, "Where a map is open sky to its edge, a faint echo from the land beyond, like real tree lines and hills (0 = off, 1 = natural, 2 = strong).", 0, 2 ),
 }
 
--- pbs_reverb_level 1 is 3 dB under the physical level since test drop 5 ("the echo might be
--- a bit much"); the settings window's reverb strength goes from there.
-local REVERB_TRIM = 0.7
-
 -- The saved settings' version, brought up to the latest in one go, each step in turn. Round 14:
 -- a fresh install (version 0) went only to 3 here, so the steps for 5 and 6 ran on the second
 -- launch and put back pathing and the speed of sound the player had switched off in the first.
 local version = GetConVar( "pbs_settings_version" )
-local savedVersion = version and version:GetInt() or 6
+local savedVersion = version and version:GetInt() or 7
 -- Version 3: test builds saved earlier reverb defaults (16 bounces cut the tail short); put the
 -- map and reverb settings back to their defaults once.
 if ( savedVersion < 3 ) then for _, c in pairs( cv ) do c:Revert() end end
@@ -51,7 +47,9 @@ if ( savedVersion < 4 and cv.reverbDuration:GetFloat() == 2 ) then RunConsoleCom
 if ( savedVersion < 5 ) then RunConsoleCommand( "pbs_pathing", "1" ) end
 -- Version 6: speed of sound on for far loud sounds by default (round 8, answer 20b).
 if ( savedVersion < 6 and GetConVar( "pbs_speed_of_sound" ) and GetConVar( "pbs_speed_of_sound" ):GetInt() == 0 ) then RunConsoleCommand( "pbs_speed_of_sound", "1" ) end
-if ( savedVersion < 6 ) then RunConsoleCommand( "pbs_settings_version", "6" ) end
+-- Version 7 (beta10): the Light preset keeps the new effects off.
+if ( savedVersion > 0 and savedVersion < 7 and cv.samples:GetInt() == 8 and cv.reverbRays:GetInt() == 1024 ) then RunConsoleCommand( "pbs_early", "0" ) end
+if ( savedVersion < 7 ) then RunConsoleCommand( "pbs_settings_version", "7" ) end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
 local PROP_BUDGET = 4                 -- prop models measured per frame
@@ -87,11 +85,12 @@ function Map.PushSettings()
 		floor = { math.min( 1, floor[ 1 ] * f ), math.min( 1, floor[ 2 ] * f ), math.min( 1, floor[ 3 ] * f ) },
 		bending = bending,
 		cornerSearch = cv.cornerSearch:GetInt(),
+		early = PBS.cvars.early:GetInt(),
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
 			enabled = cv.reverb:GetBool(),
-			level = cv.reverbLevel:GetFloat() * REVERB_TRIM,
+			level = cv.reverbLevel:GetFloat() * PBS.REVERB_TRIM,
 			rays = cv.reverbRays:GetInt(),
 			bounces = cv.reverbBounces:GetInt(),
 			-- Round 11: Steam Audio still simulates the whole window (its reverb time estimate needs
@@ -114,6 +113,7 @@ end
 for name, c in pairs( cv ) do
 	if ( name != "auto" ) then cvars.AddChangeCallback( c:GetName(), function() Map.PushSettings() end, "pbs_map" ) end
 end
+cvars.AddChangeCallback( "pbs_early", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_props", function() if ( Map.state.phase == "active" ) then Map.RefreshObjects() end end, "pbs_map_props" )
 
 --

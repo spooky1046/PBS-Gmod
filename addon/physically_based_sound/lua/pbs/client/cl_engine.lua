@@ -33,8 +33,15 @@ local cv = {
 	ground = CreateClientConVar( "pbs_ground_effect", "1", true, false, "Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection (0 = off, 1 = full).", 0, 1 ),
 	muzzle = CreateClientConVar( "pbs_muzzle", "1", true, false, "Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full).", 0, 1 ),
 	otherRooms = CreateClientConVar( "pbs_other_rooms", "1", true, false, "Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3).", 0, 3 ),
+	-- beta10: the first bounce off the walls (module/src/acoustics/early_reflections.h).
+	early = CreateClientConVar( "pbs_early", "1", true, false, "The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound.", 0, 2 ),
+	earlyLevel = CreateClientConVar( "pbs_early_level", "1", true, false, "How loud the first bounces off the walls are (1 = as the walls reflect them).", 0, 3 ),
 }
 PBS.cvars = cv
+
+-- pbs_reverb_level 1 is 3 dB under the physical level since test drop 5 ("the echo might be
+-- a bit much"); the settings window's reverb strength goes from there.
+PBS.REVERB_TRIM = 0.7
 
 -- Settings saved by earlier development builds held numbers that are now wrong (they were
 -- the old defaults). Put them back on "auto" once.
@@ -83,11 +90,14 @@ local function PushSettings()
 		heightBoost = cv.height:GetFloat(),
 		bodyBlock = cv.bodyBlock:GetFloat(),
 		otherRooms = cv.otherRooms:GetFloat(),
+		-- They follow the reverb's strength in the module, without its trim: they are single echoes
+		-- as loud as the wall gives them back.
+		earlyLevel = cv.early:GetInt() > 0 and cv.earlyLevel:GetFloat() / PBS.REVERB_TRIM or 0,
 	} )
 end
 
 for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms" } ) do
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms", "pbs_early", "pbs_early_level" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 
