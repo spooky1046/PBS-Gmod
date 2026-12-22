@@ -48,7 +48,7 @@ cd tools/luacheck; npm install; node check.mjs       # Lua syntax and globals ch
 ```
 
 All three must be green before you call anything done. Now: `pbs_tests` 208 checks,
-`pbs_soundmap_tests` 346 checks, luacheck 74 files, 0 errors. Two compiler warnings (C4456) are
+`pbs_soundmap_tests` 346 checks, luacheck 75 files, 0 errors. Two compiler warnings (C4456) are
 old and known. `phonon.dll` must sit next to any exe you run; the build copies it there, so
 don't copy an exe somewhere else on its own.
 

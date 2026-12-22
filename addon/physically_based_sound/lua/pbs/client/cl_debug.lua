@@ -45,6 +45,7 @@ local function Build()
 		local t = PBS.Map and PBS.Map.things
 		lines[ #lines + 1 ] = GetConVar( "pbs_objects" ):GetFloat() == 0 and "cars and props: OFF"
 			or string.format( "cars and props: %d of %d block sound, up to %.0f m away", t and t.count or 0, t and #t.list or 0, ( t and t.reach or 0 ) / 40 )
+		if ( PBS.Glide and PBS.Glide.on ) then lines[ #lines + 1 ] = string.format( "Glide: %d engines, %d sounds", PBS.Glide.Count() ) end
 		if ( stats.soundMap ) then
 			lines[ #lines + 1 ] = GetConVar( "pbs_early" ):GetInt() == 0 and "wall slaps: OFF"
 				or string.format( "wall slaps: %d bounces off %d surfaces round you, %.2f ms a pass", o.earlyPaths or 0, o.earlySurfaces or 0, o.earlyMs or 0 )

@@ -73,6 +73,8 @@ Details and where to look are in `docs/ROADMAP.md`.
   real player.
 - Built for beta10 but only tested offline: the first bounce off the walls round you; cars, props
   and contraptions blocking sound.
+- Built for beta10 with nothing but the Lua check so far: new maps baking by themselves, and Glide's
+  engines through PBS.
 - Not built yet: a Max preset.
 - Some addons are only partly covered: Nuke Pack 4 (stays vanilla), GWarheads, GMissiles and
   ActMod (not tested).

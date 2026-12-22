@@ -102,6 +102,7 @@ local OPTIONS = {
 
 	-- Compatibility.
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_epvc", kind = "check", label = "Proximity voice chat follows PBS", help = "With Enhanced Proximity Voice Chat: voices are muffled by walls, water and vehicles.", cost = "low", costText = "one wall check per talker, 5 times a second" },
+	{ tab = "compat", section = "Addons", cvar = "pbs_compat_glide", kind = "check", label = "Glide vehicle engines in 3D", help = "Glide's engines come from the car's engine, are muffled by walls and ring in rooms, like every other sound. Off: Glide plays them itself, flat.", cost = "low", costText = "up to 8 sounds per running engine" },
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_gwater2", kind = "check", label = "GWater2 water counts as water", cost = "low" },
 	{ tab = "compat", section = "Addons", cvar = "pbs_compat_mwbase", kind = "check", label = "MW Base guns", advanced = true, cost = "none" },
 	{ tab = "compat", section = "Server", cvar = "pbs_impacts", kind = "check", label = "Physics impacts as loud as they hit", server = true, cost = "none" },
