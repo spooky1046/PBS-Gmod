@@ -473,11 +473,16 @@ namespace pbs::soundmap
 
         double Since( std::chrono::steady_clock::time_point t ) { return std::chrono::duration<double>( std::chrono::steady_clock::now() - t ).count(); }
 
+        // A solid cube a clear way leads straight through along `axis`, with air on both sides that the
+        // flood reached anyway: a doorway or gap in a wall that the cubes there closed (beta9).
+        struct ClosedGap { int x, y, z, axis; };
+
         // Step 1 of a bake, and the quick count (EstimateAir): the air flooded from the seeds into
-        // g; `air` gets the packed ids of its cubes. False with `error`: "too big: ..." past maxAir,
+        // g; `closed` (optional) the gaps the cubes closed; `air` gets the packed ids of its cubes. False with `error`: "too big: ..." past maxAir,
         // "cancelled", "no air around the spawn points".
         bool FloodAir( const BakeInput& in, Grid& g, bool rescue, uint64_t maxAir, std::vector<uint32_t>& air, BakeStats& stats, std::string& error,
-                       const std::function<bool()>& cancelled, const std::function<void( float )>& report, const BakePassOptions* pass = nullptr )
+                       const std::function<bool()>& cancelled, const std::function<void( float )>& report, const BakePassOptions* pass = nullptr,
+                       std::vector<ClosedGap>* closed = nullptr )
         {
             const BakeSettings& set = in.settings;
             const float v = g.voxel;
@@ -754,7 +759,11 @@ namespace pbs::soundmap
                         const uint8_t st = g.Get( ex, ey, ez )->state[ size_t( Local( ex, ey, ez ) ) ];
                         fresh = st == kUnknown || st == kOpen;
                     }
-                    if ( !fresh ) continue;
+                    if ( !fresh )
+                    {
+                        if ( closed && ( ( w.exits >> q.dir ) & 1 ) ) closed->push_back( { q.x, q.y, q.z, q.dir / 2 } );
+                        continue;
+                    }
                     open( { q }, w.exits );
                     any = true;
                 }
@@ -906,7 +915,8 @@ namespace pbs::soundmap
             progress( "air", 0.0f );
             std::vector<uint32_t> air;
             air.reserve( 1 << 20 );
-            if ( !FloodAir( in, g, set.gapRescue, set.maxAirVoxels, air, stats, error, cancelled, [ & ]( float p ) { progress( "air", 0.25f * p ); }, passOptions ) ) return false;
+            std::vector<ClosedGap> closedGaps;
+            if ( !FloodAir( in, g, set.gapRescue, set.maxAirVoxels, air, stats, error, cancelled, [ & ]( float p ) { progress( "air", 0.25f * p ); }, passOptions, &closedGaps ) ) return false;
             stats.airVoxels = air.size();
             stats.phaseSeconds[ 0 ] = Since( t0 );
 
@@ -2080,7 +2090,7 @@ namespace pbs::soundmap
             //
             t0 = std::chrono::steady_clock::now();
             progress( "portals", 0.75f );
-            struct Face { uint32_t a, b; int x, y, z; uint8_t axis; uint16_t dist; int ap; };   // ap: the areaportal it lies on, or -1
+            struct Face { uint32_t a, b; int x, y, z; uint8_t axis; uint16_t dist; int ap; bool gap = false; };   // ap: the areaportal it lies on, or -1; gap: through a cube that closed a doorway
             std::vector<Face> faces;
             auto apOf = [ & ]( uint32_t id ) -> int
             {
@@ -2104,6 +2114,21 @@ namespace pbs::soundmap
                     int ap = apOf( id );
                     if ( ap < 0 ) ap = apOf( Grid::Pack( g.BrickIndex( x + dx, y + dy, z + dz ), l ) );
                     faces.push_back( { ra, rb, x, y, z, uint8_t( axis ), std::max( distOf( id ), b->dist[ size_t( l ) ] ), ap } );
+                }
+            }
+            // Doorways the cubes closed between two rooms the flood reached both (beta9): the way
+            // between them was silent, or led the long way round (at Fast, toska's 48-unit doorways).
+            {
+                std::unordered_set<uint64_t> seen;
+                for ( const ClosedGap& c : closedGaps )
+                {
+                    const int dx = c.axis == 0, dy = c.axis == 1, dz = c.axis == 2;
+                    Brick *ba, *bb;
+                    const int la = at( c.x - dx, c.y - dy, c.z - dz, ba ), lb = at( c.x + dx, c.y + dy, c.z + dz, bb );
+                    if ( la < 0 || lb < 0 ) continue;
+                    const uint32_t ra = ba->label[ size_t( la ) ], rb = bb->label[ size_t( lb ) ];
+                    if ( ra == rb || !seen.insert( ( uint64_t( c.axis ) << 60 ) | ( uint64_t( c.x ) << 40 ) | ( uint64_t( c.y ) << 20 ) | uint64_t( c.z ) ).second ) continue;
+                    faces.push_back( { ra, rb, c.x, c.y, c.z, uint8_t( c.axis ), 3, -1, true } );
                 }
             }
             std::sort( faces.begin(), faces.end(), []( const Face& p, const Face& q )
@@ -2149,7 +2174,15 @@ namespace pbs::soundmap
                 {
                     std::vector<std::vector<uint32_t>> raw;
                     raw.reserve( groups.size() );
-                    for ( auto& [ root, members ] : groups ) { (void)root; raw.push_back( std::move( members ) ); }
+                    for ( auto& [ root, members ] : groups )
+                    {
+                        (void)root;
+                        // A closed cube at the edge of an opening that is there anyway adds nothing.
+                        const size_t real = size_t( std::count_if( members.begin(), members.end(), [ & ]( uint32_t k ) { return !faces[ i + k ].gap; } ) );
+                        if ( real > 0 && real < members.size() ) members.erase( std::remove_if( members.begin(), members.end(), [ & ]( uint32_t k ) { return faces[ i + k ].gap; } ), members.end() );
+                        if ( real == 0 ) stats.gapDoorways++;
+                        raw.push_back( std::move( members ) );
+                    }
                     std::sort( raw.begin(), raw.end(), []( const std::vector<uint32_t>& x, const std::vector<uint32_t>& y ) { return x.size() > y.size() || ( x.size() == y.size() && x.front() < y.front() ); } );
                     for ( std::vector<uint32_t>& m : raw )
                     {
@@ -2165,11 +2198,39 @@ namespace pbs::soundmap
                     }
                     if ( set.speckFaces > 0 && patches.size() > 1 )
                     {
+                        // Not a hole in a wall, however few its faces (beta9): a doorway is two faces at
+                        // 32-unit cubes, a vent one, and they were lost to the same rooms' other opening.
+                        // A hole has something solid close by on all four sides in its plane.
+                        auto speck = [ & ]( const std::vector<uint32_t>& m )
+                        {
+                            if ( m.size() > size_t( set.speckFaces ) ) return false;
+                            const int axis = faces[ i + m[ 0 ] ].axis;
+                            Vec3 c;
+                            for ( uint32_t k : m )
+                            {
+                                const Face& f = faces[ i + k ];
+                                if ( f.axis != axis ) return true;   // round a corner of the air: no hole
+                                c = c + g.Center( f.x, f.y, f.z );
+                            }
+                            c = c * ( 1.0f / float( m.size() ) );
+                            // In the plane of the face, or half a cube either side (the wall may be there).
+                            const Vec3 n{ float( axis == 0 ), float( axis == 1 ), float( axis == 2 ) };
+                            for ( float t : { 0.5f, 0.0f, 1.0f } )
+                            {
+                                const Vec3 o = c + n * ( t * v );
+                                if ( in.world->InsideBlockingSolid( o ) ) continue;
+                                bool closed = true;
+                                for ( int d = 0; d < 6 && closed; d++ )
+                                    if ( d / 2 != axis ) closed = in.world->FirstHit( o, o + Vec3{ float( kFace[ d ][ 0 ] ), float( kFace[ d ][ 1 ] ), float( kFace[ d ][ 2 ] ) } * ( 2.5f * v ) ) < 1.0f;
+                                if ( closed ) return false;
+                            }
+                            return true;
+                        };
                         size_t into = 0;
                         for ( size_t q = 0; q < patches.size(); q++ )
-                            if ( patches[ q ].size() > size_t( set.speckFaces ) ) { into = q; break; }
+                            if ( !speck( patches[ q ] ) ) { into = q; break; }
                         for ( size_t q = 0; q < patches.size(); q++ )
-                            if ( q != into && patches[ q ].size() <= size_t( set.speckFaces ) ) { extraFaces[ into ] += patches[ q ].size(); patches[ q ].clear(); }
+                            if ( q != into && speck( patches[ q ] ) ) { extraFaces[ into ] += patches[ q ].size(); patches[ q ].clear(); }
                     }
                 }
                 for ( size_t pi = 0; pi < patches.size(); pi++ )
@@ -2583,7 +2644,7 @@ namespace pbs::soundmap
             t0 = std::chrono::steady_clock::now();
             progress( "doors", 0.95f );
             out.doors = in.doors;
-            if ( !passOptions || passOptions->doors ) out.LinkDoors();
+            if ( !passOptions || passOptions->doors ) out.stats.doorways = AddDoorways( out, *in.world );
             out.stats.phaseSeconds[ 7 ] = Since( t0 );
             out.stats.seconds = Since( start );
             progress( "done", 1.0f );

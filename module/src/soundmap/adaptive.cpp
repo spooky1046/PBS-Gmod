@@ -901,6 +901,7 @@ namespace pbs::soundmap
             s.doorCuts += c.doorCuts;
             s.doorCutSeconds += c.doorCutSeconds;
             s.rescuedVoxels += c.rescuedVoxels;
+            s.gapDoorways += c.gapDoorways;
             s.pocketVoxelsLeftOut += c.pocketVoxelsLeftOut;
             s.pocketsLeftOut += c.pocketsLeftOut;
             for ( int i = 0; i < 8; i++ ) s.phaseSeconds[ i ] += c.phaseSeconds[ i ];
@@ -1122,7 +1123,7 @@ namespace pbs::soundmap
         const auto t0 = std::chrono::steady_clock::now();
         progress( "doors", 0.97f );
         out.doors = in.doors;
-        out.LinkDoors();
+        out.stats.doorways = AddDoorways( out, *in.world );
         out.stats.phaseSeconds[ 7 ] += since( t0 );
         out.stats.seconds = since( start );
         progress( "done", 1.0f );

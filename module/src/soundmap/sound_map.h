@@ -155,6 +155,9 @@ namespace pbs::soundmap
         uint32_t doorsUnlinked = 0;                 // doors that fell in no portal (reported, round 11 A6)
         uint32_t doorCuts = 0;                      // rooms cut off by shut doors (round 12, door_split.h)
         double doorCutSeconds = 0.0;                // ... how long that took (not stored)
+        // Doorways the cubes had closed (beta9, not stored): made from a door between two rooms
+        // (door_split.h AddDoorways), and from a gap a clear ray leads through.
+        uint32_t doorways = 0, gapDoorways = 0;
         // Round 12 (bake.cpp): cubes opened by the gap rescue; air left out as unreachable pockets
         // (cubes, places); the map's areaportals that became portals; ducts; indoor rooms.
         uint64_t rescuedVoxels = 0, pocketVoxelsLeftOut = 0;

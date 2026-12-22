@@ -1658,6 +1658,54 @@ namespace
         }
     }
 
+    // Doorways narrower than the cubes can see (beta9): two rooms, a 40-unit doorway at eight places
+    // against 32-unit cubes. It closed at some, and its rooms had no way between them, door open or not.
+    void TestClosedDoorways()
+    {
+        std::puts( "doorways the cubes close (beta9)" );
+        int doorWays = 0, shutWays = 0, gapWays = 0, sizes = 0, made = 0, madeGaps = 0;
+        for ( int i = 0; i < 8; i++ )
+        {
+            const float y0 = 150.0f + 4.0f * float( i );
+            for ( int kind = 0; kind < 2; kind++ )   // 0: with a door, the rooms' only way; 1: no door, and a hole high up elsewhere
+            {
+                const float wx = kind ? 376.0f : 392.0f;   // in one cube, or across two
+                Scene s( 0.1f );
+                s.Shell( { 0, 0, 0 }, { 816, 640, 160 } );
+                s.Add( { wx, 0, 0 }, { wx + 16, y0, 160 } );
+                s.Add( { wx, y0 + 40, 0 }, { wx + 16, kind ? 512.0f : 640.0f, 160 } );
+                s.Add( { wx, y0, 108 }, { wx + 16, y0 + 40, 160 } );
+                if ( kind ) { s.Add( { wx, 608, 0 }, { wx + 16, 640, 160 } ); s.Add( { wx, 512, 96 }, { wx + 16, 608, 160 } ); }   // a 96-unit opening
+                BakeSettings set;
+                set.voxel = set.maxVoxel = 32.0f;
+                std::vector<Door> doors;
+                if ( !kind ) doors.push_back( { 21, "prop_door_rotating", { 399, y0, 0 }, { 401, y0 + 40, 108 } } );
+                SoundMap m;
+                if ( !s.Bake( m, { { 200, 200, 64 }, { 600, 200, 64 } }, doors, set ) ) { Check( false, "bakes" ); return; }
+                const Portal* here = nullptr;
+                for ( const Portal& p : m.portals ) if ( std::fabs( p.center.x - 400 ) < 40 && std::fabs( p.center.y - ( y0 + 20 ) ) < 24 ) here = &p;
+                if ( kind )
+                {
+                    gapWays += here ? 1 : 0;
+                    madeGaps += int( m.stats.gapDoorways );
+                    continue;
+                }
+                made += int( m.stats.doorways );
+                if ( !here ) continue;
+                sizes += here->width >= 90.0f && here->width <= 128.0f && here->height >= 30.0f && here->height <= 64.0f ? 1 : 0;
+                Propagator open( m ), shut( m );
+                shut.SetDoorOpen( 0, 0.0f );
+                const Vec3 L{ 200, 200, 64 }, S{ 600, 200, 64 };
+                const Heard a = Hear( m, L, S, &open ), b = Hear( m, L, S, &shut );
+                doorWays += a.total[ 1 ] > -60.0 ? 1 : 0;
+                shutWays += a.total[ 1 ] - b.total[ 1 ] >= 15.0 ? 1 : 0;
+            }
+        }
+        Check( doorWays == 8 && made > 0, Fmt( "a 40-unit doorway with a door leads through wherever the cubes fall (%d of 8, %d of them made from the door)", doorWays, made ) );
+        Check( shutWays == 8 && sizes == 8, Fmt( "  ... at about its size (%d), and its door shuts it (%d)", sizes, shutWays ) );
+        Check( gapWays == 8 && madeGaps > 0, Fmt( "one without a door, between rooms that also meet elsewhere, does too (%d of 8, %d of them through closed cubes)", gapWays, madeGaps ) );
+    }
+
     // A door that seals a room off leaves a small piece of it beyond the door (a strip of corridor an
     // elevator's car took in, toska): the piece goes to the room beside it, and the door still cuts.
     void TestDoorGiveAway()
@@ -2664,6 +2712,7 @@ int main( int argc, char** argv )
         TestBakeScenes();
         TestDoorLinking();
         TestDoorGiveAway();
+        TestClosedDoorways();
         TestBigDoors();
         TestSkybox();
         TestBakeLadder();
@@ -2735,6 +2784,7 @@ int main( int argc, char** argv )
     TestBakeScenes();
     TestDoorLinking();
     TestDoorGiveAway();
+    TestClosedDoorways();
     TestBigDoors();
     TestSkybox();
     TestBakeLadder();

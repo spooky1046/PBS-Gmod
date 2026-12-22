@@ -1385,9 +1385,9 @@ namespace ultra
             allVoxels > 0.0 ? outdoorVoxels / allVoxels : 0.0, seconds, double( peakBake ) / 1e6, double( peakLoaded ) / 1e6, double( peakStart ) / 1e6,
             double( m.MemoryBytes() ) / 1e6, double( packed.size() ) / 1024.0, unpacked ? "" : ( " (UNPACK FAILED: " + error + ")" ).c_str() );
         std::printf( "  grid %d x %d x %d cubes (%.2g);", m.nx, m.ny, m.nz, double( m.nx ) * m.ny * m.nz );
-        std::printf( " phases %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.2f s; %u door cuts, %u areaportals, %u ducts, %u indoor rooms, %llu rescued cubes\n", m.stats.phaseSeconds[ 0 ],
+        std::printf( " phases %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.2f s; %u door cuts, %u areaportals, %u ducts, %u indoor rooms, %llu rescued cubes; doorways the cubes closed: %u from doors, %u from gaps\n", m.stats.phaseSeconds[ 0 ],
             m.stats.phaseSeconds[ 1 ], m.stats.phaseSeconds[ 2 ], m.stats.phaseSeconds[ 3 ], m.stats.phaseSeconds[ 4 ], m.stats.phaseSeconds[ 5 ], m.stats.phaseSeconds[ 6 ],
-            m.stats.phaseSeconds[ 7 ], m.stats.doorCuts, m.stats.areaportals, m.stats.ducts, m.stats.indoorRooms, (unsigned long long)m.stats.rescuedVoxels );
+            m.stats.phaseSeconds[ 7 ], m.stats.doorCuts, m.stats.areaportals, m.stats.ducts, m.stats.indoorRooms, (unsigned long long)m.stats.rescuedVoxels, m.stats.doorways, m.stats.gapDoorways );
         if ( shown > 0.0 )
         {
             const double off = shown / double( std::max<uint64_t>( 1, peakBake ) ) - 1.0;

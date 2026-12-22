@@ -23,6 +23,7 @@
 // as the share of it its shut leaves cover (one leaf of a double door open: half open).
 
 #include "sound_map.h"
+#include "../geometry/world.h"
 
 #include <atomic>
 #include <cstdint>
@@ -78,4 +79,12 @@ namespace pbs::soundmap
     // 65000 in all). Each cut is added to `cuts`.
     DoorSplitResult SplitRoomsAtDoors( const DoorSplitGrid& grid, const std::vector<Door>& doors, const DoorSplitSettings& settings,
                                        uint32_t rooms, std::vector<DoorCut>& cuts, const std::atomic<bool>* cancel );
+
+    // Links the map's doors (SoundMap::LinkDoors), and gives each door that found no doorway, though
+    // it stands between two rooms, one of its own: its opening was too narrow for the cubes (a
+    // 48-unit door at 32-unit cubes closes one time in four), so the rooms had no way between them and
+    // the open door stayed shut to the ear. The opening is the door's box where rays through it find
+    // the way clear; where the cubes found an opening just beside the door, that one moves to it (beta9).
+    // map.doors must be set. Returns how many doors it helped; bake only.
+    uint32_t AddDoorways( SoundMap& map, const geo::World& world );
 }

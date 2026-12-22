@@ -575,6 +575,152 @@ namespace pbs::soundmap
         return result;
     }
 
+    uint32_t AddDoorways( SoundMap& map, const geo::World& world )
+    {
+        map.LinkDoors();
+        const float v = map.voxel;
+        if ( map.doors.empty() || map.regions.empty() || v <= 0.0f ) return 0;
+        std::vector<char> linked( map.doors.size(), 0 );
+        for ( const Portal& p : map.portals ) for ( int d : p.doors ) if ( d >= 0 && size_t( d ) < linked.size() ) linked[ size_t( d ) ] = 1;
+        const std::vector<int> axes = DoorLeafAxes( map.doors );
+
+        std::vector<Vec3> lo( map.doors.size() ), hi( map.doors.size() );
+        std::vector<int> leaves;
+        for ( size_t d = 0; d < map.doors.size(); d++ )
+        {
+            lo[ d ] = map.doors[ d ].mins;
+            hi[ d ] = map.doors[ d ].maxs;
+            if ( axes[ d ] >= 0 ) leaves.push_back( int( d ) );
+        }
+        uint32_t made = 0;
+        std::unordered_set<int> taken;   // openings given to a door here: not the next one's
+        for ( const std::vector<int>& group : Groups( lo, hi, leaves, std::min( 16.0f, 0.5f * v ) ) )
+        {
+            bool has = false;
+            for ( int d : group ) has = has || linked[ size_t( d ) ];
+            if ( has ) continue;
+            const int axis = axes[ size_t( group[ 0 ] ) ];
+            DoorCut cut;
+            cut.axis = axis;
+            cut.mins = { 1e30f, 1e30f, 1e30f };
+            cut.maxs = { -1e30f, -1e30f, -1e30f };
+            bool flat = true;
+            for ( int d : group )
+            {
+                flat = flat && axes[ size_t( d ) ] == axis;
+                cut.doors.push_back( d );
+                cut.mins = { std::min( cut.mins.x, lo[ size_t( d ) ].x ), std::min( cut.mins.y, lo[ size_t( d ) ].y ), std::min( cut.mins.z, lo[ size_t( d ) ].z ) };
+                cut.maxs = { std::max( cut.maxs.x, hi[ size_t( d ) ].x ), std::max( cut.maxs.y, hi[ size_t( d ) ].y ), std::max( cut.maxs.z, hi[ size_t( d ) ].z ) };
+            }
+            if ( !flat ) continue;   // leaves across each other: no one opening
+            const int ku = ( axis + 1 ) % 3, kv = ( axis + 2 ) % 3;
+            const Vec3 size = cut.maxs - cut.mins, mid = ( cut.maxs + cut.mins ) * 0.5f;
+            // Straight through it, at 5 x 5 places over it, outwards both ways (at most three cubes: a
+            // thick wall): the room on each side. The same one on both, when its cubes run on through
+            // the door: then the first other room behind the door, or in front of it.
+            constexpr int kAcross = 5;
+            std::unordered_map<uint64_t, int> votes;   // ( room behind, room in front )
+            for ( int iu = 0; iu < kAcross; iu++ )
+                for ( int iv = 0; iv < kAcross; iv++ )
+                {
+                    Vec3 q = mid;
+                    SetAxis( q, ku, Axis( cut.mins, ku ) + ( float( iu ) + 0.5f ) / kAcross * Axis( size, ku ) );
+                    SetAxis( q, kv, Axis( cut.mins, kv ) + ( float( iv ) + 0.5f ) / kAcross * Axis( size, kv ) );
+                    auto room = [ & ]( int side, float t, Vec3& at ) -> int
+                    {
+                        at = q;
+                        SetAxis( at, axis, Axis( mid, axis ) + ( side ? 1.0f : -1.0f ) * ( 0.5f * Axis( size, axis ) + 1.0f + t ) );
+                        const Vec3 g = at - map.origin;
+                        const int id = map.VoxelRegion( int( std::floor( g.x / v ) ), int( std::floor( g.y / v ) ), int( std::floor( g.z / v ) ) );
+                        return id > 0 && size_t( id ) <= map.regions.size() ? id - 1 : -1;
+                    };
+                    int found[ 2 ] = { -1, -1 };
+                    Vec3 end[ 2 ];
+                    for ( int side = 0; side < 2; side++ )
+                        for ( float t = 0.0f; t <= 3.0f * v && found[ side ] < 0; t += 0.5f * v ) found[ side ] = room( side, t, end[ side ] );
+                    if ( found[ 0 ] < 0 || found[ 1 ] < 0 ) continue;
+                    for ( float t = 0.5f * v; t <= 2.0f * v && found[ 0 ] == found[ 1 ]; t += 0.5f * v )
+                        for ( int side = 0; side < 2; side++ )
+                        {
+                            Vec3 at;
+                            const int r = room( side, t, at );
+                            if ( r < 0 || r == found[ side ] ) continue;
+                            found[ side ] = r;
+                            end[ side ] = at;
+                            break;
+                        }
+                    if ( found[ 0 ] == found[ 1 ] ) continue;
+                    if ( world.FirstHit( end[ 0 ], end[ 1 ] ) < 1.0f || world.FirstHit( end[ 1 ], end[ 0 ] ) < 1.0f ) continue;
+                    votes[ ( uint64_t( uint32_t( found[ 0 ] ) ) << 32 ) | uint32_t( found[ 1 ] ) ]++;
+                }
+            uint64_t best = 0;
+            int most = 0, clear = 0;
+            for ( const auto& [ key, n ] : votes )
+            {
+                clear += n;
+                if ( n > most || ( n == most && key < best ) ) { most = n; best = key; }
+            }
+            // A fifth of the door's box clear, or it covers no opening to speak of (a leaf that stands
+            // open against a wall, a board over a brick wall).
+            if ( clear * 5 < kAcross * kAcross ) continue;
+            Portal p;
+            p.a = int( best >> 32 );
+            p.b = int( best & 0xFFFFFFFFu );
+            p.center = mid;
+            SetAxis( p.normal, axis, 1.0f );
+            const float wu = Axis( size, ku ), wv = Axis( size, kv );
+            SetAxis( p.axisU, wu >= wv ? ku : kv, 1.0f );
+            SetAxis( p.axisV, wu >= wv ? kv : ku, 1.0f );
+            p.width = std::max( wu, wv );
+            p.height = std::min( wu, wv );
+            p.area = wu * wv * kMetresPerUnit * kMetresPerUnit * float( clear ) / float( kAcross * kAcross );
+            p.saddle = 0.5f * p.height;
+            // The cubes found this opening, but up to three of them beside the door, turned or cut short
+            // (an elevator's at 32-unit cubes): it is the door's, so it moves to the door.
+            int there = -1;
+            float nearest = 3.0f * v;
+            bool other = false;   // a bigger opening between the same rooms right here: the door isn't their only way
+            for ( int qi : map.regions[ size_t( p.a ) ].portals )
+            {
+                const Portal& q = map.portals[ size_t( qi ) ];
+                if ( ( q.a != p.b && q.b != p.b ) || q.doorCover > 0.0f || !q.doors.empty() || taken.count( qi ) ) continue;
+                Vec3 d = q.center - mid;
+                for ( int k = 0; k < 3; k++ ) SetAxis( d, k, std::max( 0.0f, std::fabs( Axis( d, k ) ) - 0.5f * Axis( size, k ) ) );
+                const float dist = std::sqrt( Dot( d, d ) );
+                if ( dist >= nearest ) continue;
+                if ( q.area > 2.5f * wu * wv * kMetresPerUnit * kMetresPerUnit ) { other = true; continue; }
+                nearest = dist;
+                there = qi;
+            }
+            if ( there >= 0 )
+            {
+                Portal& q = map.portals[ size_t( there ) ];
+                if ( q.a != p.a ) { std::swap( p.a, p.b ); p.normal = p.normal * -1.0f; }
+                p.areaportal = q.areaportal;
+                p.areaportalDoors = q.areaportalDoors;
+                q = p;
+                taken.insert( there );
+            }
+            else
+            {
+                if ( other ) continue;
+                const int index = int( map.portals.size() );
+                map.portals.push_back( p );
+                taken.insert( index );
+                for ( int r : { p.a, p.b } )
+                {
+                    map.regions[ size_t( r ) ].portals.push_back( index );
+                    map.regions[ size_t( r ) ].openings += p.area;
+                }
+            }
+            // Shut, its door seals it (LinkDoors marks the doorway from the cut).
+            map.doorCuts.push_back( std::move( cut ) );
+            made++;
+        }
+        if ( made ) map.LinkDoors();
+        return made;
+    }
+
     void SoundMap::LinkDoors( float coverageMin )
     {
         // A doorway that a shut door cut at this bake: how much of it the door covers (kept in the file).
@@ -638,7 +784,9 @@ namespace pbs::soundmap
         // gets two (the patch can sit up to two voxels off the door: r11 3.7, big_doors 3.2 cause 2).
         for ( int pass = 0; pass < 2; pass++ )
         {
-            const float slack = pass == 0 ? voxel : 2.0f * voxel;
+            // Ultra's 8-unit cubes: at least 32 units, a doorway's depth (beta9; toska's elevators, whose
+            // doors slide 20 units in front of the opening's narrowest place).
+            const float slack = pass == 0 ? voxel : std::max( 32.0f, 2.0f * voxel );
             for ( size_t pi = 0; pi < portals.size(); pi++ )
             {
                 const Portal& p = portals[ pi ];
