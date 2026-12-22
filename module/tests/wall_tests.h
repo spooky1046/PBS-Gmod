@@ -198,8 +198,8 @@ namespace walltests
         const Heard cornerOff = hear( you, corner, 0 ), byOff = hear( you, by, 0 ), stepOff = hear( you, step, SOUND_CONTACT );
         mode( true );
         const Heard cornerOn = hear( you, corner, 0 ), byOn = hear( you, by, 0 ), stepOn = hear( you, step, SOUND_CONTACT ), voiceOn = hear( you, step, 0 );
-        Check( cornerOn.db - cornerOff.db > 2.0 && cornerOn.db - cornerOff.db < 9.0 && side( cornerOn.dir ) < side( cornerOff.dir ) - 6.0f && std::fabs( byOn.db - byOff.db ) < 2.0,
-            Fmt( "deep in the next room: %.1f dB louder and from the wall (%.0f to %.0f degrees to the side); right behind the wall as before (%+.1f dB)", cornerOn.db - cornerOff.db, side( cornerOff.dir ), side( cornerOn.dir ), byOn.db - byOff.db ) );
+        Check( cornerOn.db - cornerOff.db > 6.0 && cornerOn.db - cornerOff.db < 15.0 && side( cornerOn.dir ) < side( cornerOff.dir ) - 6.0f && byOn.db - byOff.db > 0.0 && byOn.db - byOff.db < 6.0,
+            Fmt( "deep in the next room: %.1f dB louder and from the wall (%.0f to %.0f degrees to the side); right behind the wall %+.1f dB", cornerOn.db - cornerOff.db, side( cornerOff.dir ), side( cornerOn.dir ), byOn.db - byOff.db ) );
         rig.Use( joined, jm );
         mode( false );
         const Heard here = hear( you, { 250, 300, 2 }, SOUND_CONTACT ), jOff = hear( you, step, SOUND_CONTACT );
@@ -269,6 +269,36 @@ namespace walltests
         std::printf( "%d rooms looked at (%zu in the map): %.2f ms a look, %.2f at most; %d have a room behind a wall, %d rays reach one (%d through a hollow wall)\n",
             rooms, m.regions.size(), rooms ? sum / rooms : 0.0, most, withNeighbour, through, hollow );
         std::printf( "steps on the floor above: %d tried, %d in plain hearing\n", steps, open );
+
+        // Standing in each room: what is made on the floor (or roof) right over you, and what brings it.
+        soundmap::Propagator travel( m );
+        for ( size_t r = 0; r < m.regions.size(); r += stride )
+        {
+            const Vec3 middle = m.regions[ r ].centroid;
+            if ( m.regions[ r ].outdoor || m.RegionAt( middle ) != int( r ) || world->InsideBlockingSolid( middle ) ) continue;
+            const Vec3 you = middle + Vec3{ 0, 0, -400.0f * world->FirstHit( middle, middle + Vec3{ 0, 0, -400 } ) + 64.0f };
+            const float up = 600.0f * world->FirstHit( you, you + Vec3{ 0, 0, 600 } );
+            if ( up >= 599.0f ) continue;
+            Vec3 feet{ 0, 0, 0 };
+            for ( float d = 8.0f; d <= 72.0f && feet.z == 0.0f; d += 8.0f )
+            {
+                const Vec3 p = you + Vec3{ 0, 0, up + d + 40.0f };
+                if ( world->InsideBlockingSolid( p ) || m.RegionAt( p ) < 0 ) continue;
+                feet = p + Vec3{ 0, 0, -120.0f * world->FirstHit( p, p + Vec3{ 0, 0, -120 } ) };
+            }
+            if ( feet.z == 0.0f || m.RegionAt( feet + Vec3{ 0, 0, 40 } ) == int( r ) ) continue;
+            const DirectPath d = o.Compute( you, feet );
+            const soundmap::Propagation plain = travel.Compute( you, feet );
+            const auto t0 = std::chrono::steady_clock::now();
+            const soundmap::Propagation w = o.Travel( travel, you, feet );
+            const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+            const float straight = feet.z - you.z;
+            std::printf( "  room %zu (%.0f %.0f %.0f), feet %.0f up in room %d: %.0f %% in sight, through %.0f dB, bend %s %.0f dB over %.0f u; %d ways", r + 1, you.x, you.y, you.z, straight, w.sourceRegion + 1,
+                d.occlusion * 100.0f, 20.0 * std::log10( std::max( 1e-6f, d.transmission[ 1 ] ) ), d.bent ? "yes" : "no", d.bent ? 20.0 * std::log10( std::max( 1e-6f, d.bend[ 1 ] ) ) : 0.0, d.bent ? d.bendLength : 0.0f, w.wayCount );
+            for ( int k = 0; k < w.wayCount; k++ ) std::printf( "%s -%.0f dB over %.0f u by opening %d", k ? "," : ":", w.ways[ k ].loss[ 1 ], w.ways[ k ].length, w.ways[ k ].entry );
+            if ( plain.wayCount > 0 ) std::printf( "; without walls in the rooms -%.0f dB over %.0f u; %.1f ms", plain.ways[ 0 ].loss[ 1 ], plain.ways[ 0 ].length, ms );
+            std::printf( "\n" );
+        }
         return 0;
     }
 }

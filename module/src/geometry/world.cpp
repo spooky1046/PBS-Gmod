@@ -347,6 +347,28 @@ namespace pbs::geo
         return exit > enter;
     }
 
+    float Squareness( const ConvexSolid& solid, Vec3 a, Vec3 b, float enter, float exit )
+    {
+        const Vec3 d = b - a;
+        const float length = std::sqrt( Dot( d, d ) );
+        if ( length < 1e-6f ) return 1.0f;
+        // The face it goes in by and the one it comes out of. Starting or ending inside, that end has
+        // none; the straighter of the two counts.
+        float best = -1.0f;
+        for ( int end = 0; end < 2; end++ )
+        {
+            const float t = end == 0 ? enter : exit;
+            if ( end == 0 ? t <= 0.0f : t >= 1.0f ) continue;
+            const Vec3 p = a + d * t;
+            for ( const Plane& pl : solid.planes )
+            {
+                const float along = Dot( pl.normal, d ) / length;
+                if ( ( end == 0 ? along < 0.0f : along > 0.0f ) && std::fabs( Dot( pl.normal, p ) - pl.dist ) < 0.05f ) best = std::max( best, std::fabs( along ) );
+            }
+        }
+        return best < 0.0f ? 1.0f : std::min( 1.0f, best );
+    }
+
     bool PointInside( const ConvexSolid& solid, Vec3 p, float epsilon )
     {
         for ( const Plane& pl : solid.planes )

@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (beta13): `pbs_tests` 217 checks,
-`pbs_soundmap_tests` 368 checks.
+returns 0 only when nothing failed. In December 2026 (after beta13): `pbs_tests` 217 checks,
+`pbs_soundmap_tests` 384 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -93,7 +93,8 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `engine` | Only the engine test that plays through a sound map. |
 | `early` | Only the first bounces off the walls (beta10). |
 | `objects` | Only cars, props and contraptions that block sound (beta10). |
-| `walls` | Only walls and floors that carry sound, and sounds that touch them (beta13). |
+| `walls` | Only walls and floors that carry sound, and sounds that touch them (beta13). With a map, `walls <bsp> [voxel]`: every room's walls, and what a noise on the floor or roof right above gets through (in sight, through, round corners, by the openings). |
+| `review` | One check for each mistake the review of beta13 found: layered walls, ways that ran through a roof, terrain, two doorways, switches without a click, reverbs that give way. |
 | `walls <bsp> [voxel]` | A real map: what a look at the walls costs, and how many steps on the floors above are in plain hearing. |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
@@ -115,7 +116,7 @@ the BSP into a scratch folder first with `tools/gma.py` (section 8), and delete 
 ```powershell
 cd tools/luacheck
 npm install      # once
-node check.mjs   # 77 files, 0 errors
+node check.mjs   # 79 files, 0 errors
 ```
 
 Match the surrounding GMod Lua style (tabs, `!` and `!=` as GMod allows, spaces inside parentheses).
@@ -145,10 +146,15 @@ What the harness does (`tools/run-ingame-test.ps1`): installs the dev build, wri
 2-slot listen server on `-Map` (default `gm_construct`), samples memory every 5 s, waits for
 `<name>_done.txt` (the test quits the game itself), copies `<name>_results.txt`, `console.log`,
 `memory.csv` and `lifecycle.txt` to `reports/raw/<session>/`, and removes the config so normal play
-is untouched.
+is untouched. It puts `client.vdf`, `server.vdf` and `config.cfg` back when it is done.
+
+The game may run behind other windows: it is started with `fps_max_nofocus 0`, so it doesn't slow
+down there, and it stays silent (the player's `snd_mute_losefocus`; PBS still measures each sound's
+level). `-Minimise` minimises it once PBS runs. `memory.csv` says at each sample whether it was in
+front. Only frame times (`perf`) need it in front and nothing else running.
 
 Parameters: `-Name` (required), `-Config`, `-Map`, `-GModRoot`, `-TimeoutMinutes` (20), `-Session`,
-`-NoWorkshop`, `-ExtraArgs`, `-NoInstall` (test what is installed now), `-AfterDone kill|watch-alive|watch-exit`.
+`-NoWorkshop`, `-ExtraArgs`, `-Minimise`, `-NoInstall` (test what is installed now), `-AfterDone kill|watch-alive|watch-exit`.
 
 Tests live in `addon/physically_based_sound/lua/pbs/tests/` as `cl_<name>_test.lua` and
 `sv_<name>_test.lua`. Each runs only when its `data/pbs_test/<name>.json` exists. Workshop maps
@@ -180,8 +186,8 @@ gm_construct.
 | `maps` |  | Lists every map the game can load, with sizes. |
 | `changelevel` | `map` | Helper: switches from gm_construct to a workshop map. |
 
-**Leave the game as you found it.** Back up `garrysmod/cfg/client.vdf`,
-`garrysmod/data/pbs/bake_rates.txt` and any saved bake under `garrysmod/data/pbs/` that a test
+**Leave the game as you found it.** The harness restores the settings; back up
+`garrysmod/data/pbs/bake_rates.txt`, the installed addon and any saved bake under `garrysmod/data/pbs/` that a test
 replaces, and restore them afterwards. The owner keeps `pbs_enable 0`.
 
 Known noise: the owner's addon set prints Lua errors from other addons in every run (5 at beta8,

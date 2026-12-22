@@ -622,6 +622,38 @@ namespace pbs::soundmap
         if ( m_coarse ) AppendCoarse( out );   // Ultra (round 13)
     }
 
+    // The rooms and openings read from a file make sense: the propagator indexes portals[] with a
+    // region's list directly, so a damaged or hostile one must not reach past the arrays (round 11).
+    // Beta14: nor bring in a number that isn't one, an opening listed at a room it doesn't touch, or
+    // more openings on one duct than its table of every two of them can hold.
+    bool SoundMap::SoundRooms( std::string& error ) const
+    {
+        constexpr float kFar = 1.0e7f, kBig = 1.0e12f;
+        auto place = []( Vec3 v ) { return std::fabs( v.x ) < kFar && std::fabs( v.y ) < kFar && std::fabs( v.z ) < kFar; };   // false for NaN too
+        auto amount = []( float v ) { return v >= 0.0f && v < kBig; };
+        for ( const Portal& p : portals )
+            if ( !place( p.center ) || !place( p.normal ) || !place( p.axisU ) || !place( p.axisV ) || !amount( p.width ) || !amount( p.height ) || !amount( p.area ) || !std::isfinite( p.saddle ) )
+            {
+                error = "corrupt portal numbers";
+                return false;
+            }
+        for ( size_t i = 0; i < regions.size(); i++ )
+        {
+            const Region& g = regions[ i ];
+            if ( g.space < -1 || int64_t( g.space ) >= int64_t( regions.size() ) ) { error = "corrupt region space"; return false; }
+            bool fine = place( g.mins ) && place( g.maxs ) && place( g.centroid ) && amount( g.peak ) && amount( g.volume ) && amount( g.surface ) && amount( g.openings ) && amount( g.skyFraction ) && amount( g.meanFreePath );
+            for ( int b = 0; b < 3; b++ ) fine = fine && amount( g.absorption[ b ] ) && amount( g.reverbTime[ b ] );
+            if ( !fine ) { error = "corrupt region numbers"; return false; }
+            if ( g.duct && g.portals.size() > 512 ) { error = "corrupt duct"; return false; }
+            for ( int p : g.portals )
+            {
+                if ( p < 0 || size_t( p ) >= portals.size() ) { error = "corrupt region portal index"; return false; }
+                if ( portals[ size_t( p ) ].a != int( i ) && portals[ size_t( p ) ].b != int( i ) ) { error = "corrupt region portal list"; return false; }
+            }
+        }
+        return true;
+    }
+
     bool SoundMap::Deserialize( const std::vector<uint8_t>& in, std::string& error )
     {
         Reader r{ in };
@@ -755,14 +787,7 @@ namespace pbs::soundmap
             if ( !rr.ok || !r.ok ) { error = "corrupt portal"; return false; }
             if ( a < 0 || b < 0 || size_t( a ) >= regions.size() || size_t( b ) >= regions.size() ) { error = "corrupt portal regions"; return false; }
         }
-        // Every region's portal indices and space are in range: the propagator indexes portals[]
-        // with them directly, so a damaged or hostile file must not reach past the arrays (round 11).
-        for ( const Region& g : regions )
-        {
-            if ( g.space < -1 || int64_t( g.space ) >= int64_t( regions.size() ) ) { error = "corrupt region space"; return false; }
-            for ( int p : g.portals )
-                if ( p < 0 || size_t( p ) >= portals.size() ) { error = "corrupt region portal index"; return false; }
-        }
+        if ( !SoundRooms( error ) ) return false;
         r.Get( n );
         if ( !r.ok || n > 100000 ) { error = "corrupt doors"; return false; }
         doors.assign( n, Door{} );
@@ -890,12 +915,7 @@ namespace pbs::soundmap
             p.a = a; p.b = b; p.door = door;
             if ( a < 0 || b < 0 || size_t( a ) >= regions.size() || size_t( b ) >= regions.size() ) { error = "corrupt portal regions"; return false; }
         }
-        for ( const Region& g : regions )
-        {
-            if ( g.space < -1 || int64_t( g.space ) >= int64_t( regions.size() ) ) { error = "corrupt region space"; return false; }
-            for ( int p : g.portals )
-                if ( p < 0 || size_t( p ) >= portals.size() ) { error = "corrupt region portal index"; return false; }
-        }
+        if ( !SoundRooms( error ) ) return false;
         r.Get( n );
         if ( !r.ok || n > 100000 ) { error = "corrupt doors"; return false; }
         doors.assign( n, Door{} );

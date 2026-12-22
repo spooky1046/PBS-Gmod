@@ -281,6 +281,7 @@ namespace pbs::soundmap
         int32_t EntryAt( int bxi, int byi, int bzi ) const;
         void PutBrick( int bxi, int byi, int bzi, const uint16_t* voxels );   // reading files
         bool DeserializeV2( const std::vector<uint8_t>& in, std::string& error );
+        bool SoundRooms( std::string& error ) const;   // regions and portals just read are usable
 
         // Ultra's coarse level (round 13): the grid (shared by copies: it never changes once made) and
         // a bit per brick of this grid: the zones'.

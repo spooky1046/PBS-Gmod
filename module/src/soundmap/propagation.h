@@ -85,6 +85,7 @@ namespace pbs::soundmap
     {
         bool heard = false;
         float share[ 3 ] = { 0, 0, 0 };   // of the reverberant energy in the sound's room, per band
+        float leak[ 3 ] = { 0, 0, 0 };    // m^2 of open wall that would let as much of it into your room
         Vec3 dir;                         // where the middle of it comes from (unit, from the listener)
         float focus = 1.0f;               // 1: from one point; less: from a wide wall
         // The sound is made on the floor (or wall) between: where that is on your side, and its loss.
@@ -119,6 +120,21 @@ namespace pbs::soundmap
         WallSound wall;
     };
 
+    // The openings each way passes, from the sound to you, and where in them (Compute). The Propagator
+    // only knows rooms: whether something stands in a leg between two of them is for who has the
+    // walls to find out (Occlusion::BendLegs).
+    struct WayLegs
+    {
+        static constexpr int kMost = 14;   // maxHops + 2
+        struct Openings
+        {
+            int count = 0;
+            int portal[ kMost ];
+            Vec3 at[ kMost ];
+            uint32_t ducts = 0;            // bit k: leg k (0: from the sound, count: to you) runs along a duct
+        } ways[ 3 ];
+    };
+
     class Propagator
     {
     public:
@@ -136,7 +152,9 @@ namespace pbs::soundmap
 
         Propagation Compute( Vec3 listener, Vec3 source ) const;
         // The same with the rooms already decided (e.g. by HoldRegion); -1 looks one up.
-        Propagation Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion ) const;
+        Propagation Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs = nullptr ) const;
+        // Ways strongest first (spreading over the way's spreading length and the mid-band loss).
+        static void SortWays( Propagation& p, WayLegs* legs );
 
         // A room with hysteresis (round 11, directions.md 4.3): a point that steps into another room
         // counts there only after 2 calls in a row (50 ms at the worker's 40 Hz) or once it is a

@@ -92,8 +92,10 @@ namespace
         pbs::geo::World world;
         std::string error;
         pbs::soundmap::BakeProcessStatus status;
-        bool ok = pbs::soundmap::ReadBakeJob( jobPath, job, world, error );
-        if ( ok ) ok = pbs::soundmap::RunBakeJob( job, outPath, statusPath, error );
+        bool ok = false;
+        try { ok = pbs::soundmap::ReadBakeJob( jobPath, job, world, error ) && pbs::soundmap::RunBakeJob( job, outPath, statusPath, error ); }
+        catch ( const std::bad_alloc& ) { error = "not enough memory for this map at this quality"; }
+        catch ( const std::exception& e ) { error = e.what(); }
         if ( !ok )
         {
             pbs::soundmap::ReadBakeStatus( statusPath, status );

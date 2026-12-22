@@ -28,6 +28,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <memory>
+#include <unordered_map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -178,6 +179,9 @@ namespace pbs
 
         OcclusionStats Stats() const;
 
+        // A sound's travel through the rooms with what stands in its ways (BendLegs), worked out on
+        // the spot: for tests and the debug view.
+        soundmap::Propagation Travel( const soundmap::Propagator& rooms, Vec3 listener, Vec3 source ) const;
         // Wall crossings along a line, for tests and the debug view: material and metres.
         struct Crossing { int material; float metres; };
         std::vector<Crossing> Crossings( Vec3 a, Vec3 b ) const;
@@ -283,6 +287,24 @@ namespace pbs
         void HeldBend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, std::vector<Vec3>& held, bool& has, DirectPath& r, bool full ) const;
         float Visibility( const Snapshot& s, Vec3 a, Vec3 b ) const;      // 1 clear, 0 blocked
         void Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings ) const;
+        // The legs of ways through the rooms that meet a wall inside a room (beta14). The rooms only
+        // say that two openings lie in the same one: outdoors that is the whole outdoors, and the way
+        // from the roof to the front door went straight down through the house. Such a leg goes round
+        // what is in between, as a sound behind a corner does (Bend); where no way round is found, it
+        // is as quiet as any sound behind something in your own room (OcclusionSettings::floor).
+        // Only the map itself counts: doors have their own loss at the opening. What was found is
+        // kept by opening and place (to 16 units), as the map doesn't move.
+        struct LegBend { float loss[ 3 ] = { 0, 0, 0 }; float extra = 0.0f; Vec3 corner; bool bent = false; };   // dB, units; corner: the last before its end
+        struct LegCache
+        {
+            std::unordered_map<uint64_t, LegBend> legs;
+            std::unordered_map<int, std::vector<Vec3>> spots;   // of an opening: places in it that aren't in a wall
+            void Clear() { legs.clear(); spots.clear(); }
+        };
+        // bare: a snapshot of the map alone. near: the listener's fan (empty: made when needed).
+        // searches: how many ways round may still be looked for.
+        void BendLegs( const Snapshot& bare, const soundmap::SoundMap& map, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, const soundmap::WayLegs& legs, soundmap::Propagation& prop,
+            LegCache& cache, int& searches ) const;
         void Worker();
 
         mutable std::mutex m_mutex;          // guards everything below up to the slots
@@ -341,4 +363,15 @@ namespace pbs
 
     // Transmission through `metres` of a material, per band (mass law around its reference).
     void MaterialTransmission( const AcousticMaterial& m, float metres, float out[ 3 ] );
+    // A stretch of one material along a line, as fractions of it. square: geo::Squareness.
+    struct Layer
+    {
+        float t0, t1;
+        int material;
+        float square = 1.0f;
+    };
+    // What a wall of touching layers lets through (amplitude, per band), however they are ordered: their
+    // weights add up, as one wall's (mass law). Where two overlap, the one that blocks more counts.
+    // metres: the line's length. count > 0.
+    void LayersTransmission( const std::vector<AcousticMaterial>& materials, const Layer* layers, size_t count, float metres, float out[ 3 ] );
 }

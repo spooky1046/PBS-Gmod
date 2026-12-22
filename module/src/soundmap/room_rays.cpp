@@ -676,10 +676,18 @@ namespace pbs::soundmap
                     }
                     leaks += inside;
                 };
+                // Out of memory on a worker ends the bake, not the process.
+                std::atomic<bool> outOfMemory{ false };
+                auto guarded = [ & ]( bool worker )
+                {
+                    try { work( worker ); }
+                    catch ( const std::bad_alloc& ) { outOfMemory = true; next = spaces; }
+                };
                 std::vector<std::thread> pool;
-                for ( int k = 1; k < threads; k++ ) pool.emplace_back( work, true );
-                work( false );
+                for ( int k = 1; k < threads; k++ ) pool.emplace_back( guarded, true );
+                guarded( false );
                 for ( std::thread& t : pool ) t.join();
+                if ( outOfMemory ) throw std::bad_alloc();
                 st.startedInside = leaks.load();
             }
         }

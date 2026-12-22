@@ -2899,6 +2899,7 @@ namespace
 #include "early_tests.h"           // beta10 (the first bounce off the walls)
 #include "wall_tests.h"            // beta13 (walls and floors that carry sound)
 #include "object_tests.h"          // beta10 (cars, props and contraptions)
+#include "review_tests.h"
 
 int main( int argc, char** argv )
 {
@@ -3026,8 +3027,15 @@ int main( int argc, char** argv )
     if ( argc > 1 && std::string( argv[ 1 ] ) == "walls" )
     {
         walltests::TestLook();
-    walltests::TestOnTheFloor();
+        walltests::TestOnTheFloor();
         walltests::TestWallsInEngine();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
+    // "review": only the checks from the review of beta13.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "review" )
+    {
+        reviewtests::All();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
@@ -3093,6 +3101,7 @@ int main( int argc, char** argv )
     walltests::TestLook();
     walltests::TestOnTheFloor();
     walltests::TestWallsInEngine();
+    reviewtests::All();
     TestDeafness();
     TestTown();
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );

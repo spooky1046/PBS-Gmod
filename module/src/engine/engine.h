@@ -237,7 +237,7 @@ namespace pbs
         void SetDoorOpen( int door, float open );
         // How a sound at `source` travels to `listener` through the sound map (diagnostics,
         // pbs_why). Game thread.
-        soundmap::Propagation Travel( Vec3 listener, Vec3 source ) const { return m_propagator ? m_propagator->Compute( listener, source ) : soundmap::Propagation{}; }
+        soundmap::Propagation Travel( Vec3 listener, Vec3 source ) const { return !m_propagator ? soundmap::Propagation{} : m_occlusion ? m_occlusion->Travel( *m_propagator, listener, source ) : m_propagator->Compute( listener, source ); }
 
         // Restart the output device (after it was lost or the default device changed).
         bool RestartDevice( std::string& error );

@@ -134,6 +134,9 @@ namespace pbs::geo
     // Where a segment from a to b runs inside a convex solid: [enter, exit] as fractions 0..1.
     bool ClipSegment( const ConvexSolid& solid, Vec3 a, Vec3 b, float& enter, float& exit );
     bool PointInside( const ConvexSolid& solid, Vec3 p, float epsilon = 0.0f );
+    // How squarely a->b goes through the solid between those fractions: 1 straight through its faces,
+    // less the more slanted (the path in it times this is the wall's thickness). The same from b to a.
+    float Squareness( const ConvexSolid& solid, Vec3 a, Vec3 b, float enter, float exit );
 
     // Builds a convex solid from a triangle soup (a physics hull), planes facing outwards.
     bool SolidFromHull( const std::vector<Vec3>& triangleSoup, int surface, ConvexSolid& out );

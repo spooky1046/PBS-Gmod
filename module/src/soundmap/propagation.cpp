@@ -411,7 +411,18 @@ namespace pbs::soundmap
         return Compute( listener, source, -1, -1 );
     }
 
-    Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion ) const
+    void Propagator::SortWays( Propagation& p, WayLegs* legs )
+    {
+        auto energy = []( const Way& w ) { return std::pow( 10.0f, -w.loss[ 1 ] / 10.0f ) / std::max( 1.0f, w.spread * w.spread ); };
+        for ( int i = 1; i < p.wayCount; i++ )
+            for ( int k = i; k > 0 && energy( p.ways[ k ] ) > energy( p.ways[ k - 1 ] ); k-- )
+            {
+                std::swap( p.ways[ k ], p.ways[ k - 1 ] );
+                if ( legs ) std::swap( legs->ways[ k ], legs->ways[ k - 1 ] );
+            }
+    }
+
+    Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs ) const
     {
         Propagation out;
         const int regions = int( m_map.regions.size() );
@@ -441,6 +452,9 @@ namespace pbs::soundmap
             std::priority_queue<Item> queue;
             queue.push( { energy[ size_t( rs ) * 3 + 1 ], rs } );
             std::vector<bool> done( regionCount, false );
+            // Two doorways into the same room bring twice the energy of one.
+            struct Into { int region, portal; float best; float energy[ 3 ]; bool internal; };
+            std::vector<Into> into;
             // Through a duct (beta9) the energy isn't shared out over a room's absorption: what goes
             // in at one mouth runs along it and comes out at the next, less the duct's loss per metre
             // and per bend (as its ways). A duct's energy here is that at the opening it came in by.
@@ -472,6 +486,7 @@ namespace pbs::soundmap
                 // left alone (round 14).
                 if ( r == rl ) break;
                 if ( hops[ size_t( r ) ] >= maxHops ) continue;
+                into.clear();
                 for ( int pi : m_map.regions[ size_t( r ) ].portals )
                 {
                     const Portal& p = m_map.portals[ size_t( pi ) ];
@@ -488,13 +503,24 @@ namespace pbs::soundmap
                                           : internal ? std::min( 1.0f, p.area / m_cellAbsorption[ size_t( q ) * 3 + size_t( b ) ] ) : p.area / Absorption( q, b );
                         next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * along( r, entry[ size_t( r ) ], pi, b ) * passes( p, b ) * share;
                     }
-                    if ( next[ 1 ] > energy[ size_t( q ) * 3 + 1 ] && next[ 1 ] > 1e-8f )
-                    {
-                        for ( int b = 0; b < 3; b++ ) energy[ size_t( q ) * 3 + size_t( b ) ] = next[ b ];
-                        entry[ size_t( q ) ] = pi;
-                        hops[ size_t( q ) ] = hops[ size_t( r ) ] + 1;
-                        queue.push( { next[ 1 ], q } );
-                    }
+                    Into* same = nullptr;
+                    for ( Into& i : into )
+                        if ( i.region == q ) { same = &i; break; }
+                    if ( !same ) { into.push_back( { q, pi, next[ 1 ], { next[ 0 ], next[ 1 ], next[ 2 ] }, internal || intoDuct } ); continue; }
+                    for ( int b = 0; b < 3; b++ ) same->energy[ b ] += next[ b ];
+                    same->internal = same->internal || internal || intoDuct;
+                    if ( next[ 1 ] > same->best ) { same->best = next[ 1 ]; same->portal = pi; }
+                }
+                for ( Into& i : into )
+                {
+                    const size_t q = size_t( i.region ) * 3;
+                    // Along one hallway, or into a duct, never more than there was.
+                    if ( i.internal ) for ( int b = 0; b < 3; b++ ) i.energy[ b ] = std::min( i.energy[ b ], energy[ size_t( r ) * 3 + size_t( b ) ] );
+                    if ( i.energy[ 1 ] <= energy[ q + 1 ] || i.energy[ 1 ] <= 1e-8f ) continue;
+                    for ( int b = 0; b < 3; b++ ) energy[ q + size_t( b ) ] = i.energy[ b ];
+                    entry[ size_t( i.region ) ] = i.portal;
+                    hops[ size_t( i.region ) ] = hops[ size_t( r ) ] + 1;
+                    queue.push( { i.energy[ 1 ], i.region } );
                 }
             }
             for ( int b = 0; b < 3; b++ )
@@ -750,15 +776,17 @@ namespace pbs::soundmap
                     w.loss[ band ] += kDuctLossDbPerM[ band ] * ductUnits * kMetresPerUnit + kDuctBendDbPer90[ band ] * ductTurn / 90.0f;
                 w.spread = DuctSpread( spread.data(), int( spread.size() ) );
             }
+            if ( legs )
+            {
+                WayLegs::Openings& o = legs->ways[ out.wayCount ];
+                o = {};
+                o.count = int( std::min<size_t>( n, WayLegs::kMost ) );
+                for ( int i = 0; i < o.count; i++ ) { o.portal[ i ] = chain[ size_t( i ) ]; o.at[ i ] = x[ size_t( i ) ]; }
+                for ( int i = 0; i <= o.count; i++ ) if ( duct[ size_t( i ) ].ok ) o.ducts |= 1u << i;
+            }
             out.ways[ out.wayCount++ ] = w;
         }
-        // Strongest first (spreading over the way's spreading length and the mid-band loss).
-        std::sort( out.ways, out.ways + out.wayCount, []( const Way& a, const Way& b )
-        {
-            const float ea = std::pow( 10.0f, -a.loss[ 1 ] / 10.0f ) / std::max( 1.0f, a.spread * a.spread );
-            const float eb = std::pow( 10.0f, -b.loss[ 1 ] / 10.0f ) / std::max( 1.0f, b.spread * b.spread );
-            return ea > eb;
-        } );
+        SortWays( out, legs );
         return out;
     }
 }

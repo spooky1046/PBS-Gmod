@@ -129,7 +129,9 @@ namespace pbs
         soundmap::Propagation prop;
         bool hasProp = false;
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
-        float appliedThump = 0.0f, thumpLow = 0.0f;   // that thump's share of your room's reverb, and its low-pass
+        // Your room's reverb of what the walls give off: the thump and what comes through them, below
+        // and above 500 Hz (applied), what comes through them (eased), and the filter between the two.
+        float appliedThump[ 2 ] = {}, wallSend[ 2 ] = {}, thumpLow = 0.0f;
         float wallAmp[ 2 ][ 3 ] = {};      // the same for the walls between: the next room's ringing, and a step's thump
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
         bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
@@ -1198,7 +1200,7 @@ namespace pbs
                 v.awaitBlocks = 0;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
                 for ( auto& kind : v.wallAmp ) for ( float& a : kind ) a = 0.0f;
-                v.appliedThump = v.thumpLow = 0.0f;
+                v.appliedThump[ 0 ] = v.appliedThump[ 1 ] = v.wallSend[ 0 ] = v.wallSend[ 1 ] = v.thumpLow = 0.0f;
                 for ( Shelf& f : v.wayLow ) f.Reset();
                 for ( Shelf& f : v.wayHigh ) f.Reset();
                 v.mediumLogHz = 0.0f;
@@ -2058,20 +2060,39 @@ namespace pbs
             sendTo( RoomBusFor( m_blockRegion, 0.0f ), std::sqrt( std::max( 0.0f, ownEnergy ) ) * base, v.appliedOwnSend );
             // A step's thump out of the ceiling (plan P3) rings in your room as well: its bass only, as
             // loud as a sound of that strength in here would.
-            const float thump = m_blockRegion >= 0 && m_blockRegion < m_regionCount ? v.wallAmp[ 1 ][ 0 ] * std::sqrt( std::max( 0.0f, m_regions[ m_blockRegion ].reverberant[ 0 ] ) ) * base : 0.0f;
-            if ( thump > 1e-6f || v.appliedThump > 1e-6f )
+            float thump[ 2 ] = { m_blockRegion >= 0 && m_blockRegion < m_regionCount ? v.wallAmp[ 1 ][ 0 ] * std::sqrt( std::max( 0.0f, m_regions[ m_blockRegion ].reverberant[ 0 ] ) ) * base : 0.0f, 0.0f };
+            // And what the walls let through of the next room's ringing builds up in yours (beta14,
+            // acoustics/wall_sound.h). reverberant is 16 pi / A of your room, so its share is that over 16 pi.
+            {
+                const soundmap::WallSound& wall = v.prop.wall;
+                const bool heard = hasProp && wall.heard && m_blockRegion >= 0 && v.prop.sourceRegion != v.prop.listenerRegion && !( flags & SOUND_OMNI );
+                const float ease = 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+                for ( int k = 0; k < 2; k++ )
+                {
+                    const float e = heard ? v.prop.sourceRoomReverberant[ k ] * wall.leak[ k ] * m_regions[ m_blockRegion ].reverberant[ k ] / 50.265482f : 0.0f;
+                    const float target = std::max( 0.0f, m_settings.wallSound ) * std::sqrt( std::max( 0.0f, e ) );
+                    v.wallSend[ k ] += ( target - v.wallSend[ k ] ) * ( v.appliedGain < 0.0f ? 1.0f : ease );
+                    const float send = v.wallSend[ k ] * base;
+                    thump[ k ] = std::sqrt( thump[ k ] * thump[ k ] + send * send );
+                }
+                reverbHeard = std::sqrt( reverbHeard * reverbHeard + v.wallSend[ 1 ] * v.wallSend[ 1 ] * sendGain * sendGain * m_roomLevel * m_roomLevel );
+            }
+            if ( std::max( { thump[ 0 ], thump[ 1 ], v.appliedThump[ 0 ], v.appliedThump[ 1 ] } ) > 1e-6f )
             {
                 if ( RoomBus* bus = RoomBusFor( m_blockRegion, 0.0f ) )
                 {
-                    const float a = Shelf::Coefficient( 500.0f, m_config.sampleRate ), rise = ( thump - v.appliedThump ) / float( block );
+                    const float a = Shelf::Coefficient( 500.0f, m_config.sampleRate );
+                    const float rise[ 2 ] = { ( thump[ 0 ] - v.appliedThump[ 0 ] ) / float( block ), ( thump[ 1 ] - v.appliedThump[ 1 ] ) / float( block ) };
                     for ( int i = 0; i < block; i++ )
                     {
                         v.thumpLow += ( in[ i ] - v.thumpLow ) * a;
-                        bus->send[ size_t( i ) ] += v.thumpLow * ( v.appliedThump + rise * float( i + 1 ) );
+                        bus->send[ size_t( i ) ] += v.thumpLow * ( v.appliedThump[ 0 ] + rise[ 0 ] * float( i + 1 ) ) + ( in[ i ] - v.thumpLow ) * ( v.appliedThump[ 1 ] + rise[ 1 ] * float( i + 1 ) );
                     }
                     bus->fed = true;
+                    bus->asked += thump[ 0 ] * thump[ 0 ] + thump[ 1 ] * thump[ 1 ];
                 }
-                v.appliedThump = thump;
+                v.appliedThump[ 0 ] = thump[ 0 ];
+                v.appliedThump[ 1 ] = thump[ 1 ];
             }
             if ( nearRegion != v.nearRegion )
             {

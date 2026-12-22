@@ -43,8 +43,7 @@ namespace pbs::walls
     {
         const std::vector<Vec3>& sphere = Sphere();
         rays.assign( sphere.size(), Ray{} );
-        struct Span { float t0, t1; int surface; };
-        std::vector<Span> spans;
+        std::vector<Layer> spans;
         for ( size_t i = 0; i < sphere.size(); i++ )
         {
             Ray& ray = rays[ i ];
@@ -68,22 +67,23 @@ namespace pbs::walls
             spans.clear();
             world.TraceSolids( a, b, [ & ]( const geo::ConvexSolid& solid, float t0, float t1 )
             {
-                if ( solid.kind == geo::SolidKind::Block ) spans.push_back( { t0, t1, solid.surface } );
+                if ( solid.kind != geo::SolidKind::Block ) return;
+                const int m = solid.surface >= 0 && size_t( solid.surface ) < world.surfaceMaterial.size() ? world.surfaceMaterial[ size_t( solid.surface ) ] : 0;
+                spans.push_back( { t0, t1, m >= 0 && size_t( m ) < materials.size() ? m : 0, geo::Squareness( solid, a, b, t0, t1 ) } );
             } );
-            std::sort( spans.begin(), spans.end(), []( const Span& x, const Span& y ) { return x.t0 < y.t0; } );
+            std::sort( spans.begin(), spans.end(), []( const Layer& x, const Layer& y ) { return x.t0 < y.t0; } );
             float passes[ 3 ] = { 1.0f, 1.0f, 1.0f }, metres = 0.0f;
             int layers = 0;
             for ( size_t k = 0; k < spans.size(); )
             {
-                Span run = spans[ k++ ];
+                const size_t from = k;
+                Layer run = spans[ k++ ];
                 while ( k < spans.size() && spans[ k ].t0 <= run.t1 + 1e-3f ) { run.t1 = std::max( run.t1, spans[ k ].t1 ); k++; }
                 if ( run.t1 >= 0.999f ) break;   // too thick
-                const int m = run.surface >= 0 && size_t( run.surface ) < world.surfaceMaterial.size() ? world.surfaceMaterial[ size_t( run.surface ) ] : 0;
-                const float thick = UnitsToMetres( ( run.t1 - run.t0 ) * length );
                 float layer[ 3 ];
-                MaterialTransmission( materials[ m >= 0 && size_t( m ) < materials.size() ? size_t( m ) : 0 ], thick, layer );
+                LayersTransmission( materials, &spans[ from ], k - from, UnitsToMetres( length ), layer );
                 for ( int c = 0; c < 3; c++ ) passes[ c ] *= layer[ c ];
-                metres += thick;
+                metres += UnitsToMetres( ( run.t1 - run.t0 ) * length );
                 layers++;
                 // A little into the air behind this layer: which room is it? Less than 32 units to the
                 // next layer is the hollow inside a wall, not a room.
@@ -97,6 +97,11 @@ namespace pbs::walls
                 ray.depth = run.t1 * length - 1.0f;
                 ray.metres = metres;
                 ray.layers = layers;
+                {
+                    // The ray's share of the sphere, laid on the wall.
+                    const float away = UnitsToMetres( kReach * t );
+                    ray.area = away * away * ( 12.566371f / float( kRays ) ) / std::max( 0.1f, std::fabs( Dot( ray.normal, ray.dir ) ) );
+                }
                 for ( int c = 0; c < 3; c++ ) ray.passes[ c ] = passes[ c ];
                 break;
             }
@@ -122,13 +127,19 @@ namespace pbs::walls
         for ( const Ray& ray : rays )
         {
             if ( ray.space != sourceSpace ) continue;
-            for ( int b = 0; b < 3; b++ ) out.share[ b ] += ray.passes[ b ] * ray.passes[ b ];
+            for ( int b = 0; b < 3; b++ )
+            {
+                const float through = ray.passes[ b ] * ray.passes[ b ];
+                out.share[ b ] += through;
+                out.leak[ b ] += through * ray.area;
+            }
             const float w = ray.passes[ 1 ] * ray.passes[ 1 ];
             sum = sum + ray.dir * w;
             weight += w;
             // How far the sound is from this wall's other side.
             const float gap = Dot( ray.point - ray.normal * ray.depth - source, ray.normal );
-            if ( gap > -8.0f && gap < nearest ) { nearest = gap; under = &ray; }
+            const bool ceiling = ray.normal.z < -0.7f;   // yours: the sound is over it
+            if ( gap > -8.0f && gap < std::min( nearest, ceiling ? kTouching : kAgainst ) ) { nearest = gap; under = &ray; }
         }
         for ( float& s : out.share ) s /= float( rays.size() );
         const float length = Length( sum );

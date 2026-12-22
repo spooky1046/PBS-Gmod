@@ -14,6 +14,9 @@
 // The level: a wall passing the share t of a room's reverberant field looks, from the listener, like
 // that field seen through it. Averaged over the sphere, with the room's field E (relative to the
 // sound's own at 1 m, soundmap::Propagation::sourceRoomReverberant), that gives E * mean( t ).
+// What comes through also builds up in your room, as any sound in it: E * sum( t * area ) / A, with
+// A your room's absorption (the usual L1 - TL + 10 lg( S / A ) between two rooms). The engine feeds
+// that to your room's reverb.
 
 #include "../engine/types.h"
 #include "../geometry/world.h"
@@ -31,7 +34,8 @@ namespace pbs
         constexpr int kRays = 128;
         constexpr float kReach = 800.0f;      // units (20 m): the farthest wall that counts
         constexpr float kDeepest = 160.0f;    // units (4 m): the thickest, hollow spaces in it included
-        constexpr float kTouching = 40.0f;    // units (1 m): a sound this close to a floor is made on it
+        constexpr float kTouching = 40.0f;    // units (1 m): a sound this close over a floor is made on it
+        constexpr float kAgainst = 10.0f;     // units: ... and this close to a wall beside it (a step near a wall isn't)
 
         // What one ray round the listener met.
         struct Ray
@@ -43,6 +47,7 @@ namespace pbs
             float depth = 0.0f;                // units, through to the other side
             float metres = 0.0f;               // of it solid
             int layers = 0;                    // 2: a hollow wall
+            float area = 0.0f;                 // m^2 of the wall this ray stands for
         };
 
         // visible( a, b ): nothing in between, doors and things that move included.

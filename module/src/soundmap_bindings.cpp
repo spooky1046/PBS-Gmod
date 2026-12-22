@@ -344,7 +344,7 @@ namespace pbs
                 g_sm.step = "starting";
                 g_sm.error.clear();
             }
-            g_sm.thread = std::thread( [ job, world, path, process ]()
+            auto bake = [ job, world, path, process ]()
             {
                 // Below the game's threads: a bake must never make it stutter. Background mode also
                 // lowers its memory and disk priority, and as an "efficiency" thread (EcoQoS) Windows 11
@@ -432,6 +432,17 @@ namespace pbs
                 g_sm.error = writeError;
                 g_sm.step = "done";
                 g_sm.phase = 2;
+            };
+            g_sm.thread = std::thread( [ bake ]()
+            {
+                // An exception past a thread's end would take the game with it.
+                std::string error;
+                try { bake(); return; }
+                catch ( const std::bad_alloc& ) { error = "not enough memory for this map at this quality"; }
+                catch ( const std::exception& e ) { error = e.what(); }
+                std::lock_guard<std::mutex> lock( g_sm.mutex );
+                g_sm.error = error;
+                g_sm.phase = 3;
             } );
             LUA->PushBool( true );
             return 1;
@@ -627,7 +638,7 @@ namespace pbs
                 g_sm.estimateError.clear();
             }
             g_sm.estimateRunning = true;
-            g_sm.estimateThread = std::thread( [ job, world, path ]()
+            auto estimate = [ job, world, path ]()
             {
                 SetThreadPriority( GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN );
                 const auto t0 = std::chrono::steady_clock::now();
@@ -673,6 +684,18 @@ namespace pbs
                 g_sm.estimateError = ok ? "" : error;
                 g_sm.estimateDone = true;
                 g_sm.estimateRunning = false;
+            };
+            g_sm.estimateThread = std::thread( [ estimate ]()
+            {
+                try { estimate(); }
+                catch ( const std::exception& )
+                {
+                    std::lock_guard<std::mutex> lock( g_sm.mutex );
+                    g_sm.estimateAir = g_sm.estimateZoneAir = g_sm.estimateLoaded = 0;
+                    g_sm.estimateError = "the estimate failed";
+                    g_sm.estimateDone = true;
+                    g_sm.estimateRunning = false;
+                }
             } );
             LUA->PushBool( true );
             return 1;
