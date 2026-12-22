@@ -173,6 +173,9 @@ against the map), and loaded on later visits.
 
 1. **Air**: voxels where you can be, flood-filled from where people are; open air high above the
    ground counts as sky. Ducts through solid cubes are opened where rays follow them (gap rescue).
+   A cube is solid when a wall reaches its middle three quarters; a wall or terrain thin enough to
+   lie between two cubes marks the one it is in, and what the map's own BSP tree calls outside the
+   map is solid (`World::InSolidLeaf`), so air can't leak through or out.
    Air under a roof stays indoors (hangars, garages).
 2. **Clearance**: each voxel's distance to the nearest wall.
 3. **Rooms**: watershed from the most open points down (Haumont 2003, Turecki 2016).

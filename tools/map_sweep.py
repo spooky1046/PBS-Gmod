@@ -6,6 +6,7 @@ For each .bsp in each addon: copies it to the scratch folder, runs pbs_soundmap_
 "ultra <bsp> <level> list" for each level (fast and normal by default), adds one line to
 <out.jsonl> per map and level, and deletes the copy. Maps already in <out.jsonl> are skipped, so it
 can be stopped and started again. It waits while the game runs, and works at low priority.
+PBS_SWEEP_EXE names another build's test program (to compare two builds).
 """
 import json
 import os
@@ -17,7 +18,7 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 from gma import Stream, header, addon_file, extract  # noqa: E402
 
-EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module", "build", "RelWithDebInfo", "pbs_soundmap_tests.exe")
+EXE = os.environ.get("PBS_SWEEP_EXE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module", "build", "RelWithDebInfo", "pbs_soundmap_tests.exe")
 TIMEOUT = 900
 LOW = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 

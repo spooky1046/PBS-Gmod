@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. At 2.0.0-beta8: `pbs_tests` 207 checks, `pbs_soundmap_tests`
-304 checks.
+returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 208 checks,
+`pbs_soundmap_tests` 322 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -110,7 +110,7 @@ the BSP into a scratch folder first with `tools/gma.py` (section 8), and delete 
 ```powershell
 cd tools/luacheck
 npm install      # once
-node check.mjs   # 73 files, 0 errors at beta8
+node check.mjs   # 74 files, 0 errors
 ```
 
 Match the surrounding GMod Lua style (tabs, `!` and `!=` as GMod allows, spaces inside parentheses).

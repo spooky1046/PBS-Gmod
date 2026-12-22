@@ -1395,7 +1395,29 @@ namespace ultra
                 off * 100.0, std::fabs( off ) <= 0.25 ? "" : ": OFF BY MORE THAN A QUARTER" );
             memoryOff = std::fabs( off ) > 0.25;
         }
-        // "list": the doors not linked to a doorway (their box, the rooms on both sides, the nearest
+        // "list": the biggest rooms (beta9: is the outdoors taken for outdoors?), then
+        if ( list )
+        {
+            std::vector<const Region*> big;
+            for ( const Region& r : m.regions ) big.push_back( &r );
+            std::sort( big.begin(), big.end(), []( const Region* x, const Region* y ) { return x->voxels > y->voxels; } );
+            for ( size_t i = 0; i < std::min<size_t>( 6, big.size() ); i++ )
+                std::printf( "  big room %d: %.0f%% of the air, sky %.3f, %s%s, reverb %.2f/%.2f/%.2f s, free path %.0f m\n", int( big[ i ] - m.regions.data() ),
+                    100.0 * big[ i ]->voxels / std::max( 1.0, allVoxels ), big[ i ]->skyFraction, big[ i ]->outdoor ? "outdoor" : "not outdoor", big[ i ]->indoor ? ", roofed" : "",
+                    big[ i ]->reverbTime[ 0 ], big[ i ]->reverbTime[ 1 ], big[ i ]->reverbTime[ 2 ], big[ i ]->meanFreePath );
+            for ( size_t i = 0; i < std::min<size_t>( 6, big.size() ); i++ )
+            {
+                const Region& r = *big[ i ];
+                std::printf( "  its place %d: x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f;", int( &r - m.regions.data() ), r.mins.x, r.maxs.x, r.mins.y, r.maxs.y, r.mins.z, r.maxs.z );
+                for ( size_t k = 0; k < std::min<size_t>( 5, r.portals.size() ); k++ )
+                {
+                    const Portal& p = m.portals[ size_t( r.portals[ k ] ) ];
+                    std::printf( " to %d by %.0f x %.0f at (%.0f, %.0f, %.0f)", p.a == int( &r - m.regions.data() ) ? p.b : p.a, p.width, p.height, p.center.x, p.center.y, p.center.z );
+                }
+                std::printf( "\n" );
+            }
+        }
+        // the doors not linked to a doorway (their box, the rooms on both sides, the nearest
         // portal), then the rooms without one.
         if ( list )
         {

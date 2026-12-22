@@ -516,6 +516,36 @@ namespace pbs::geo
         return k.count( c ) != 0;
     }
 
+    bool World::InSolidLeaf( Vec3 p, int32_t from ) const
+    {
+        if ( tree.empty() ) return false;
+        int32_t at = from;
+        // The step count bounds a damaged map's loop.
+        for ( size_t steps = 0; at >= 0 && steps <= tree.size(); steps++ )
+        {
+            const TreeNode& n = tree[ size_t( at ) ];
+            at = n.children[ Dot( n.plane.normal, p ) - n.plane.dist >= 0.0f ? 0 : 1 ];
+        }
+        return at == TreeNode::kSolidLeaf;
+    }
+
+    int32_t World::TreeUnder( Vec3 lo, Vec3 hi ) const
+    {
+        if ( tree.empty() ) return TreeNode::kOpenLeaf;
+        const Vec3 c = ( lo + hi ) * 0.5f, h = ( hi - lo ) * 0.5f;
+        int32_t at = 0;
+        for ( size_t steps = 0; at >= 0 && steps <= tree.size(); steps++ )
+        {
+            const TreeNode& n = tree[ size_t( at ) ];
+            const float d = Dot( n.plane.normal, c ) - n.plane.dist;
+            const float r = h.x * std::fabs( n.plane.normal.x ) + h.y * std::fabs( n.plane.normal.y ) + h.z * std::fabs( n.plane.normal.z );
+            if ( d >= r ) at = n.children[ 0 ];
+            else if ( d < -r ) at = n.children[ 1 ];
+            else break;
+        }
+        return at;
+    }
+
     bool BuildWorld( const BuildInput& in, World& out, std::string& error )
     {
         out = World{};
@@ -573,6 +603,30 @@ namespace pbs::geo
             }
             return true;
         };
+
+        // The world's tree, from its head node on.
+        if ( const int head = bsp.models[ 0 ].headnode; head >= 0 && head < int( bsp.nodes.size() ) )
+        {
+            auto child = [ & ]( int c ) -> int32_t
+            {
+                if ( c >= 0 ) return c < int( bsp.nodes.size() ) ? c : TreeNode::kOpenLeaf;
+                const size_t leaf = size_t( -1 - c );
+                return leaf < bsp.leafs.size() && ( bsp.leafs[ leaf ].contents & CONTENTS_SOLID ) ? TreeNode::kSolidLeaf : TreeNode::kOpenLeaf;
+            };
+            out.tree.resize( bsp.nodes.size() );
+            for ( size_t i = 0; i < bsp.nodes.size(); i++ )
+            {
+                const Node& n = bsp.nodes[ i ];
+                if ( n.plane < 0 || size_t( n.plane ) >= bsp.planes.size() ) { out.tree.clear(); break; }
+                out.tree[ i ].plane = bsp.planes[ size_t( n.plane ) ];
+                out.tree[ i ].children[ 0 ] = child( n.children[ 0 ] );
+                out.tree[ i ].children[ 1 ] = child( n.children[ 1 ] );
+            }
+            if ( !out.tree.empty() && head != 0 ) std::swap( out.tree[ 0 ], out.tree[ size_t( head ) ] );
+            if ( head != 0 )
+                for ( TreeNode& t : out.tree )
+                    for ( int32_t& c : t.children ) if ( c == 0 || c == head ) c = c == 0 ? int32_t( head ) : 0;
+        }
 
         // 1. World brushes.
         if ( !addBrushes( bsp.modelBrushes[ 0 ], nullptr, out.solids, out.mesh, true ) ) { error = "cancelled"; return false; }

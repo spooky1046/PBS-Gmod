@@ -52,6 +52,7 @@ add_library(pbs_engine STATIC
     src/engine/miniaudio_impl.cpp
     src/geometry/bsp.h
     src/geometry/bsp.cpp
+    src/geometry/lzma.cpp
     src/geometry/world.h
     src/geometry/world.cpp
     src/acoustics/occlusion.h

@@ -1,4 +1,5 @@
 #include "bsp.h"
+#include "lzma.h"
 
 #include <algorithm>
 #include <cctype>
@@ -13,6 +14,8 @@ namespace pbs::geo
 {
     namespace
     {
+        constexpr size_t kMaxLump = size_t( 512 ) << 20;   // no real lump PBS reads comes near this
+
         // Bounds-checked little-endian reads from one lump.
         struct Reader
         {
@@ -194,18 +197,25 @@ namespace pbs::geo
                 const int64_t fileofs = r.Get<int32_t>( e + 8 );
                 const int64_t filelen = r.Get<int32_t>( e + 12 );
                 out.staticPropVersion = version;
-                if ( flags & 1 )
-                {
-                    out.warnings.push_back( "static props are compressed (not supported yet): props are left out" );
-                    return;
-                }
                 const int64_t start = fileofs - lump.fileOffset;   // offsets are from the start of the file
-                if ( start < 0 || filelen < 12 || !r.Has( size_t( start ), size_t( filelen ) ) )
+                // Packed (flag 1), filelen is the size it unpacks to; it ends somewhere before the lump does.
+                std::vector<uint8_t> plain;
+                const uint8_t* bytes = r.data + std::max<int64_t>( start, 0 );
+                if ( start >= 0 && ( flags & 1 ) && size_t( start ) < lump.bytes.size() )
+                {
+                    if ( !UnpackLump( bytes, lump.bytes.size() - size_t( start ), kMaxLump, plain ) || plain.size() < 12 )
+                    {
+                        out.warnings.push_back( "the compressed static props are damaged: props are left out" );
+                        return;
+                    }
+                    bytes = plain.data();
+                }
+                else if ( start < 0 || filelen < 12 || !r.Has( size_t( start ), size_t( filelen ) ) )
                 {
                     out.warnings.push_back( "static prop lump is outside the game lump" );
                     return;
                 }
-                const Reader s{ r.data + start, size_t( filelen ) };
+                const Reader s{ bytes, plain.empty() ? size_t( filelen ) : plain.size() };
                 size_t o = 0;
                 const int dictCount = s.Get<int32_t>( o ); o += 4;
                 if ( dictCount < 0 || !s.Has( o, size_t( dictCount ) * 128 + 4 ) ) return;
@@ -254,13 +264,13 @@ namespace pbs::geo
         // The outlines of the areaportal entities (ParseEntities listed them): lump 21 holds each
         // portal once per side (dareaportal_t: portal key, other area, first clip vertex, vertex
         // count, plane; 12 bytes, Source SDK 2013 bspfile.h), lump 41 the vertices. Optional: a
-        // compressed or damaged lump leaves the map without them (they only refine the bake).
+        // damaged lump leaves the map without them (they only refine the bake).
         void ParseAreaPortals( const LumpData& portalsLump, const LumpData& vertsLump, Bsp& out )
         {
             if ( out.areaPortals.empty() ) return;
-            if ( portalsLump.uncompressedSize != 0 || vertsLump.uncompressedSize != 0 || portalsLump.bytes.size() % 12 != 0 || vertsLump.bytes.size() % 12 != 0 )
+            if ( portalsLump.bytes.size() % 12 != 0 || vertsLump.bytes.size() % 12 != 0 )
             {
-                if ( !portalsLump.bytes.empty() ) out.warnings.push_back( "areaportal lumps compressed or damaged: areaportals left out" );
+                if ( !portalsLump.bytes.empty() ) out.warnings.push_back( "areaportal lumps damaged: areaportals left out" );
                 out.areaPortals.clear();
                 return;
             }
@@ -326,20 +336,31 @@ namespace pbs::geo
 
     bool ParseBsp( int version, const std::array<LumpData, kNumLumps>& lumps, Bsp& out, std::string& error )
     {
+        // A compressed map (bspzip -repack): its packed lumps unpacked first, then as any other.
+        auto packed = [ & ]( int idx ) { return idx != LUMP_GAME_LUMP && lumps[ size_t( idx ) ].uncompressedSize != 0 && !lumps[ size_t( idx ) ].bytes.empty(); };
+        if ( std::any_of( std::begin( kNeededLumps ), std::end( kNeededLumps ), packed ) || std::any_of( std::begin( kOptionalLumps ), std::end( kOptionalLumps ), packed ) )
+        {
+            std::array<LumpData, kNumLumps> plain;
+            auto take = [ & ]( int idx, bool needed ) -> bool
+            {
+                const LumpData& from = lumps[ size_t( idx ) ];
+                LumpData& to = plain[ size_t( idx ) ];
+                if ( !packed( idx ) ) { to = from; return true; }
+                to.fileOffset = from.fileOffset;
+                to.version = from.version;
+                return UnpackLump( from.bytes.data(), from.bytes.size(), kMaxLump, to.bytes ) || !needed;
+            };
+            for ( int idx : kNeededLumps )
+                if ( !take( idx, true ) ) { error = "lump " + std::to_string( idx ) + " is compressed and damaged"; return false; }
+            for ( int idx : kOptionalLumps ) take( idx, false );
+            return ParseBsp( version, plain, out, error );
+        }
         out = Bsp{};
         out.version = version;
         if ( version < 19 || version > 21 )
         {
             error = "unsupported BSP version " + std::to_string( version );
             return false;
-        }
-        for ( int idx : kNeededLumps )
-        {
-            if ( lumps[ size_t( idx ) ].uncompressedSize != 0 && idx != LUMP_GAME_LUMP )
-            {
-                error = "lump " + std::to_string( idx ) + " is compressed (LZMA), not supported yet";
-                return false;
-            }
         }
         size_t n = 0;
 

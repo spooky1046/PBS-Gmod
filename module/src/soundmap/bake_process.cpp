@@ -17,7 +17,7 @@ namespace pbs::soundmap
     namespace
     {
         constexpr char kJobMagic[ 8 ] = { 'P', 'B', 'S', 'S', 'M', 'A', 'P', '1' };
-        constexpr uint32_t kJobVersion = 1;
+        constexpr uint32_t kJobVersion = 2;   // 2: the map's tree (beta9)
         constexpr uint32_t kJobEnd = 0x21444E45;   // "END!"
 
         // The settings and the record travel as raw bytes: the job only ever goes to the baker of the
@@ -228,6 +228,7 @@ namespace pbs::soundmap
         }
         PutMesh( w, world.terrain );
         PutMesh( w, world.mesh );
+        w.PutArray( world.tree );
         w.Put( world.mins );
         w.Put( world.maxs );
         w.Put( kJobEnd );
@@ -356,6 +357,10 @@ namespace pbs::soundmap
             if ( !r.ok ) break;
         }
         if ( !r.ok || !GetMesh( r, world.terrain ) || !GetMesh( r, world.mesh ) ) { error = "the bake job is damaged (world)"; return false; }
+        r.GetArray( world.tree, 10000000 );
+        for ( const geo::TreeNode& t : world.tree )
+            for ( int32_t c : t.children )
+                if ( c < geo::TreeNode::kSolidLeaf || c >= int32_t( world.tree.size() ) ) { error = "the bake job is damaged (tree)"; return false; }
         r.Get( world.mins );
         r.Get( world.maxs );
         uint32_t end = 0;

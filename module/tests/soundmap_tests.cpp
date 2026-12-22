@@ -12,6 +12,8 @@
 #include "engine/distance.h"
 #include "acoustics/occlusion.h"
 #include "geometry/bsp.h"
+#include "geometry/lzma.h"
+#include "packed_lumps.h"
 
 #include <atomic>
 #include <random>
@@ -1658,6 +1660,121 @@ namespace
         }
     }
 
+    // Beta9: maps packed with bspzip -repack (geometry/lzma.h).
+    void TestPackedLumps()
+    {
+        std::puts( "compressed maps (beta9)" );
+        std::vector<uint8_t> plain;
+        for ( int i = 0; i < 400; i++ )
+        {
+            const float f = float( i ) * 16.0f;
+            const uint16_t w = uint16_t( i * 7 );
+            const uint8_t bytes[ 2 ] = { uint8_t( i % 5 ), uint8_t( 200 - i % 3 ) };
+            const uint8_t* p = reinterpret_cast<const uint8_t*>( &f );
+            plain.insert( plain.end(), p, p + 4 );
+            p = reinterpret_cast<const uint8_t*>( &w );
+            plain.insert( plain.end(), p, p + 2 );
+            plain.insert( plain.end(), bytes, bytes + 2 );
+        }
+        const char name[] = "concrete/concretefloor001a";
+        for ( int i = 0; i < 6; i++ ) plain.insert( plain.end(), name, name + sizeof( name ) );
+        plain.insert( plain.end(), 700, 0 );
+        std::vector<uint8_t> a, b, c;
+        const bool same = geo::UnpackLump( kPackedA, sizeof( kPackedA ), 1 << 20, a ) && a == plain && geo::UnpackLump( kPackedB, sizeof( kPackedB ), 1 << 20, b ) && b == plain;
+        Check( same, Fmt( "a packed lump unpacks to what went in, at two settings (%zu bytes from %zu and %zu)", a.size(), sizeof( kPackedA ), sizeof( kPackedB ) ) );
+        // Damaged ones: refused or wrong, never out of bounds (the ASan build runs this too).
+        std::mt19937 rng( 9 );
+        int refused = 0, cut = 0;
+        for ( int i = 0; i < 4000; i++ )
+        {
+            std::vector<uint8_t> bad( kPackedA, kPackedA + sizeof( kPackedA ) );
+            for ( int k = 0; k < 3; k++ ) bad[ rng() % bad.size() ] = uint8_t( rng() );
+            refused += geo::UnpackLump( bad.data(), bad.size(), 1 << 20, c ) ? 0 : 1;
+            cut += geo::UnpackLump( kPackedA, rng() % sizeof( kPackedA ), 1 << 20, c ) ? 1 : 0;
+        }
+        Check( refused > 0 && cut == 0 && !geo::UnpackLump( kPackedA, sizeof( kPackedA ), 100, c ), Fmt( "damaged, cut off or too big: refused, no crash (%d of 4000 damaged ones)", refused ) );
+    }
+
+    // Beta9: a thin wall, a sheet of terrain and the map's own shell hold the air wherever the cubes
+    // fall. A wall of 4 units between two cubes' middles let it straight through.
+    void TestThinWalls()
+    {
+        std::puts( "thin walls, flat terrain and gaps in the map's shell (beta9)" );
+        int apart = 0, tiltedApart = 0, under = 0, tried = 0;
+        for ( int i = 0; i < 16; i++ )
+        {
+            const float x = 380.0f + 2.0f * float( i );
+            BakeSettings set;
+            set.voxel = set.maxVoxel = 32.0f;
+            tried++;
+            {
+                Scene s;
+                s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+                s.Add( { x, 0, 0 }, { x + 4, 400, 144 } );
+                SoundMap m;
+                const bool ok = s.Bake( m, { { 200, 200, 64 }, { 600, 200, 64 } }, {}, set );
+                apart += ok && m.portals.empty() && m.RegionAt( { 200, 200, 64 } ) != m.RegionAt( { 600, 200, 64 } ) ? 1 : 0;
+            }
+            {
+                // The same wall turned a little (up to 15 degrees) round its middle.
+                Scene s;
+                s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+                const float angle = float( i ) * 0.0175f;
+                geo::ConvexSolid w = Box( { x - 120, -40, 0 }, { x + 124, 440, 144 }, 0 );
+                const Vec3 n{ std::cos( angle ), std::sin( angle ), 0 };
+                const float mid = Dot( n, Vec3{ x + 2, 200, 0 } );
+                w.planes.push_back( { n, mid + 2.0f } );
+                w.planes.push_back( { n * -1.0f, -( mid - 2.0f ) } );
+                s.world->solids.push_back( w );
+                SoundMap m;
+                const bool ok = s.Bake( m, { { 100, 200, 64 }, { 700, 200, 64 } }, {}, set );
+                tiltedApart += ok && m.portals.empty() && m.RegionAt( { 100, 200, 64 } ) != m.RegionAt( { 700, 200, 64 } ) ? 1 : 0;
+            }
+            {
+                // Terrain over a deep hollow no one can reach.
+                Scene s;
+                s.Shell( { 0, 0, -400 }, { 800, 800, 300 } );
+                const float z = -30.0f + 2.0f * float( i );
+                s.world->terrain.AddPolygon( { { 0, 0, z }, { 800, 0, z }, { 800, 800, z }, { 0, 800, z } }, 0 );
+                std::vector<Vec3> mins( s.world->terrain.triangles.size(), Vec3{ 0, 0, z } ), maxs( mins.size(), Vec3{ 800, 800, z } );
+                s.world->terrainBvh.Build( mins, maxs );
+                SoundMap m;
+                const bool ok = s.Bake( m, { { 400, 400, 150 } }, {}, set );
+                under += ok && m.RegionAt( { 400, 400, 150 } ) >= 0 && m.RegionAt( { 400, 400, -200 } ) < 0 ? 1 : 0;
+            }
+        }
+        Check( apart == tried, Fmt( "a 4-unit wall keeps two rooms apart wherever the 32-unit cubes fall (%d of %d)", apart, tried ) );
+        Check( tiltedApart == tried, Fmt( "  ... turned by up to 15 degrees too (%d of %d)", tiltedApart, tried ) );
+        Check( under == tried, Fmt( "flat terrain keeps the air out from under it at every height (%d of %d)", under, tried ) );
+
+        // A room with a hole in its shell, a big empty box round it (the map's bounds), and the map's tree
+        // saying that everything out of the room is solid.
+        auto leaky = [ & ]( bool tree, SoundMap& m )
+        {
+            Scene s;
+            s.Shell( { 0, 0, 0 }, { 400, 400, 144 } );
+            s.world->solids.pop_back();
+            s.Add( { 0, 400, 0 }, { 300, 416, 144 } );   // the last wall ends 100 units early
+            s.Shell( { -2000, -2000, -500 }, { 2400, 2400, 1500 }, 16.0f, 1 );
+            if ( tree )
+            {
+                const Vec3 n[ 6 ] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+                const float d[ 6 ] = { 0, 400, 0, 400, 0, 144 };
+                for ( int k = 0; k < 6; k++ )
+                    s.world->tree.push_back( { { n[ k ], d[ k ] }, { geo::TreeNode::kSolidLeaf, k < 5 ? k + 1 : geo::TreeNode::kOpenLeaf } } );
+            }
+            BakeSettings set;
+            set.voxel = set.maxVoxel = 32.0f;
+            return s.Bake( m, { { 200, 200, 64 } }, {}, set );
+        };
+        SoundMap with, without;
+        const bool ok = leaky( true, with ) && leaky( false, without );
+        const float volume = with.regions.empty() ? 0.0f : with.regions[ 0 ].volume;
+        Check( ok && with.regions.size() == 1 && !with.regions[ 0 ].outdoor && with.stats.airVoxels * 20 < without.stats.airVoxels,
+            Fmt( "a hole in the map's shell lets no air out of the map (%.0f m3 in %zu room, %llu cubes against %llu without the map's tree)", volume, with.regions.size(),
+                (unsigned long long)with.stats.airVoxels, (unsigned long long)without.stats.airVoxels ) );
+    }
+
     // Doorways narrower than the cubes can see (beta9): two rooms, a 40-unit doorway at eight places
     // against 32-unit cubes. It closed at some, and its rooms had no way between them, door open or not.
     void TestClosedDoorways()
@@ -2713,6 +2830,8 @@ int main( int argc, char** argv )
         TestDoorLinking();
         TestDoorGiveAway();
         TestClosedDoorways();
+        TestThinWalls();
+        TestPackedLumps();
         TestBigDoors();
         TestSkybox();
         TestBakeLadder();
@@ -2785,6 +2904,8 @@ int main( int argc, char** argv )
     TestDoorLinking();
     TestDoorGiveAway();
     TestClosedDoorways();
+    TestThinWalls();
+    TestPackedLumps();
     TestBigDoors();
     TestSkybox();
     TestBakeLadder();

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <memory>
 #include <new>
+#include <limits>
 #include <numeric>
 #include <thread>
 #include <unordered_map>
@@ -123,8 +124,10 @@ namespace pbs::soundmap
                 // Which solids are sky, and every solid's material.
                 m_solidSky.resize( m_world.solids.size(), false );
                 m_solidMaterial.resize( m_world.solids.size(), kNoMaterial );
+                m_solidPlate.resize( m_world.solids.size(), -1 );
                 for ( size_t i = 0; i < m_world.solids.size(); i++ )
                 {
+                    m_solidPlate[ i ] = int8_t( PlateAxis( m_world.solids[ i ] ) );
                     const uint16_t m = MaterialOf( m_world.solids[ i ].surface );
                     m_solidMaterial[ i ] = m;
                     m_solidSky[ i ] = ( m != kNoMaterial && IsSky( m ) ) || Unseen( m_world.solids[ i ].surface );
@@ -305,6 +308,53 @@ namespace pbs::soundmap
         private:
             const BakeInput& m_in;
             const geo::World& m_world;
+            // A wall so thin that it can fall between two cubes' middle three quarters (Rasterize): two
+            // opposite faces less than a quarter of a cube apart (and a bit), at least a cube wide and
+            // high. The axis it stands across, or -1.
+            int PlateAxis( const geo::ConvexSolid& s ) const
+            {
+                if ( s.kind != geo::SolidKind::Block || s.planes.size() > 64 ) return -1;
+                const Vec3 size = s.maxs - s.mins;
+                if ( int( size.x >= voxel ) + int( size.y >= voxel ) + int( size.z >= voxel ) < 2 ) return -1;
+                for ( size_t i = 0; i < s.planes.size(); i++ )
+                    for ( size_t j = i + 1; j < s.planes.size(); j++ )
+                    {
+                        if ( Dot( s.planes[ i ].normal, s.planes[ j ].normal ) > -0.999f ) continue;
+                        const float ax = std::fabs( s.planes[ i ].normal.x ), ay = std::fabs( s.planes[ i ].normal.y ), az = std::fabs( s.planes[ i ].normal.z );
+                        if ( s.planes[ i ].dist + s.planes[ j ].dist < 0.3f * voxel ) return ax >= ay && ax >= az ? 0 : ( ay >= az ? 1 : 2 );
+                    }
+                return -1;
+            }
+            // The cubes whose centre lines along `axis` run through a box, one per line: visit( cube,
+            // u, w ) with the line's place on the other two axes, returning where along the axis the
+            // wall is (NaN: this line misses it). That cube is marked, so no step from one cube's
+            // centre to the next crosses the wall unseen.
+            template <typename Where>
+            void MarkCrossed( Brick& b, int axis, Vec3 mins, Vec3 maxs, bool sky, bool core, uint16_t material, const Where& where )
+            {
+                const int k1 = axis == 0 ? 1 : 0, k2 = axis == 2 ? 1 : 2;
+                const float o[ 3 ] = { origin.x, origin.y, origin.z }, lo[ 3 ] = { mins.x, mins.y, mins.z }, hi[ 3 ] = { maxs.x, maxs.y, maxs.z };
+                const int b0[ 3 ] = { b.x0, b.y0, b.z0 };
+                auto first = [ & ]( int k ) { return std::max( b0[ k ], int( std::floor( ( lo[ k ] - o[ k ] ) / voxel ) ) ); };
+                auto last = [ & ]( int k ) { return std::min( b0[ k ] + kBrick - 1, int( std::floor( ( hi[ k ] - o[ k ] ) / voxel ) ) ); };
+                for ( int i = first( k1 ); i <= last( k1 ); i++ )
+                    for ( int j = first( k2 ); j <= last( k2 ); j++ )
+                    {
+                        const float at = where( o[ k1 ] + ( float( i ) + 0.5f ) * voxel, o[ k2 ] + ( float( j ) + 0.5f ) * voxel );
+                        if ( !std::isfinite( at ) ) continue;
+                        int c[ 3 ];
+                        c[ axis ] = int( std::floor( ( at - o[ axis ] ) / voxel ) );
+                        c[ k1 ] = i;
+                        c[ k2 ] = j;
+                        if ( c[ axis ] < b0[ axis ] || c[ axis ] >= b0[ axis ] + kBrick ) continue;
+                        const size_t l = size_t( Local( c[ 0 ], c[ 1 ], c[ 2 ] ) );
+                        if ( core ) b.core[ l >> 6 ] |= uint64_t( 1 ) << ( l & 63 );
+                        if ( sky ) { if ( b.state[ l ] == kUnknown ) b.state[ l ] = kSky; continue; }
+                        b.state[ l ] = kSolid;
+                        if ( b.material[ l ] == kNoMaterial ) b.material[ l ] = material;
+                    }
+            }
+            std::vector<int8_t> m_solidPlate;        // PlateAxis per solid
             // The brick table in two levels (round 14): 8 x 8 x 8 bricks to a block, each block's entries
             // made the first time one of its bricks is. Ultra's fine pass spans the whole coarse grid at
             // k times the cubes (gm_construct: 60 M bricks, 242 MB as one dense table, which BakeAt
@@ -394,7 +444,7 @@ namespace pbs::soundmap
                 const Vec3 lo = Center( b.x0, b.y0, b.z0 ) - Vec3{ voxel * 0.5f, voxel * 0.5f, voxel * 0.5f };
                 const Vec3 hi = lo + Vec3{ voxel * kBrick, voxel * kBrick, voxel * kBrick };
                 // A voxel counts as solid when the middle three quarters of it overlap a solid:
-                // walls of 6 units and more always show, gaps of about a voxel stay open.
+                // walls of a quarter of a cube and more always show, gaps of about a voxel stay open.
                 const float h = voxel * 0.375f;
                 m_world.solidBvh.QueryBox( lo, hi, [ & ]( int i )
                 {
@@ -431,7 +481,53 @@ namespace pbs::soundmap
                                     if ( b.material[ size_t( l ) ] == kNoMaterial ) b.material[ size_t( l ) ] = material;
                                 }
                             }
+                    // A thin wall between two cubes' middles touched neither, and the air ran straight
+                    // through it (beta9: walls under 6 units at Normal, 8 at Fast, 15 on the biggest maps).
+                    const int axis = m_solidPlate[ size_t( i ) ];
+                    if ( axis < 0 ) return;
+                    const int k1 = axis == 0 ? 1 : 0, k2 = axis == 2 ? 1 : 2;
+                    MarkCrossed( b, axis, s.mins, s.maxs, sky, false, material, [ & ]( float u, float w ) -> float
+                    {
+                        float enter = -1e30f, exit = 1e30f;
+                        for ( const auto& p : s.planes )
+                        {
+                            const float n[ 3 ] = { p.normal.x, p.normal.y, p.normal.z };
+                            const float rest = p.dist - n[ k1 ] * u - n[ k2 ] * w;
+                            if ( std::fabs( n[ axis ] ) < 1e-4f ) { if ( rest < 0.0f ) return std::numeric_limits<float>::quiet_NaN(); continue; }
+                            const float t = rest / n[ axis ];
+                            if ( n[ axis ] > 0.0f ) exit = std::min( exit, t ); else enter = std::max( enter, t );
+                        }
+                        return enter <= exit ? ( enter + exit ) * 0.5f : std::numeric_limits<float>::quiet_NaN();
+                    } );
                 } );
+                RasterizeTerrain( b, lo, hi, h );
+                // Out of the map (its own tree says so, and no brush is there): a wall. A gap in the
+                // map's shell let the air out into the emptiness round it, which then counted as
+                // outdoors (gm_poolrooms_brutalist, a map without a sky; beta9).
+                // Eighths of the brick that lie in one leaf (most of open air) are answered at once.
+                const int32_t under = m_world.TreeUnder( lo, hi );
+                if ( under == geo::TreeNode::kOpenLeaf ) return;
+                constexpr int kHalf = kBrick / 2;
+                for ( int part = 0; part < 8; part++ )
+                {
+                    const int px = ( part & 1 ) * kHalf, py = ( ( part >> 1 ) & 1 ) * kHalf, pz = ( part >> 2 ) * kHalf;
+                    const Vec3 plo = lo + Vec3{ px * voxel, py * voxel, pz * voxel };
+                    const int32_t at = under < 0 ? under : m_world.TreeUnder( plo, plo + Vec3{ kHalf * voxel, kHalf * voxel, kHalf * voxel } );
+                    if ( at == geo::TreeNode::kOpenLeaf ) continue;
+                    for ( int z = pz; z < pz + kHalf; z++ )
+                        for ( int y = py; y < py + kHalf; y++ )
+                            for ( int x = px; x < px + kHalf; x++ )
+                            {
+                                const size_t l = size_t( x + kBrick * ( y + kBrick * z ) );
+                                if ( b.state[ l ] != kUnknown || !m_world.InSolidLeaf( Center( b.x0 + x, b.y0 + y, b.z0 + z ), at ) ) continue;
+                                b.state[ l ] = kSolid;
+                                b.core[ l >> 6 ] |= uint64_t( 1 ) << ( l & 63 );
+                            }
+                }
+            }
+
+            void RasterizeTerrain( Brick& b, Vec3 lo, Vec3 hi, float h )
+            {
                 if ( m_world.terrain.triangles.empty() ) return;
                 m_world.terrainBvh.QueryBox( lo, hi, [ & ]( int i )
                 {
@@ -454,6 +550,22 @@ namespace pbs::soundmap
                                 b.core[ size_t( l ) >> 6 ] |= uint64_t( 1 ) << ( l & 63 );
                                 if ( b.material[ size_t( l ) ] == kNoMaterial ) b.material[ size_t( l ) ] = material;
                             }
+                    // The same for a sheet of terrain lying between two layers of cubes.
+                    const Vec3 e1 = c2 - a, e2 = d - a;
+                    const Vec3 n{ e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
+                    const float nn[ 3 ] = { n.x, n.y, n.z }, an[ 3 ] = { std::fabs( n.x ), std::fabs( n.y ), std::fabs( n.z ) };
+                    const int axis = an[ 0 ] >= an[ 1 ] && an[ 0 ] >= an[ 2 ] ? 0 : ( an[ 1 ] >= an[ 2 ] ? 1 : 2 );
+                    if ( !( an[ axis ] > 1e-6f ) ) return;
+                    const int k1 = axis == 0 ? 1 : 0, k2 = axis == 2 ? 1 : 2;
+                    const float pa[ 3 ] = { a.x, a.y, a.z }, pb[ 3 ] = { c2.x, c2.y, c2.z }, pc[ 3 ] = { d.x, d.y, d.z };
+                    MarkCrossed( b, axis, tlo, thi, false, true, material, [ & ]( float u, float w ) -> float
+                    {
+                        auto edge = [ & ]( const float* p, const float* q ) { return ( q[ k1 ] - p[ k1 ] ) * ( w - p[ k2 ] ) - ( q[ k2 ] - p[ k2 ] ) * ( u - p[ k1 ] ); };
+                        const float x = edge( pa, pb ), y = edge( pb, pc ), z = edge( pc, pa );
+                        const float eps = 1e-3f * voxel * voxel;   // on an edge counts for both triangles: no crack between them
+                        if ( !( ( x >= -eps && y >= -eps && z >= -eps ) || ( x <= eps && y <= eps && z <= eps ) ) ) return std::numeric_limits<float>::quiet_NaN();
+                        return pa[ axis ] - ( nn[ k1 ] * ( u - pa[ k1 ] ) + nn[ k2 ] * ( w - pa[ k2 ] ) ) / nn[ axis ];
+                    } );
                 } );
             }
         };

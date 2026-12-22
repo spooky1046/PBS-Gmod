@@ -109,6 +109,16 @@ namespace pbs::geo
         int triangles = 0;
     };
 
+    // The map's own inside and outside (its BSP tree, beta9): a leaf is solid inside a structural
+    // brush and in the emptiness round the map, where no one can be. children: another node, or
+    // kOpenLeaf / kSolidLeaf.
+    struct TreeNode
+    {
+        static constexpr int32_t kOpenLeaf = -1, kSolidLeaf = -2;
+        Plane plane;                                     // children[ 0 ] on its front
+        int32_t children[ 2 ] = { kOpenLeaf, kOpenLeaf };
+    };
+
     struct World
     {
         // Surface names: texture names of brush sides, then "prop:<surfaceprop>". Each maps
@@ -124,6 +134,7 @@ namespace pbs::geo
         Bvh terrainBvh;
         std::vector<ModelGeometry> models;           // index = BSP model; dynamic brush models only
         std::vector<int> dynamicModelIndices;
+        std::vector<TreeNode> tree;                  // world model; empty: not known
         Vec3 mins, maxs;                             // world model bounds
         BuildStats stats;
 
@@ -138,6 +149,11 @@ namespace pbs::geo
         float FirstHit( Vec3 a, Vec3 b, int* solid = nullptr ) const;
         bool InsideBlockingSolid( Vec3 p ) const;
         bool InWater( Vec3 p ) const;   // inside a water (or slime) brush
+        // The tree under a box: the last node that holds all of it (to start InSolidLeaf from, for
+        // points in the box), or a leaf when the box lies in one.
+        int32_t TreeUnder( Vec3 lo, Vec3 hi ) const;
+        // In a solid leaf of the tree: in a wall of the map, or outside it.
+        bool InSolidLeaf( Vec3 p, int32_t from = 0 ) const;
     };
 
     struct BuildInput
