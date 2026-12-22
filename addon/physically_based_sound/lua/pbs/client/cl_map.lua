@@ -406,9 +406,10 @@ function Map.RootOf( ent )
 end
 
 -- What a sound belongs to, for the module: a car doesn't block its own engine, nor the shots and
--- voices of who sits in it. 0: nothing that is tracked.
+-- voices of who sits in it. Known before the car itself is tracked: an engine's loop can start
+-- first. 0: none.
 function Map.GroupOf( ent )
-	if ( Things.count == 0 or !IsValid( ent ) ) then return 0 end
+	if ( !cv.objects:GetBool() or !IsValid( ent ) ) then return 0 end
 	if ( ent:IsWeapon() and IsValid( ent:GetOwner() ) ) then ent = ent:GetOwner() end
 	if ( ent:IsPlayer() and ent:InVehicle() and IsValid( ent:GetVehicle() ) ) then ent = ent:GetVehicle() end
 	return math.max( 0, Map.RootOf( ent ):EntIndex() )
@@ -416,7 +417,12 @@ end
 
 local function ListThing( ent )
 	local index = ent:EntIndex()
-	if ( Things.at[ index ] or !CouldBlock( ent ) ) then return end
+	local at = Things.at[ index ]
+	if ( at ) then
+		Things.list[ at ].ent = ent   -- made anew by a full update from the server
+		return
+	end
+	if ( !CouldBlock( ent ) ) then return end
 	Things.list[ #Things.list + 1 ] = { ent = ent, index = index }
 	Things.at[ index ] = #Things.list
 end
@@ -491,7 +497,16 @@ end
 local function Track( ent )
 	if ( !IsValid( ent ) or Map.state.phase != "active" ) then return end
 	local index = ent:EntIndex()
-	if ( Map.objects[ index ] ) then return end
+	local o = Map.objects[ index ]
+	if ( o and o.ent == ent ) then return end
+	if ( o ) then
+		-- The one known by this number is gone (a full update makes them all anew).
+		DropThing( index )
+		if ( Map.objects[ index ] ) then
+			Map.objects[ index ] = nil
+			PBS.module.ObjectRemove( index )
+		end
+	end
 	local model = ent:GetModel() or ""
 	local brush = tonumber( string.match( model, "^%*(%d+)$" ) or "" )
 	local pos, ang = Pose( ent )
