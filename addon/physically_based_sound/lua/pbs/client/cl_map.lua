@@ -52,6 +52,8 @@ if ( savedVersion > 0 and savedVersion < 7 and cv.samples:GetInt() == 8 and cv.r
 	RunConsoleCommand( "pbs_early", "0" )
 	RunConsoleCommand( "pbs_objects", "0" )
 end
+-- New maps bake by themselves (it asked before; the owner's answer of 2026-12-22).
+if ( savedVersion > 0 and savedVersion < 7 ) then RunConsoleCommand( "pbs_bake_auto", "1" ) end
 if ( savedVersion < 7 ) then RunConsoleCommand( "pbs_settings_version", "7" ) end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame

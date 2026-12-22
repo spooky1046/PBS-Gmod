@@ -9,7 +9,7 @@ PBS.SoundMap = SoundMap
 local cv = {
 	show = CreateClientConVar( "pbs_show_rooms", "0", false, false, "Draw the sound map: portals (doorways, corridor joints) and the room you are in.", 0, 1 ),
 	quality = CreateClientConVar( "pbs_bake_quality", "1", true, false, "Sound map quality: 0 Fast (32-unit cubes), 1 Normal (24, finds vents), 2 Accurate (16, reverb measured with rays), 3 Ultra (12 or 8-unit cubes in and round buildings, coarse in the open air).", 0, 3 ),
-	auto = CreateClientConVar( "pbs_bake_auto", "0", true, false, "Bake maps that have no sound map by themselves, in the background, 15-20 s after you spawn (no question asked).", 0, 1 ),
+	auto = CreateClientConVar( "pbs_bake_auto", "1", true, false, "Bake maps that have no sound map by themselves, in the background, a few seconds after you spawn (no question asked).", 0, 1 ),
 	refine = CreateClientConVar( "pbs_bake_refine", "1", true, false, "On a map without a sound map, bake a Fast one first (ready in seconds), then the chosen quality, which replaces it.", 0, 1 ),
 	process = CreateClientConVar( "pbs_bake_process", "1", true, false, "Bake in a separate program (pbs_baker.exe): the game's memory is untouched and a crash can't take the game down.", 0, 1 ),
 	accept = CreateClientConVar( "pbs_bake_share_accept", "0", true, false, "Take the host's sound map when you join a map you have none for (checked against the map; if anything is off you bake your own).", 0, 1 ),
@@ -70,6 +70,7 @@ end
 
 net.Receive( "pbs_doorlist", function()
 	if ( net.ReadBool() or !SoundMap.serverDoors ) then SoundMap.serverDoors = {} end
+	SoundMap.doorsAt = SysTime()
 	for i = 1, net.ReadUInt( 16 ) do
 		SoundMap.serverDoors[ #SoundMap.serverDoors + 1 ] = { id = net.ReadUInt( 32 ), class = net.ReadString(), mins = net.ReadVector(), maxs = net.ReadVector() }
 	end
@@ -137,7 +138,8 @@ end
 -- Coarse first, then refine (round 12, D2): on a map without a sound map a Fast bake is ready in
 -- seconds; the chosen level follows and replaces it. With a map in use (even one from an older PBS,
 -- which works meanwhile) it bakes the level directly.
-function SoundMap.BakeSmart( q )
+function SoundMap.BakeSmart( q, auto )
+	SoundMap.auto = auto == true   -- nobody asked for this one: the refined bake minds the memory more
 	q = math.Clamp( math.floor( q or cv.quality:GetInt() ), 0, 3 )
 	if ( q > 0 and cv.refine:GetBool() and !SoundMap.info ) then
 		local ok, err = SoundMap.Bake( 0 )
@@ -621,7 +623,7 @@ end )
 
 --
 -- On joining a map: load its sound map; else the host's (if allowed); else bake one by itself
--- ("Bake automatically") or offer to (the prompt, round 8).
+-- ("Bake new maps by themselves") or offer to (the prompt, round 8).
 --
 local NEVER = "pbs/soundmap_never.txt"
 local function NeverList()
@@ -701,20 +703,29 @@ function SoundMap.Prompt( stale )
 	Button( "Never for this map", function() AddNever( game.GetMap() ) end )
 end
 
--- "Bake automatically" (round 12, D1): no prompt; 15-20 s after the map is active (past the join
--- hitch), and only with at least 2 GB of memory free.
-local AUTO_DELAY, AUTO_MIN_FREE = 17, 2e9
-local function AutoBake()
-	if ( !cv.auto:GetBool() or NeverList()[ game.GetMap() ] ) then return end
-	local phase = SoundMap.Status()
-	if ( phase == "baking" ) then return end
-	local free = SoundMap.Memory()
-	if ( free and free < AUTO_MIN_FREE ) then
-		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, string.format( "not baking the sound map by itself: only %.1f GB of memory free (2 GB needed)\n", free / 1e9 ) )
+-- "Bake new maps by themselves" (round 12, D1; on since beta10, the owner's answer of 2026-12-22): no
+-- prompt. The Fast bake starts once the map has been active for a few seconds and the server's door
+-- list has settled, so a new map works within seconds; the chosen quality then replaces it. With under
+-- 2 GB of memory free it stays with the Fast one, with under 1 GB it doesn't bake.
+local AUTO_DELAY, AUTO_TRIES, AUTO_MIN_FREE, AUTO_MIN_REFINE = 4, 30, 1e9, 2e9
+local function AutoBake( stale, last )
+	local function Stop() timer.Remove( "pbs_bake_auto" ) end
+	if ( !cv.auto:GetBool() or !PBS.engineReady or NeverList()[ game.GetMap() ] or SoundMap.Status() == "baking" ) then return Stop() end
+	if ( SoundMap.info and !stale ) then return Stop() end   -- one came in the meantime
+	if ( !SoundMap.serverDoors or SysTime() - ( SoundMap.doorsAt or 0 ) < 1 ) then
+		-- The list comes in parts after you spawn: looked at again in a second.
+		if ( last ) then MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "not baking the sound map by itself: the server hasn't sent the map's doors\n" ) end
 		return
 	end
-	local ok, err = SoundMap.BakeSmart()
-	if ( !ok ) then MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "bake didn't start: ", tostring( err ), "\n" ) end
+	Stop()
+	local free = SoundMap.Memory()
+	if ( free and free < AUTO_MIN_FREE ) then
+		MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, string.format( "not baking the sound map by itself: only %.1f GB of memory free (1 GB needed)\n", free / 1e9 ) )
+		return
+	end
+	local ok, err = SoundMap.BakeSmart( nil, true )
+	if ( ok ) then Say( stale and "This map's sound map is from an older version: a new one is being made in the background." or "New map: its sound map is being made in the background. Just play on." )
+	else MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "bake didn't start: ", tostring( err ), "\n" ) end
 end
 
 -- No usable sound map: the host's, then a bake (by itself or asked).
@@ -722,8 +733,15 @@ local function WithoutSoundMap( stale )
 	local function Own()
 		-- Tests bake on their own; maps marked "never" are left alone; once a session is enough.
 		local wanted = GetConVar( "pbs_bake_prompt" )
-		if ( file.Exists( "pbs_test/soundmap.json", "DATA" ) or NeverList()[ game.GetMap() ] ) then return end
-		if ( cv.auto:GetBool() ) then timer.Create( "pbs_bake_auto", AUTO_DELAY, 1, AutoBake ) return end
+		if ( #file.Find( "pbs_test/*.json", "DATA" ) > 0 or NeverList()[ game.GetMap() ] ) then return end
+		if ( cv.auto:GetBool() ) then
+			local tries = 0
+			timer.Create( "pbs_bake_auto", 1, AUTO_DELAY + AUTO_TRIES, function()
+				tries = tries + 1
+				if ( tries >= AUTO_DELAY ) then AutoBake( stale, tries == AUTO_DELAY + AUTO_TRIES ) end
+			end )
+			return
+		end
 		if ( SoundMap.prompted or ( wanted and !wanted:GetBool() ) ) then return end
 		SoundMap.prompted = true
 		timer.Simple( 3, function() SoundMap.Prompt( stale ) end )
@@ -748,7 +766,7 @@ PBS.Hook( "Think", "pbs_soundmap_join", function()
 	end )
 end )
 -- PBS switched off and on again forgets the map (and a load under way): load it again then.
-hook.Add( "PBS_EngineStopped", "pbs_soundmap", function() tried = false SoundMap.loading = nil end )
+hook.Add( "PBS_EngineStopped", "pbs_soundmap", function() tried = false SoundMap.loading = nil timer.Remove( "pbs_bake_auto" ) end )
 
 -- A bake finished: the Fast one goes on to the chosen level; the last one tells the player once.
 local lastPhase
@@ -765,7 +783,9 @@ PBS.Hook( "Think", "pbs_soundmap_done", function()
 		local nextLevel = !cancelled and SoundMap.refineTo or nil
 		if ( phase == "ready" and nextLevel ) then
 			SoundMap.refineTo = nil
-			local ok, why = SoundMap.Bake( nextLevel )
+			local free = SoundMap.auto and SoundMap.Memory()
+			local ok, why = false, "under 2 GB of memory free (the Map tab bakes it anyway)"
+			if ( !free or free >= AUTO_MIN_REFINE ) then ok, why = SoundMap.Bake( nextLevel ) end
 			if ( ok ) then lastPhase = "baking" return end
 			MsgC( Color( 255, 180, 60 ), "[PBS] ", color_white, "the refined bake didn't start: ", tostring( why ), "\n" )
 		end

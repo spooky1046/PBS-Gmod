@@ -25,7 +25,7 @@ behaves like the real thing, built for headphones.
 
 ## The sound map
 
-The first time you load a map, PBS offers to **bake its sound map**: the map's air cut into rooms
+The first time you load a map, PBS **bakes its sound map** by itself (or asks first: F10, Map): the map's air cut into rooms
 joined by doorways, hallways and vents, like a navmesh for sound. The bake runs in the background in
 its own program while you play and is saved for next time. Pick the quality in the settings (Fast,
 Normal, Accurate, Ultra); each level shows how long it will take and how much memory it needs. A

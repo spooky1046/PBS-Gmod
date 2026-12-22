@@ -2,7 +2,7 @@
 
 **Approved on 2026-12-22** ("yes start"), with the recommended answers to questions 2 and 3, and no
 game tests for now. Questions 4 to 7 are still open. Built so far: section 1, P1 and P2 (offline
-tests only).
+tests only), B1 (Lua check only).
 
 **[V]** = verified: measured, or read in the code. **[H]** = a guess I still have to prove.
 

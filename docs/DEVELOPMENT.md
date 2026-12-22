@@ -311,7 +311,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_bake_prompt` | client | 1 | Offer to bake the sound map on maps that don't have one yet. | `cl_settings.lua` |
 | `pbs_show_rooms` | client | 0 | Draw the sound map: portals (doorways, corridor joints) and the room you are in. | `cl_soundmap.lua` |
 | `pbs_bake_quality` | client | 1 | Sound map quality: 0 Fast (32-unit cubes), 1 Normal (24, finds vents), 2 Accurate (16, reverb measured with rays), 3 Ultra (12 or 8-unit cubes in and round buildings, coarse in the open air). | `cl_soundmap.lua` |
-| `pbs_bake_auto` | client | 0 | Bake maps that have no sound map by themselves, in the background, 15-20 s after you spawn (no question asked). | `cl_soundmap.lua` |
+| `pbs_bake_auto` | client | 1 | Bake maps that have no sound map by themselves, in the background, a few seconds after you spawn (no question asked). | `cl_soundmap.lua` |
 | `pbs_bake_refine` | client | 1 | On a map without a sound map, bake a Fast one first (ready in seconds), then the chosen quality, which replaces it. | `cl_soundmap.lua` |
 | `pbs_bake_process` | client | 1 | Bake in a separate program (pbs_baker.exe): the game's memory is untouched and a crash can't take the game down. | `cl_soundmap.lua` |
 | `pbs_bake_share_accept` | client | 0 | Take the host's sound map when you join a map you have none for (checked against the map; if anything is off you bake your own). | `cl_soundmap.lua` |

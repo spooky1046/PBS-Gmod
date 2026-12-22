@@ -130,7 +130,7 @@ See `docs/ROADMAP.md` for the plan.
 | Make the baking better and more advanced, with higher quality options | 11-02 round 12 | Done | Quality levels Fast, Normal, Accurate, Ultra (`pbs_bake_quality` 0-3). |
 | Detect bigger sliding or lowering doors such as garage doors | 11-02 | Done | `soundmap/door_split.cpp`: shut doors split rooms; wide doors linked 92 to 201 of 298 on 9 maps (`docs/ROUND12_PLAN.md`, beta5 notes in the project history). |
 | Check the owner's maps and search them online for big doors | 11-02 | Done | Survey of 95 maps and 606 wide doors (`reports/raw/r11b/big_doors.md`, local only). |
-| Auto background bake as a setting; by default it asks | 11-02 | Done | `pbs_bake_auto` 0 by default; bakes 15-20 s after spawning when on. |
+| Auto background bake as a setting; by default it asks | 11-02 | Done | `pbs_bake_auto`. Since beta10 on by default (the owner's answer of 2026-12-22): a quick bake a few seconds after spawning, then the chosen quality. Not tried in the game yet. |
 | Best quality may take 5-10 minutes on a big map | 11-02 | Done | Ultra: gm_construct about 150 s in game (beta8). |
 | Host bake sharing off by default, with separate send and receive options | 11-02 | Done | `pbs_bake_share_send` (host, server setting) and `pbs_bake_share_accept` (joiner), both 0; checked against the map (`sv_bakeshare.lua`). |
 | 2-4 GB of RAM is fine, but every bake option shows an estimate (time, RAM) and a RAM warning | 11-02 | Done | "Estimates for this map" in the Map tab, orange over half the free memory (`cl_settings.lua`, `SoundMap.EstimateText` in `cl_soundmap.lua`); `pbs_bake_estimate`. Beta8 in game: Accurate shown 840 MB vs 970 MB peak, Ultra 2714 MB vs 2829 MB. |
