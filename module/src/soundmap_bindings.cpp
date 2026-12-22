@@ -348,8 +348,9 @@ namespace pbs
             {
                 // Handing the job to pbs_baker.exe is a second's work on one thread: a little below the
                 // game's, not in the background mode of a whole bake, where a busy PC's disk and
-                // processor leave it for last. (Starting any program can still take long there: with the
-                // virus scanner busy, 10 to 50 s were measured, 0.05 s without. The step says which it is.)
+                // processor leave it for last. (Starting a program can still take long there: 11 to 54 s
+                // were measured in one busy spell, under 0.6 s minutes later. Why isn't known; the step
+                // says whether it is the writing or the starting.)
                 SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
                 job->input.world = world.get();
                 auto fail = [ & ]( const std::string& error, int phase )

@@ -322,7 +322,8 @@ namespace pbs::way
         // Steps make a way up to an eighth longer than the string.
         End end = End::Shut;
         if ( map.regions[ size_t( region ) ].skyFraction > 0.1f && wide > fine ) end = Cubewise( world, map, region, wide, from, to, most * 1.13f );
-        if ( end == End::Shut ) end = Cubewise( world, map, region, fine, from, to, most * 1.13f );
+        // A gap one cube wide falls between the wide steps, whatever else there was to walk.
+        if ( end == End::Shut || end == End::TooLong ) end = Cubewise( world, map, region, fine, from, to, most * 1.13f );
         if ( end != End::Found ) return end;
         std::vector<Vec3> string;
         Pull( world, string );

@@ -48,11 +48,13 @@ namespace pbs
             float metres = 0.0f;               // of it solid
             int layers = 0;                    // 2: a hollow wall
             float area = 0.0f;                 // m^2 of the wall this ray stands for
+            float through = 1.0f;              // the setting it was looked at with ("Through walls"); in passes already
         };
 
-        // visible( a, b ): nothing in between, doors and things that move included.
+        // visible( a, b ): nothing in between, doors and things that move included. through: how much
+        // more than real walls these let through (amplitude; 0 none, OcclusionSettings::through).
         void Look( const geo::World& world, const std::vector<AcousticMaterial>& materials, const soundmap::SoundMap& map, Vec3 listener, int listenerSpace,
-            const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays );
+            const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through = 1.0f );
 
         soundmap::WallSound Hear( const std::vector<Ray>& rays, int sourceSpace, Vec3 listener, Vec3 source, const std::function<bool( Vec3, Vec3 )>& visible );
 

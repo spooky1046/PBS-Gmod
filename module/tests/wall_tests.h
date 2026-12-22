@@ -340,6 +340,38 @@ namespace walltests
             return m.RegionAt( at ) == region && !world->InsideBlockingSolid( at );
         };
         auto total = [ & ]( Vec3 from, const std::vector<Vec3>& c, Vec3 to ) { float l = 0.0f; Vec3 at = from; for ( const Vec3& x : c ) { l += length( x - at ); at = x; } return l + length( to - at ); };
+        // What finding the openings on the way costs: from everywhere to everywhere, and for someone in
+        // a room with openings that lead nowhere else (closets), for its three ways and for the six
+        // whose legs are looked at (WayLegs).
+        {
+            const soundmap::Propagator rooms( m );
+            std::vector<int> some;
+            for ( size_t r = 0; r < m.regions.size(); r++ ) if ( !m.regions[ r ].portals.empty() ) some.push_back( int( r ) );
+            std::vector<double> three, six;
+            for ( int i = 0; i < 400 && !some.empty(); i++ )
+            {
+                Vec3 a, b;
+                const int ra = some[ size_t( random() * float( some.size() ) ) % some.size() ], rb = some[ size_t( random() * float( some.size() ) ) % some.size() ];
+                if ( ra == rb || !place( ra, a ) || !place( rb, b ) ) continue;
+                const auto t0 = std::chrono::steady_clock::now();
+                const soundmap::Propagation p = rooms.Compute( a, b, ra, rb );
+                const auto t1 = std::chrono::steady_clock::now();
+                soundmap::WayLegs legs;
+                const soundmap::Propagation q = rooms.Compute( a, b, ra, rb, &legs );
+                const auto t2 = std::chrono::steady_clock::now();
+                if ( p.wayCount == 0 && q.wayCount == 0 ) continue;
+                three.push_back( std::chrono::duration<double, std::milli>( t1 - t0 ).count() );
+                six.push_back( std::chrono::duration<double, std::milli>( t2 - t1 ).count() );
+            }
+            for ( auto* v : { &three, &six } )
+            {
+                std::sort( v->begin(), v->end() );
+                double all = 0.0;
+                for ( double x : *v ) all += x;
+                if ( !v->empty() ) std::printf( "  %zu rooms, %zu openings: the %s shortest ways of %zu sounds: %.2f ms each, one in twenty over %.2f, the worst %.2f\n", m.regions.size(), m.portals.size(),
+                    v == &three ? "three" : "six", v->size(), all / double( v->size() ), ( *v )[ v->size() * 19 / 20 ], v->back() );
+            }
+        }
         way::Search search;
         way::End end = way::End::Found;
         constexpr float kDetour = 1500.0f;   // as on a way through the rooms (occlusion.cpp)

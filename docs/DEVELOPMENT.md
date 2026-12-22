@@ -72,7 +72,7 @@ known. Anything else is new.
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
 returns 0 only when nothing failed. In December 2026 (after beta13): `pbs_tests` 218 checks,
-`pbs_soundmap_tests` 399 checks.
+`pbs_soundmap_tests` 400 checks.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go

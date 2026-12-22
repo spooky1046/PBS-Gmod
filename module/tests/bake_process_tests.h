@@ -367,8 +367,8 @@ namespace bakeprocess
             DeleteFileW( badJob.c_str() );
         }
 
-        // Cancel: the process, at work, ends at once and writes nothing. (Not after a fixed time: on a PC
-        // whose virus scanner is busy it may take half a minute to start at all.)
+        // Cancel: the process, at work, ends at once and writes nothing. (Not after a fixed time: on a
+        // busy PC it may take half a minute to start at all.)
         {
             Scene big;
             big.Shell( { 0, 0, 0 }, { 6000, 6000, 600 } );

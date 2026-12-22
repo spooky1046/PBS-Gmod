@@ -183,8 +183,10 @@ namespace pbs
         OcclusionStats Stats() const;
 
         // A sound's travel through the rooms with what stands in its ways (BendLegs), worked out on
-        // the spot: for tests and the debug view.
-        soundmap::Propagation Travel( const soundmap::Propagator& rooms, Vec3 listener, Vec3 source ) const;
+        // the spot: for tests and the debug view. walk: what one that moves keeps from step to step, as
+        // the worker does (made at the first call).
+        struct Walk;
+        soundmap::Propagation Travel( const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, std::shared_ptr<Walk>* walk = nullptr ) const;
         // Wall crossings along a line, for tests and the debug view: material and metres.
         struct Crossing { int material; float metres; };
         std::vector<Crossing> Crossings( Vec3 a, Vec3 b ) const;

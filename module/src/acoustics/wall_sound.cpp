@@ -39,10 +39,11 @@ namespace pbs::walls
     }
 
     void Look( const geo::World& world, const std::vector<AcousticMaterial>& materials, const soundmap::SoundMap& map, Vec3 listener, int listenerSpace,
-        const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays )
+        const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through )
     {
         const std::vector<Vec3>& sphere = Sphere();
         rays.assign( sphere.size(), Ray{} );
+        if ( through <= 0.0f ) return;   // nothing goes through anything
         std::vector<Layer> spans;
         for ( size_t i = 0; i < sphere.size(); i++ )
         {
@@ -105,7 +106,8 @@ namespace pbs::walls
                     const float away = UnitsToMetres( kReach * t );
                     ray.area = away * away * ( 12.566371f / float( kRays ) ) / std::max( 0.1f, std::fabs( Dot( ray.normal, ray.dir ) ) );
                 }
-                for ( int c = 0; c < 3; c++ ) ray.passes[ c ] = passes[ c ];
+                for ( int c = 0; c < 3; c++ ) ray.passes[ c ] = std::min( 1.0f, passes[ c ] * through );
+                ray.through = through;
                 break;
             }
         }
@@ -161,6 +163,7 @@ namespace pbs::walls
                 out.contact = true;
                 out.contactFrom = from;
                 ContactLossDb( under->metres, under->layers, out.contactLoss );
+                for ( float& loss : out.contactLoss ) loss = std::max( 0.0f, loss - 20.0f * std::log10( under->through ) );
             }
         }
         return out;

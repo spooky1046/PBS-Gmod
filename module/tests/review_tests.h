@@ -128,17 +128,40 @@ namespace reviewtests
         int places = 0, lost = 0;
         float jump = 0.0f, uneven = 0.0f, most = 0.0f;
         Vec3 jumpAt, unevenAt;
+        // The same walk with what was held from the step before (the game's worker), one way round and
+        // back: nothing of a corner already passed is left in it.
+        float stale = 0.0f, astray = 0.0f;
+        Vec3 staleAt, astrayAt;
+        const auto from = []( const Propagation& p, Vec3 ear ) { const Vec3 d = p.ways[ 0 ].from - ear; return d * ( 1.0f / std::max( 1e-3f, std::sqrt( Dot( d, d ) ) ) ); };
         const auto start = std::chrono::steady_clock::now();
         for ( const float r : { 260.0f, 330.0f, 400.0f, 600.0f, 900.0f } )
         {
             float last = 0.0f;
             const int steps = int( 8.0f * r / 16.0f );
-            for ( int i = 0; i <= steps; i++ )
+            const auto placeOf = [ & ]( int i )
             {
                 // Round the square, from the middle of its front.
                 const float along = 8.0f * r * float( i ) / float( steps ), side = std::fmod( along + r, 2.0f * r ) - r;
                 const int edge = int( ( along + r ) / ( 2.0f * r ) ) % 4;
-                const Vec3 at = edge == 0 ? Vec3{ side, -r, 64 } : edge == 1 ? Vec3{ r, side, 64 } : edge == 2 ? Vec3{ -side, r, 64 } : Vec3{ -r, -side, 64 };
+                return edge == 0 ? Vec3{ side, -r, 64 } : edge == 1 ? Vec3{ r, side, 64 } : edge == 2 ? Vec3{ -side, r, 64 } : Vec3{ -r, -side, 64 };
+            };
+            for ( const bool back : { false, true } )
+            {
+                std::shared_ptr<Occlusion::Walk> ear, source;
+                for ( int i = 0; i <= steps; i++ )
+                {
+                    const Vec3 at = placeOf( back ? steps - i : i );
+                    const Propagation held = o.Travel( rooms, at, inHouse, &ear ), fresh = o.Travel( rooms, at, inHouse ), moving = o.Travel( rooms, inHouse, at, &source );
+                    const float worse = std::max( level( fresh ) - level( held ), level( fresh ) - level( moving ) );
+                    if ( worse > stale ) { stale = worse; staleAt = at; }
+                    // Which side it comes from may stay what it was while both are about as long.
+                    const float off = Dot( from( held, at ), from( fresh, at ) ) < 0.0f && level( fresh ) - level( held ) > 1.0f ? worse : 0.0f;
+                    if ( off > astray ) { astray = off; astrayAt = at; }
+                }
+            }
+            for ( int i = 0; i <= steps; i++ )
+            {
+                const Vec3 at = placeOf( i );
                 const Propagation out = o.Travel( rooms, at, inHouse ), in = o.Travel( rooms, inHouse, at );
                 const float a = level( out ), b = level( in );
                 places++;
@@ -152,6 +175,8 @@ namespace reviewtests
         const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
         std::printf( "    %d places: no way round found from %d, at most %.1f dB, %.2f ms each\n", places, lost, most, ms / double( places * 2 ) );
         Check( lost == 0, Fmt( "a way round is found from everywhere (not from %d of %d)", lost, places ) );
+        Check( stale < 2.0f && astray == 0.0f, Fmt( "walking there step by step it is at most %.1f dB weaker than looked for anew (at %.0f %.0f), and never from behind instead (%.1f dB, at %.0f %.0f)",
+            stale, staleAt.x, staleAt.y, astray, astrayAt.x, astrayAt.y ) );
         Check( jump < 3.0f, Fmt( "the biggest jump in 16 units is %.1f dB, at %.0f %.0f", jump, jumpAt.x, jumpAt.y ) );
         Check( uneven < 3.0f, Fmt( "you and the sound swapped: %.1f dB apart at most, at %.0f %.0f", uneven, unevenAt.x, unevenAt.y ) );
     }
