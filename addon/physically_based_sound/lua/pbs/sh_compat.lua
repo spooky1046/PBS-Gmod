@@ -16,8 +16,26 @@
 -- the wall part comes from PBS instead: through walls by material and thickness, round corners
 -- and doorways, under water and in closed vehicles. EPVC's range and on/off stay as they are.
 
+-- LVS (tanks, planes, cars) and WAC (helicopters, planes): they delay their explosions by the
+-- speed of sound (LVS) and bend their engines' pitch for doppler themselves. PBS does both, so
+-- they came twice as late and twice as bent. PBS leaves out its own for those sounds.
+
 PBS.Compat = PBS.Compat or {}
 local Compat = PBS.Compat
+
+-- Whether an addon already waited for a sound to travel here before playing it. LVS's explosion
+-- effects do (timer.Simple( distance / 13503.9 ), then sound.Play of an LVS.*EXPLOSION* script).
+function Compat.ArrivesDelayed( data, route )
+	local script = data.OriginalSoundName
+	return route == "sound.Play" and isstring( script ) and string.find( script, "^LVS%..*EXPLOSION" ) != nil
+end
+
+-- Whether an addon bends this loop's pitch for doppler itself (LVS's engines, missiles and bombs
+-- through CalcDoppler; WAC's engines and rotors).
+function Compat.OwnDoppler( ent, patch )
+	if ( !patch or !IsValid( ent ) ) then return false end
+	return ent._LVS == true or isfunction( ent.CalcDoppler ) or ent.isWacAircraft == true
+end
 
 local mwMode = CreateConVar( "pbs_compat_mwbase", "1", { FCVAR_ARCHIVE, FCVAR_REPLICATED },
 	"MW Base's own echo layers for players running PBS: 0 = keep, 1 = drop the reflection layer (PBS makes the echo), 2 = drop the atmosphere layer too.", 0, 2 )

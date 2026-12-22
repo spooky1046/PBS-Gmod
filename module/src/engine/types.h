@@ -36,6 +36,7 @@ namespace pbs
         SOUND_SPATIALSTEREO = 1u << 3,  // ')' spatialised stereo
         SOUND_DOPPLERSTEREO = 1u << 4,  // '>' left = incoming, right = outgoing
         SOUND_DIRECTIONAL = 1u << 5,    // '<' left = front, right = rear
+        SOUND_OWNDOPPLER = 1u << 6,     // no character: the addon that plays it bends its pitch itself
     };
 
     using SoundId = uint32_t;

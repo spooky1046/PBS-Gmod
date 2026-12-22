@@ -57,7 +57,7 @@ nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten
 | `pbs/sh_rules.lua` | shared | Which sounds PBS takes and which stay vanilla; NPC speech taken over with a quiet vanilla copy for lip sync. |
 | `pbs/sh_protocol.lua` | shared | Relay protocol (`N.VERSION`), batching, bit packing, sound name registration; server settings `pbs_relay`, `pbs_bake_share_send`. |
 | `pbs/sh_capture.lua` | shared | Wrappers around Lua sound functions so the hook knows which call fired it, its recipient filter and its `CSoundPatch`. |
-| `pbs/sh_compat.lua` | shared | Addon adapters: MW Base layers, HBOMBS/GB4/GB5 blasts, GWater2 water, M9K near-miss, Enhanced Proximity Voice Chat. |
+| `pbs/sh_compat.lua` | shared | Addon adapters: MW Base layers, HBOMBS/GB4/GB5 blasts, GWater2 water, M9K near-miss, Enhanced Proximity Voice Chat, LVS and WAC (their own sound delay and doppler). |
 | `pbs/sh_trace.lua` | shared | `pbs_trace`: logs every sound PBS sees and what it did. |
 | `pbs/client/cl_loader.lua` | client | Loads the DLL after checking the 64-bit client, the file and the version; tells the player why not (`pbs_status`, `pbs_notice`). |
 | `pbs/client/cl_engine.lua` | client | Starts the engine, feeds the listener every frame, follows game volume, focus and pause, maps settings to the module (`SetSettings`). |
@@ -84,6 +84,9 @@ nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten
 
 - GMod stops a hook at the first non-nil return. The owner runs ULib, so PBS hooks
   `EntityEmitSound` at `HOOK_LOW` to run after other addons (13 of the owner's addons hook it).
+  Hooks that answer `true` ("use my changes") would end the chain there: `sh_capture.lua` wraps
+  them, so PBS still sees the sound, with their changes, and passes their `true` on when it
+  leaves the sound to the game (LVS answers `true` for all its vehicles' sounds).
 - The server decides per sound (`sh_rules.lua`). Nothing is suppressed unless at least one PBS
   client would hear it; everyone else gets the vanilla sound.
 - Events are batched per tick and per client, sound names are registered once per client as

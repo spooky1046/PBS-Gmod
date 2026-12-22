@@ -309,7 +309,7 @@ end
 
 -- h: what the capture hook worked out for one sound (name, entity, channel, levels, where).
 local function PlayLocal( h )
-	return PBS.Engine.Play( h.name, h.pos, h.vel, { level = h.level, pitch = h.pitch, volume = h.volume, chan = h.chan, ent = h.ent, attach = h.attach, blast = h.blast } )
+	return PBS.Engine.Play( h.name, h.pos, h.vel, { level = h.level, pitch = h.pitch, volume = h.volume, chan = h.chan, ent = h.ent, attach = h.attach, blast = h.blast, arrived = h.arrived, ownDoppler = h.ownDoppler } )
 end
 
 local function RecordLocal( h, handle )
@@ -421,15 +421,18 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	end
 	local fixed = attach != nil
 	local blast = ( data.SoundLevel or 0 ) >= 120 and Relay.IsExplosion( name )
+	local arrived = PBS.Compat and PBS.Compat.ArrivesDelayed( data, ctx and ctx.route ) or false
 	if ( blast and !fixed ) then
 		if ( PBS.Compat ) then PBS.Compat.NoteBlast( pos ) end
-		PBS.Engine.Blast( pos, data.SoundLevel )
+		PBS.Engine.Blast( pos, data.SoundLevel, arrived )
 	end
 	local h = {
 		kind = "local", name = name, ent = ent, entIndex = entIndex, origName = data.OriginalSoundName, chan = data.Channel or CHAN_AUTO,
 		volume = data.Volume, pitch = data.Pitch, level = data.SoundLevel, flags = flags, patch = patch, data = data,
 		pos = pos, eventPos = Rules.Position( data ), vel = IsValid( ent ) and !fixed and ent:GetVelocity() or nil, attach = attach, fixed = fixed,
 		blast = blast or ( fixed and PBS.Compat and PBS.Compat.inBlast == true ),
+		-- Already late or bent by its addon (sh_compat.lua: LVS, WAC).
+		arrived = arrived, ownDoppler = PBS.Compat and PBS.Compat.OwnDoppler( ent, patch ),
 	}
 	local handle, why = PlayLocal( h )
 	if ( why == "busy" ) then

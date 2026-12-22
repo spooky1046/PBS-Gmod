@@ -374,7 +374,7 @@ end
 -- ringing, sv_ringing.lua). Several sounds of one explosion count once.
 local thumpId, lastBlast = nil, nil
 hook.Add( "PBS_EngineStarted", "pbs_blast", function() thumpId = nil end )
-function Engine.Blast( pos, level )
+function Engine.Blast( pos, level, arrived )   -- arrived: its addon already waited for it to get here
 	if ( !Engine.Ready() or Engine.UseVanilla() ) then return end
 	if ( lastBlast and SysTime() - lastBlast.t < 0.3 and lastBlast.pos:DistToSqr( pos ) < 200 * 200 ) then return end
 	lastBlast = { t = SysTime(), pos = pos }
@@ -384,7 +384,7 @@ function Engine.Blast( pos, level )
 	if ( thump > 0 and PBS.module.MadeSound ) then
 		thumpId = thumpId or PBS.module.MadeSound( "thump" ) or 0
 		if ( thumpId != 0 ) then
-			local delayed = cv.speedOfSound:GetInt() > 0 and pos:DistToSqr( listener ) > 1000 * 1000
+			local delayed = !arrived and cv.speedOfSound:GetInt() > 0 and pos:DistToSqr( listener ) > 1000 * 1000
 			local inWater = bit.band( util.PointContents( pos ), CONTENTS_WATER ) != 0
 			PBS.module.Play( thumpId, pos.x, pos.y, pos.z, 0, 0, 0, 0.9 * thump, math.Rand( 0.9, 1.1 ), level, 0, false, delayed,
 				0, 0, 0.4, false, false, 0, 0, 0, inWater, 0 )
@@ -455,7 +455,8 @@ function Engine.Play( name, pos, vel, opts )
 	end
 	-- Speed of sound: for loud sounds further than 20 m (1000 units), or for every sound.
 	local mode = cv.speedOfSound:GetInt()
-	local delayed = !attach and ( mode >= 2 or ( mode == 1 and level >= 100 and pos:DistToSqr( listener ) > 1000 * 1000 ) )
+	local delayed = !attach and !opts.arrived and ( mode >= 2 or ( mode == 1 and level >= 100 and pos:DistToSqr( listener ) > 1000 * 1000 ) )
+	if ( opts.ownDoppler ) then flags = bit.bor( flags, 64 ) end   -- SOUND_OWNDOPPLER: its addon bends the pitch
 	if ( level >= 100 and !attach ) then
 		-- Remembered for pbs_why, with where you were.
 		local recent = Engine.recentLoud

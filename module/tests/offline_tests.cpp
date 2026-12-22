@@ -592,6 +592,14 @@ static void TestDoppler( Rig& rig, SoundId sine )
     const double expected = 1000.0 * 343.0 / ( 343.0 - 50.0 );
     Check( std::fabs( hz - expected ) / expected < 0.01, Fmt( "1 kHz source approaching at 50 m/s is heard at %.0f Hz (expect %.0f)", hz, expected ) );
     SaveWav( "doppler_approach.wav", out, rig.rate );
+    // Beta9: an addon that bends the pitch itself (LVS, WAC) isn't bent twice.
+    p.flags = SOUND_OWNDOPPLER;
+    h = rig.engine.Play( p );
+    out = rig.Render( 1.0f );
+    rig.engine.Stop( h, 0.0f );
+    rig.Render( 0.05f );
+    const double own = ZeroCrossingHz( out, 0, rig.rate, size_t( rig.rate / 10 ) );
+    Check( std::fabs( own - 1000.0 ) < 10.0, Fmt( "the same with its addon's own doppler stays at %.0f Hz (expect 1000)", own ) );
 }
 
 static void TestPause( Rig& rig, SoundId noise )

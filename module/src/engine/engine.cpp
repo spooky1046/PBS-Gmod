@@ -1708,7 +1708,7 @@ namespace pbs
 
         // Doppler from the radial velocities (not for '>' files, which carry their own).
         float doppler = 1.0f;
-        if ( m_settings.dopplerAmount > 0.0f && distUnits > 1.0f && !( flags & SOUND_DOPPLERSTEREO ) )
+        if ( m_settings.dopplerAmount > 0.0f && distUnits > 1.0f && !( flags & ( SOUND_DOPPLERSTEREO | SOUND_OWNDOPPLER ) ) )
         {
             const Vec3 u = toListener * ( 1.0f / distUnits );   // source -> listener
             const float sourceToward = UnitsToMetres( Dot( v.velocity, u ) );

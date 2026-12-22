@@ -123,8 +123,7 @@ end )
 -- that flash with explosions still flash, and an addon that mutes a sound (a pill muting its
 -- player's footsteps, DrGBase muting a possessing player, vFire its default fire) mutes it
 -- for PBS too. Round 10: PBS answered first (HOOK_HIGH) and took those sounds before anyone
--- else saw them; pills' muted steps played anyway, doubling their own. A hook that changes a
--- sound and returns true ends the hook chain before PBS: that sound stays vanilla.
+-- else saw them; pills' muted steps played anyway, doubling their own.
 -- With ULib (which replaces the hook library) HOOK_LOW still runs before the gamemode and can
 -- return false; ULib loads after this file, so hooks are registered again once every autorun
 -- file has run.
@@ -136,12 +135,92 @@ local function Add( event, id, fn, priority )
 	if ( CLIENT and PBS.Hook ) then PBS.Hook( event, id, fn, priority ) else hook.Add( event, id, fn, priority ) end
 end
 
+--
+-- PBS has the last word (beta9). A hook that returns true ("use my changes to this sound") ends
+-- the hook chain, so PBS never saw the sound and it stayed vanilla: LVS answers true for every
+-- sound of its vehicles once it knows the file exists (engines, guns: no walls, no rooms, and an
+-- engine PBS had started never heard its volume change), JMod and SUPERHOT while time is slowed.
+-- Those hooks are wrapped: their true is remembered, the chain goes on to PBS with their changes
+-- in the sound's table, and PBS gives that true when it leaves the sound to the game. What the
+-- addon does and what the game is told stay the same. A false (a muted sound) ends it as before.
+--
+local changed = setmetatable( {}, { __mode = "k" } )   -- sound tables another hook answered true for
+local answered                                         -- the sound PBS answered last
+local others = {}                                      -- { event, name, fn, wrapper, priority }
+
+local function LastWord( fn )
+	return function( data )
+		local r = fn( data )
+		answered = data
+		if ( r == nil and changed[ data ] ) then r = true end
+		return r
+	end
+end
+
+-- Without ULib hooks run in no set order: one that runs after PBS keeps its own answer.
+local function LetPBSAnswer( fn )
+	return function( data, ... )
+		local r = fn( data, ... )
+		if ( r != true or answered == data or !istable( data ) ) then return r end
+		changed[ data ] = true
+	end
+end
+
+-- ULib's priority of a hook; its monitor priorities can't answer, so those hooks are left alone.
+local function PriorityOf( event, name )
+	local byPriority = hook.GetULibTable and hook.GetULibTable()[ event ]
+	if ( !byPriority ) then return nil end
+	for p = HOOK_MONITOR_HIGH, HOOK_MONITOR_LOW do
+		if ( byPriority[ p ] and byPriority[ p ][ name ] ) then return p end
+	end
+end
+
+-- Hooks added since are found too; one already wrapped is left as it is. (An id that isn't a
+-- string is an object, passed to its hook first: those stay as they are.)
+function C.WrapOthers()
+	if ( CLIENT and PBS.Active and !PBS.Active.on ) then return end   -- off runs nothing
+	for _, h in ipairs( registered ) do
+		local found = {}
+		for name, fn in pairs( hook.GetTable()[ h.event ] or {} ) do
+			if ( isstring( name ) and name != h.id and isfunction( fn ) and !wrapped[ fn ] ) then found[ name ] = fn end
+		end
+		for name, fn in pairs( found ) do
+			local priority = PriorityOf( h.event, name )
+			if ( priority != HOOK_MONITOR_HIGH and priority != HOOK_MONITOR_LOW or priority == nil ) then
+				local w = LetPBSAnswer( fn )
+				wrapped[ w ] = true
+				others[ #others + 1 ] = { event = h.event, name = name, fn = fn, wrapper = w, priority = priority }
+				hook.Add( h.event, name, w, priority )
+			end
+		end
+	end
+end
+
+-- PBS switched off: the addons' own hooks again, unless they replaced or removed them meanwhile.
+function C.UnwrapOthers()
+	for _, o in ipairs( others ) do
+		if ( ( hook.GetTable()[ o.event ] or {} )[ o.name ] == o.wrapper ) then hook.Add( o.event, o.name, o.fn, o.priority ) end
+	end
+	others = {}
+end
+
 function C.AddHook( event, id, fn )
+	fn = LastWord( fn )
 	registered[ #registered + 1 ] = { event = event, id = id, fn = fn }
 	Add( event, id, fn, hook.GetULibTable and HOOK_LOW or nil )
 end
 
+-- Once every autorun file has run, again when the entities' and weapons' own files have, and
+-- (client) whenever PBS is switched on.
+hook.Add( "InitPostEntity", "pbs_capture_others", function() C.WrapOthers() end )
+if ( CLIENT ) then
+	hook.Add( "PBS_Activated", "pbs_capture_others", function() C.WrapOthers() end )
+	hook.Add( "PBS_Deactivated", "pbs_capture_others", function() C.UnwrapOthers() end )
+end
+
 hook.Add( "Initialize", "pbs_capture_hooks", function()
-	if ( !hook.GetULibTable ) then return end
-	for _, h in ipairs( registered ) do Add( h.event, h.id, h.fn, HOOK_LOW ) end
+	if ( hook.GetULibTable ) then
+		for _, h in ipairs( registered ) do Add( h.event, h.id, h.fn, HOOK_LOW ) end
+	end
+	C.WrapOthers()
 end )

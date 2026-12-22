@@ -165,6 +165,7 @@ gm_construct.
 | `removal` |  | What happens to an entity's sound when it is removed, vanilla against PBS. |
 | `round8` |  | Bullet near-miss sounds and the voice chat adapter. |
 | `adapters` |  | Bomb pack blasts and MW Base layers in play. |
+| `lastword` |  | PBS gets sounds another addon's hook answered `true` for (LVS), with that addon's changes; a mute still mutes. |
 | `partials` |  | The partially supported addons set off in game. |
 | `compat` | `dump` | Server-side survey of installed addon Lua for the compatibility list. |
 | `drop6` | `maxWaves`, `only` | Settings window, presets and the drop 6 features. |
@@ -192,6 +193,8 @@ old M1 load test.
 | `tools/gma.py index\|extract` | Reads workshop addons (`.gma` and LZMA `.bin`) without the game; `index` writes an addon index, `extract` unpacks one into a folder you name. |
 | `tools/gma_search.py` | Searches that index by title or file name. |
 | `tools/gma_grep.py` | Greps the Lua of every workshop addon without extracting. |
+| `tools/addon_audio_survey.py` | Counts how every workshop addon plays sound: routes PBS takes, routes it misses, and what can get in its way. `--show <json> <route>` lists the addons. |
+| `tools/map_sweep.py` | Bakes every workshop map offline (one scratch copy at a time, low priority, waits while the game runs) and notes rooms, doors, time and memory. |
 | `tools/mdl_events.py` | Lists a model's animation sound events (sounds that play without Lua). |
 | `tools/bsp_lumps.py` | Sizes of the BSP lumps PBS reads, per map. |
 | `tools/minidump.mjs <file.dmp>` | Prints a crash dump's exception, faulting module and the modules on its stack. |

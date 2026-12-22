@@ -24,6 +24,19 @@ Lua, not yet heard in play.
 | ActMod (and its emote packs) | **Partial** | Emote music as sound patches on players (through PBS, in 3D); menu sounds stay the game's (`surface.PlaySound`); one music stream stays the game's (`sound.PlayFile`). | From the code |
 | DrGBase (base and 7 nextbot packs) | **Supported** | NPC and chase sounds with `EmitSound` and patches: relayed. A nextbot's footsteps (level 150) came from its direction as it ran at you, its hits from where it was; nothing kept playing once it was removed. Its client-side "panic" MP3 played as the game's own sound the first time (not loaded yet). | In game (`partials2`, a nextbot from your packs) |
 
+## Added in December 2026 (read from the addons' Lua, not yet played in game)
+
+498 workshop addons surveyed with `tools/addon_audio_survey.py`.
+
+| Addon | Status | How it plays sound, and what PBS does | Evidence |
+|---|---|---|---|
+| LVS (framework, cars, tank packs) | **Supported from beta9** | Client loops for engines, `EmitSound` for guns, `sound.Play` for explosions. Its own sound hook answers `true` for every LVS sound after the first play, which kept them from PBS (vanilla: no walls, no rooms; and an engine PBS had started never heard its volume change). PBS now gets those sounds too. LVS also waits for its explosions to travel and bends engine pitch for doppler; PBS leaves out its own for them. | From the code; `lastword` in-game test written, not run |
+| WAC Aircraft | **Supported from beta9** | Client loops with their own doppler: PBS leaves out its own. | From the code |
+| Glide (vehicle base, Liberty City cars) | **Partial** | Guns, tyres, doors and damage through PBS. Its engines play through `sound.PlayFile` or an HTML page, panned left and right by Glide itself: no walls, no rooms, no 3D. | From the code |
+| ROUTINE Type 05 | **Partial** | Its voice, steps and gore play through `sound.PlayFile` with its own muffled copies and room echo; the rest through PBS. | From the code |
+| Viewfinder (camcorder) | **Partial** | Shapes sounds in the gamemode's own sound hook while its camera is up; PBS takes them before that, so its microphone effect doesn't work on them. | From the code |
+| Friday the 13th Jason, Michael Myers | **Supported** | `EmitSound` and patches through PBS, music with `sound.PlayFile` (stays the game's, as it should). Their hooks only mute sounds. | From the code |
+
 ## Changes made for compatibility (0.6.1-m6)
 
 - **Self-removing entities**: a one-shot sound now plays out when its entity is removed, as in
