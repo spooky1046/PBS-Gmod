@@ -89,12 +89,18 @@ nothing of PBS runs. (0.7 "off" still cost 4.8 ms a frame on Fazbear's Forgotten
   Hooks that answer `true` ("use my changes") would end the chain there: `sh_capture.lua` wraps
   them, so PBS still sees the sound, with their changes, and passes their `true` on when it
   leaves the sound to the game (LVS answers `true` for all its vehicles' sounds).
+- The gamemode's own `EntityEmitSound` runs after every hook, so PBS taking a sound would skip it:
+  `C.AskGamemode` asks it once, just before PBS takes the sound (Viewfinder's camcorder works there).
+- `dsp_player` filters (camcorder, broken speaker) can't reach PBS's output, so `Compat.PlayerFilter`
+  turns the common ones into a low cut, a high cut and drive on it (`ToneFilter` in `engine/filters.h`).
 - The server decides per sound (`sh_rules.lua`). Nothing is suppressed unless at least one PBS
   client would hear it; everyone else gets the vanilla sound.
 - Events are batched per tick and per client, sound names are registered once per client as
   numbers, positions are quantised. Disposable events go unreliable, lifecycle events reliable.
   Losing a start or stop is harmless: loops are watched (`sv_relay.lua`), and stops end every
   copy.
+- A loop or patch whose file isn't read yet starts as the game's own, so its stop always works. PBS
+  takes it over as soon as the file is ready, from where it is (`pbs_take_loops`, `cl_relay.lua`).
 - Engine-started loops (elevators, trains) are only taken with a watcher that can see them stop
   (moving `MOVETYPE_PUSH` entities, active `ambient_generic`); otherwise they stay vanilla.
 - Sound files are read in Lua and handed to the module as bytes; a decoder thread in the module
@@ -218,7 +224,8 @@ against the map), and loaded on later visits.
 **Quality levels** (`pbs_bake_quality`): 0 Fast (32-unit cubes), 1 Normal (24, finds vents),
 2 Accurate (16, reverb measured with rays), 3 Ultra (`adaptive.h`: a coarse pass at Accurate's
 size, then fine 12 or 8-unit zones in and around buildings; open air never coarser than Accurate).
-A bigger map gets bigger cubes so the air count fits the memory budget.
+A map too big for its level gets bigger cubes in the open, and since beta12 small ones in and round
+its buildings at every level, so the air count still fits the memory budget.
 
 **The bake process** (`bake_process.h`): bakes run in `pbs_baker.exe` (`pbs_bake_process 1`), with
 a background-thread fallback in the game. With `pbs_bake_refine 1` a Fast bake comes first and the
@@ -227,7 +234,8 @@ chosen level replaces it. Estimates of time and peak memory come from a quick ai
 learns this PC's speed in `data/pbs/bake_rates.txt`.
 
 **Versions**: `kBakeVersion` (`bake_process.h`) marks bake output changes, so old bakes ask to
-rebake (8 at beta8, 11 at beta10, 12 at beta11); `kFormatVersion` (`sound_map.h`) is the payload layout. Every file read is
+rebake (8 at beta8, 11 at beta10, 12 at beta11, 13 at beta12);
+`kFormatVersion` (`sound_map.h`) is the payload layout. Every file read is
 bounds-checked and size-capped, because a bake can come from another player.
 
 **Loading** (`handover.h`): a saved or shared bake is read, unpacked, linked and its `Propagator`

@@ -71,7 +71,7 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (beta9 work): `pbs_tests` 217 checks,
+returns 0 only when nothing failed. In December 2026 (beta12): `pbs_tests` 217 checks,
 `pbs_soundmap_tests` 356 checks.
 
 ```powershell

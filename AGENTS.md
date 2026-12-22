@@ -18,7 +18,7 @@ It has two halves:
 | Binary module | `module/` | C++20 DLL `gmcl_pbs_win64.dll` for the **64-bit Windows GMod client**. Its own audio engine (WASAPI output through miniaudio, Steam Audio 4.8.1 for HRTF), map reading, occlusion, the sound map bake and sound travel. Also builds `pbs_baker.exe` (bakes run in their own process) and two offline test programs. |
 | Lua addon | `addon/physically_based_sound/` | Takes over the game's sounds (server relay plus client capture), drives the module, the settings window (F10), the bake prompt, deafness, doors, addon compatibility and the in-game tests. |
 
-Current version: **2.0.0-beta11** (December 2026). The project owner plays on a listen server with
+Current version: **2.0.0-beta12** (December 2026). The project owner plays on a listen server with
 about four friends; PBS only runs for players who installed it. Releases are private zips for
 friends, built with `tools/make-release.ps1`.
 

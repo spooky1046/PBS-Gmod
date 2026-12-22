@@ -1,8 +1,8 @@
 # Round 15 plan: the big overhaul (sound physics, baking, mod compatibility)
 
 **Approved on 2026-12-22** ("yes start"), with the recommended answers to questions 2 and 3, and no
-game tests for now. Questions 4 to 7 are still open. Built so far: section 1, P1 and P2 (offline
-tests only), B1 and C1 (Lua check only).
+game tests for now. Questions 4 to 7 are still open. Built so far, up to beta12: section 1,
+P1, P2 and B2 to B5 (offline tests only), B1, C1, C2, C4 and C5 (mostly Lua check only).
 
 **[V]** = verified: measured, or read in the code. **[H]** = a guess I still have to prove.
 

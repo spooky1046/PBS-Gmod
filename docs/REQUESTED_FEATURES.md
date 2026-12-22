@@ -196,6 +196,9 @@ other real-life sound effects were missing.
 | ARC9, M9K, MW Base, ArcCW (weapon bases) | 10-11 | Partial | MW Base reflection layers dropped for PBS players (`pbs_compat_mwbase`), M9K near-miss option, ArcCW via `sound.Play` capture. The owner probably has no ARC9 weapons (the audit found none). |
 | GWater2 | 10-11 | Done | Submersion via GWater2 particles (`pbs_compat_gwater2`). |
 | Glide (vehicles), from "check my add-ons more thoroughly" | 12-21 | Partial | beta10: its engines play through PBS at the engine's place on the car (`cl_glide.lua`, `pbs_compat_glide`). Not tried in the game yet. |
+| Add-on sounds played straight from a file (ROUTINE, Combustible Lemon, Friday the 13th), from "check my add-ons more thoroughly" | 12-21 | Partial | beta12: `cl_files.lua`, `pbs_compat_files`. Not tried in the game yet. |
+| Viewfinder's camcorder works on PBS sounds | 12-21 | Partial | beta12: the gamemode is asked before PBS takes a sound, player filters on PBS's output (`pbs_compat_filters`). Filter tested offline; not tried in the game yet. |
+| Loops go through PBS on their first play | 12-21 | Partial | beta12: `pbs_take_loops`, `cl_relay.lua`. Not tried in the game yet. |
 | Enhanced Proximity Voice Chat, so it works with PBS | 10-11, 10-12 ("A for now") | Partial | Voices muffled by walls, water and vehicles (`pbs_compat_epvc`); untested with a friend. |
 | HBOMBS, Nuke Pack 4, Garry's Bombs 5, GWarheads, GMissiles, ActMod | 10-11 | Partial | HBOMBS/GB4/GB5 blasts from their direction (`sh_compat.lua`), GB5 checked in game; Nuke Pack 4 uses `surface.PlaySound` (stays like vanilla); GWarheads/GMissiles not triggered by the test harness; ActMod partial (`docs/COMPAT_REPORT.md`). |
 | NPCs or pills using DrGBase | 10-11 | Done | DrGBase checked in game (partials test), Bon/Nosey nextbots pass. |

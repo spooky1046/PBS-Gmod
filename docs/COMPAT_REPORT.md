@@ -33,9 +33,10 @@ Lua, not yet heard in play.
 | LVS (framework, cars, tank packs) | **Supported from beta9** | Client loops for engines, `EmitSound` for guns, `sound.Play` for explosions. Its own sound hook answers `true` for every LVS sound after the first play, which kept them from PBS (vanilla: no walls, no rooms; and an engine PBS had started never heard its volume change). PBS now gets those sounds too. LVS also waits for its explosions to travel and bends engine pitch for doppler; PBS leaves out its own for them. | From the code; `lastword` in-game test written, not run |
 | WAC Aircraft | **Supported from beta9** | Client loops with their own doppler: PBS leaves out its own. | From the code |
 | Glide (vehicle base, Liberty City cars) | **Partial** | Guns, tyres, doors and damage through PBS. Its engines play through `sound.PlayFile` or an HTML page, panned left and right by Glide itself: no walls, no rooms, no 3D. Since beta10 PBS plays them (`cl_glide.lua`, `pbs_compat_glide`): not tried in the game yet. | From the code |
-| ROUTINE Type 05 | **Partial** | Its voice, steps and gore play through `sound.PlayFile` with its own muffled copies and room echo; the rest through PBS. | From the code |
-| Viewfinder (camcorder) | **Partial** | Shapes sounds in the gamemode's own sound hook while its camera is up; PBS takes them before that, so its microphone effect doesn't work on them. | From the code |
-| Friday the 13th Jason, Michael Myers | **Supported** | `EmitSound` and patches through PBS, music with `sound.PlayFile` (stays the game's, as it should). Their hooks only mute sounds. | From the code |
+| ROUTINE Type 05 | **Supported from beta12** | Its voice, steps and gore play through `sound.PlayFile` with its own distance curve and room echo. PBS plays the robot's (`cl_files.lua`, `pbs_compat_files`) and takes the add-on's shared distance curve out, so it isn't applied twice. | From the code, not yet played |
+| Combustible Lemon, and other files played with the `3d` flag | **Supported from beta12** | `sound.PlayFile` with `3d`: through PBS, with the add-on's fade distance as loudness. | From the code, not yet played |
+| Viewfinder (camcorder) | **Supported from beta12** | Shapes sounds in the gamemode's own sound hook and with a player filter while its camera is up: PBS asks that hook before it takes a sound, and puts the filter on its own output (`pbs_compat_filters`). | From the code, filter tested offline, not yet played |
+| Friday the 13th Jason, Michael Myers | **Supported** | `EmitSound` and patches through PBS; from beta12 Jason's executions too for those who watch. Music with `sound.PlayFile` stays the game's, as it should. Their hooks only mute sounds. | From the code |
 
 ## Changes made for compatibility (0.6.1-m6)
 

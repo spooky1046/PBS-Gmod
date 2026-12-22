@@ -255,7 +255,8 @@ local function TakeOverRelayed( s, now )
 	local info = PBS.Engine.Info( name )   -- asking is what notices that it is ready
 	if ( !info and PBS.Engine.Pending( name ) ) then return end
 	local at = ( now - s.started ) * math.max( 1, e.pitch or 100 ) / 100
-	if ( !info or ( !info.loops and at > info.seconds - 0.1 ) ) then s.takeover = nil return end
+	if ( !info ) then s.takeover = nil return end
+	if ( !info.loops and at > info.seconds - 0.1 ) then s.takeover, s.ends = nil, now + 0.5 return end   -- over by itself
 	e.vol, e.pitch = s.vol, s.pitch
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local pos, attached = PBS.Engine.SourcePosition( ent, e.pos, e.chan )
@@ -343,8 +344,13 @@ end )
 -- it loops (in-game check 2026-11-02); world sounds never replace each other; a patch replaces
 -- itself.
 local function ReplaceOnChannel( entIndex, chan, name, patch )
+	-- (A loop the game plays for now: the game may never hear of the sound that replaces it, so its
+	-- copy is stopped here, or it would play on underneath.)
 	for _, h in ipairs( takeovers ) do
-		if ( h.entIndex == entIndex and ( ( patch and h.patch == patch ) or ( entIndex != 0 and chan != CHAN_STATIC and h.chan == chan and ( chan != CHAN_AUTO or h.name == name ) ) ) ) then h.cancelled = true end
+		if ( !h.cancelled and h.entIndex == entIndex and ( ( patch and h.patch == patch ) or ( entIndex != 0 and chan != CHAN_STATIC and h.chan == chan and ( chan != CHAN_AUTO or h.name == name ) ) ) ) then
+			h.cancelled = true
+			StopGameCopy( h.name, h.ent, h.entIndex, h.chan, h.eventPos )
+		end
 	end
 	for id, s in pairs( locals ) do
 		if ( s.entIndex == entIndex and ( ( patch and s.patch == patch ) or ( entIndex != 0 and chan != CHAN_STATIC and s.chan != CHAN_STATIC and ( chan == CHAN_AUTO and s.name == name and s.ends == math.huge or chan != CHAN_AUTO and s.chan == chan ) ) ) ) then
@@ -432,6 +438,7 @@ local function TakeOverLocal( h, now )
 	local handle, why = PlayLocal( h )
 	if ( why == "busy" ) then return false end
 	if ( handle ) then
+		h.cancelled = true   -- settled: RecordLocal needn't stop it again
 		StopGameCopy( h.name, h.ent, h.entIndex, h.chan, h.eventPos )
 		RecordLocal( h, handle )
 		stats.takenOver = stats.takenOver + 1
