@@ -238,12 +238,53 @@ local function ReplaceOnChannel( entIndex, chan, name, loops, patch )
 	if ( patch and byPatch[ patch ] ) then StopInstance( byPatch[ patch ], 0.02 ) end
 end
 
+-- A sound the game plays to these players ends, for them alone, what they heard on its channel: whoever
+-- of them is only comparing doesn't get that loop back. (Someone out of its reach still hears the loop.)
+local function ReplaceFor( players, entIndex, chan, name, loops, patch )
+	if ( chan == CHAN_STATIC or entIndex == 0 ) then return end
+	for _, other in ipairs( OnEntity( entIndex ) ) do
+		if ( other.vanillaPlayers and other.chan != CHAN_STATIC and !( patch and other.patch == patch )
+			and ( chan == CHAN_AUTO and other.name == name and ( loops or other.loops ) or chan != CHAN_AUTO and other.chan == chan ) ) then
+			for _, ply in ipairs( players ) do table.RemoveByValue( other.vanillaPlayers, ply ) end
+		end
+	end
+end
+
+-- Loops the game plays itself (started while nobody ran PBS, or left to it), by entity and channel: a
+-- sound there ends them, as in Source, but the game never hears of one that PBS takes, and they
+-- played on for good.
+local gameLoops = {}
+local function NoteGameLoop( entIndex, chan, name )
+	if ( entIndex == 0 or chan == CHAN_AUTO or chan == CHAN_STATIC ) then return end
+	local on = gameLoops[ entIndex ]
+	if ( Rules.Loops( name ) or loopingNames[ name ] == true ) then
+		if ( !on ) then on = {} gameLoops[ entIndex ] = on end
+		on[ chan ] = name
+	elseif ( on ) then
+		on[ chan ] = nil
+	end
+end
+local function EndGameLoop( entIndex, chan, pos, players )
+	local on = gameLoops[ entIndex ]
+	local name = on and on[ chan ]
+	if ( !name ) then return end
+	on[ chan ] = nil
+	local rf = RecipientFilter()
+	for _, ply in ipairs( players ) do rf:AddPlayer( ply ) end
+	C.reemitting = true
+	EmitSound( name, pos, entIndex, chan, 0, 75, 4 --[[ SND_STOP ]], 100, 0, rf )
+	C.reemitting = false
+end
+
 local function OnEmit( data )
 	if ( C.reemitting or !relayCvar:GetBool() ) then return end
 	-- With nobody on PBS just now only the loops handed to the game matter (SwitchLoops): their stops
 	-- and changes, and what replaces them, so none comes back that has ended.
 	local nobody = next( ready ) == nil
-	if ( nobody and next( instances ) == nil ) then return end
+	if ( nobody and next( instances ) == nil ) then
+		if ( ( data.Flags or 0 ) == 0 ) then NoteGameLoop( Rules.EntityIndex( data.Entity ), data.Channel or CHAN_AUTO, data.SoundName or "" ) end
+		return
+	end
 
 	local flags = data.Flags or 0
 	local entIndex = Rules.EntityIndex( data.Entity )
@@ -284,6 +325,7 @@ local function OnEmit( data )
 
 	if ( nobody ) then
 		ReplaceOnChannel( entIndex, data.Channel or CHAN_AUTO, name, Rules.Loops( name ) or loopingNames[ name ] == true, patch )
+		NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name )
 		return
 	end
 
@@ -297,6 +339,7 @@ local function OnEmit( data )
 		watch = Watcher( data.Entity )
 		if ( !watch ) then
 			stats.engineLoopsVanilla = ( stats.engineLoopsVanilla or 0 ) + 1
+			NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name )
 			if ( T ) then T.Note( "engine_loop", data, "vanilla: the game stops it where PBS can't see" ) end
 			return
 		end
@@ -318,7 +361,12 @@ local function OnEmit( data )
 	for _, ply in ipairs( Audience( data, pos, level ) ) do
 		if ( ready[ ply ] ) then pbsPlayers[ #pbsPlayers + 1 ] = ply else vanillaPlayers[ #vanillaPlayers + 1 ] = ply end
 	end
-	if ( #pbsPlayers == 0 ) then if ( T ) then T.Note( "vanilla: nobody with PBS hears it", data ) end return end
+	if ( #pbsPlayers == 0 ) then
+		ReplaceFor( vanillaPlayers, entIndex, data.Channel or CHAN_AUTO, name, loops, patch )
+		NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name )
+		if ( T ) then T.Note( "vanilla: nobody with PBS hears it", data ) end
+		return
+	end
 	-- Addon stand-ins for what PBS simulates (sh_compat.lua): players running PBS don't get them.
 	local dropped = 0
 	for i = #pbsPlayers, 1, -1 do
@@ -339,6 +387,7 @@ local function OnEmit( data )
 
 	local chan = data.Channel or CHAN_AUTO
 	ReplaceOnChannel( entIndex, chan, name, loops, patch )
+	EndGameLoop( entIndex, chan, pos, pbsPlayers )
 
 	-- A free id (round 14): ids wrap at 65,535 while a long-lived loop keeps its own, and a reused
 	-- one made the client drop that loop's record without stopping it (it played on for good).
@@ -359,7 +408,8 @@ local function OnEmit( data )
 
 	-- (Played low it lasts longer. A length the server can't read, for want of the file: a minute, so a
 	-- stop still finds it.)
-	local ok, duration = pcall( SoundDuration, name )
+	-- (It takes the file's name without the characters in front that say how it is played.)
+	local ok, duration = pcall( SoundDuration, ( string.gsub( name, "^[%*%?!#><%^@%)}]+", "" ) ) )
 	local known = ok and isnumber( duration ) and duration > 0
 	inst.expires = CurTime() + ( known and duration / math.Clamp( ( data.Pitch or 100 ) / 100, 0.1, 2.55 ) or 60 ) + 1
 	-- A patch may be faded and bent and stopped much later, so it is kept; but one that plays a file to
@@ -467,6 +517,7 @@ end
 -- An entity removed while its sound plays: loops stop (vanilla would leave them playing
 -- forever), one-shots play on, as in vanilla (removal test, 2026-10-12).
 hook.Add( "EntityRemoved", "pbs_relay", function( ent )
+	gameLoops[ ent:EntIndex() ] = nil
 	local set = byEnt[ ent:EntIndex() ]
 	if ( !set ) then return end
 	for id in pairs( set ) do
@@ -617,8 +668,10 @@ local function SwitchLoops( ply, toPBS )
 				inst.players[ ply ] = nil
 				inst.vanillaPlayers = inst.vanillaPlayers or {}
 				table.insert( inst.vanillaPlayers, ply )
+				-- Told apart from what earlier ones got, or a change back to that would look sent already.
+				inst.vanillaVol, inst.vanillaPitch = nil, nil
 				C.reemitting = true
-				EmitSound( inst.name, inst.pos, inst.entIndex, inst.chan or CHAN_AUTO, inst.vol, inst.level or 75, 0, inst.pitch, 0, rf )
+				EmitSound( inst.name, IsValid( inst.ent ) and inst.ent:GetPos() or inst.pos, inst.entIndex, inst.chan or CHAN_AUTO, inst.vol, inst.level or 75, 0, inst.pitch, 0, rf )
 				C.reemitting = false
 			end
 		end

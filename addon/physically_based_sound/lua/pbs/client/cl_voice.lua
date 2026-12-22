@@ -35,48 +35,66 @@ net.Receive( "pbs_voice", function()
 	if ( IsValid( ply ) and ply:IsPlayer() ) then in3D[ ply ] = yes end
 end )
 
+-- Whether walls are to matter to voices at all.
+function Voice.WallsWanted() return walls:GetInt() > 0 end
+
 -- How much of this one's voice the world lets through to you, 0..1.
 function Voice.Walls( ply )
-	local mode = walls:GetInt()
-	if ( mode == 0 or !ply:Alive() or !LocalPlayer():Alive() or ( mode == 1 and !Is3D( ply ) ) ) then return 1 end
+	local mode, epvc = walls:GetInt(), PBS.Compat.EpvcWalls()
+	if ( mode == 0 or epvc == false or !ply:Alive() or !LocalPlayer():Alive() ) then return 1 end
+	if ( !epvc and mode == 1 and !Is3D( ply ) ) then return 1 end
 	return PBS.Compat.VoiceFactor( ply )
 end
 
--- Each player's own volume (yours to set in the scoreboard) is kept, and put back when nothing
--- makes them quieter any more. A volume someone changed meanwhile becomes their own.
-local volumes = {}   -- [ply] = { own, set, factor, wall }
-local spoke = {}     -- [ply] = when they last spoke
-local function SetFactor( ply, factor )
-	local v = volumes[ ply ]
-	local now = ply:GetVoiceVolumeScale()
+-- What makes a voice quieter goes on top of the player's own volume (yours to set in the scoreboard)
+-- where nobody else sees it: the scoreboard and other addons read and set their own as ever. (They
+-- used to read the lowered one: a friend behind a wall turned up a notch became quieter, for good.)
+local voices = {}   -- [ply] = { own, factor, wall }: who is quieter now
+local spoke = {}    -- [ply] = when they last spoke
+local PLAYER = FindMetaTable( "Player" )
+PBS.gameVoice = PBS.gameVoice or { set = PLAYER.SetVoiceVolumeScale, get = PLAYER.GetVoiceVolumeScale }   -- once, whatever is reloaded
+local set, get = PBS.gameVoice.set, PBS.gameVoice.get
+PLAYER.SetVoiceVolumeScale = function( ply, volume, ... )
+	local v = voices[ ply ]
+	if ( !v or !isnumber( volume ) ) then return set( ply, volume, ... ) end
+	v.own = math.Clamp( volume, 0, 1 )
+	return set( ply, v.own * v.factor, ... )
+end
+PLAYER.GetVoiceVolumeScale = function( ply, ... )
+	local v = voices[ ply ]
+	return v and v.own or get( ply, ... )
+end
+-- The volume the game plays this voice at, with PBS's part in it.
+function Voice.Volume( ply ) return get( ply ) end
+
+local function SetFactor( ply, factor, wall )
+	local v = voices[ ply ]
 	if ( !v ) then
 		if ( factor >= 0.999 ) then return end
-		v = { own = now, set = now, factor = factor }   -- at once: they only start to speak now
-		volumes[ ply ] = v
-	elseif ( math.abs( now - v.set ) > 0.01 ) then
-		v.own = now
+		v = { own = get( ply ), factor = factor }   -- at once: they only start to speak now
+		voices[ ply ] = v
+	else
+		-- Over about a tenth of a second (it is set 20 times a second), so nothing jumps.
+		v.factor = v.factor + ( factor - v.factor ) * 0.4
+		if ( factor >= 0.999 and v.factor >= 0.99 ) then Voice.Forget( ply ) return end
 	end
-	-- Over about a tenth of a second (it is set 20 times a second), so nothing jumps.
-	v.factor = v.factor + ( factor - v.factor ) * 0.4
-	if ( factor >= 0.999 and v.factor >= 0.99 ) then
-		volumes[ ply ] = nil
-		ply:SetVoiceVolumeScale( v.own )
-		return
-	end
-	v.set = v.own * v.factor
-	ply:SetVoiceVolumeScale( v.set )
+	v.wall = wall
+	set( ply, v.own * v.factor )
+end
+
+-- Their own volume again. The game keeps a volume for someone who leaves and comes back.
+function Voice.Forget( ply )
+	local v = voices[ ply ]
+	voices[ ply ] = nil
+	if ( v and IsValid( ply ) ) then set( ply, v.own ) end
 end
 
 local function Restore()
-	for ply, v in pairs( volumes ) do
-		if ( IsValid( ply ) ) then ply:SetVoiceVolumeScale( v.own ) end
-	end
-	volumes = {}
+	for _, ply in ipairs( table.GetKeys( voices ) ) do Voice.Forget( ply ) end
 end
 
 PBS.Timer( "pbs_voice", 0.05, function()
-	-- Enhanced Proximity Voice Chat sets every volume itself, with PBS's part in it (sh_compat.lua).
-	if ( PBS.Compat.VoicesTaken() or PBS.Engine.UseVanilla() ) then if ( next( volumes ) ) then Restore() end return end
+	if ( PBS.Engine.UseVanilla() ) then if ( next( voices ) ) then Restore() end return end
 	local me = LocalPlayer()
 	if ( !IsValid( me ) ) then return end
 	local hearing = deafVoice:GetBool() and math.Clamp( Hearing(), 0, 1 ) or 1
@@ -86,13 +104,18 @@ PBS.Timer( "pbs_voice", 0.05, function()
 			local wall, now = 1, SysTime()
 			if ( ply:IsSpeaking() ) then
 				wall, spoke[ ply ] = Voice.Walls( ply ), now
-			elseif ( volumes[ ply ] and now - ( spoke[ ply ] or 0 ) < 1 ) then
-				wall = volumes[ ply ].wall or 1
+			elseif ( voices[ ply ] and now - ( spoke[ ply ] or 0 ) < 1 ) then
+				wall = voices[ ply ].wall or 1
 			end
-			SetFactor( ply, hearing * wall )
-			if ( volumes[ ply ] ) then volumes[ ply ].wall = wall end
+			SetFactor( ply, hearing * wall, wall )
 		end
 	end
+end )
+
+PBS.Hook( "EntityRemoved", "pbs_voice", function( ent )
+	if ( !ent:IsPlayer() ) then return end
+	Voice.Forget( ent )
+	asked[ ent ], in3D[ ent ], spoke[ ent ] = nil, nil, nil
 end )
 
 -- Media Player (workshop 546392647) sets each screen's volume five times a second from its own
@@ -100,8 +123,13 @@ end )
 -- leave of it; the slider and the menu keep showing yours.
 local function MediaFactor( mp )
 	local ent = mp.Entity
-	if ( !media:GetBool() or !IsValid( ent ) or !PBS.Engine or PBS.Engine.UseVanilla() ) then return 1 end
-	return PBS.Compat.Through( ent, ent:WorldSpaceCenter() ) * math.Clamp( Hearing(), 0, 1 )
+	if ( !IsValid( ent ) or !PBS.Engine or PBS.Engine.UseVanilla() ) then return 1 end
+	local f = math.Clamp( Hearing(), 0, 1 )
+	if ( media:GetBool() ) then f = f * PBS.Compat.Through( ent, ent:WorldSpaceCenter() ) end
+	-- Sound files and streams get the square root of the volume from it (services/audiofile), videos all of it.
+	local playing = isfunction( mp.GetMedia ) and mp:GetMedia()
+	if ( playing and IsValid( playing.Channel ) ) then f = f * f end
+	return f
 end
 
 local function WrapMedia()

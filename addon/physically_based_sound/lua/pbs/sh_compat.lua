@@ -175,12 +175,30 @@ if ( CLIENT ) then
 		if ( nuke and !nuke.pbsWrapped and isfunction( nuke.Initialize ) and isfunction( nuke.Think ) and isfunction( PlaySplodeSound ) ) then
 			nuke.pbsWrapped = true
 			local init, think, bang = nuke.Initialize, nuke.Think, PlaySplodeSound
+			-- Each bang is on its way for as long as the sound takes, and knows only how loud it is to be
+			-- (from its distance): that tells whose it is when two nukes go off close together.
 			local where
+			local coming = {}   -- { pos, volume, till }
 			nuke.Initialize = function( self, ... ) where = self:GetPos() return FromBlast( where, init, self, ... ) end
-			nuke.Think = function( self, ... ) return FromBlast( self:GetPos(), think, self, ... ) end
-			PlaySplodeSound = function( ... )
-				if ( where ) then Compat.NoteBlast( where ) end
-				return FromBlast( where, bang, ... )
+			nuke.Think = function( self, ... )
+				local at, waits = self:GetPos(), !self.HasPlayedSlopdeSnd
+				local result = FromBlast( at, think, self, ... )
+				if ( waits and self.HasPlayedSlopdeSnd and IsValid( LocalPlayer() ) ) then
+					local away = ( at - LocalPlayer():GetPos() ):Length()
+					coming[ #coming + 1 ] = { pos = at, volume = 7e5 / away, till = CurTime() + away / 18e3 + 5 }
+				end
+				return result
+			end
+			PlaySplodeSound = function( volume, ... )
+				for i = #coming, 1, -1 do if ( CurTime() > coming[ i ].till ) then table.remove( coming, i ) end end
+				local best, off
+				for i, c in ipairs( coming ) do
+					local d = math.abs( c.volume - ( tonumber( volume ) or 0 ) )
+					if ( !best or d < off ) then best, off = i, d end
+				end
+				local at = best and table.remove( coming, best ).pos or where
+				if ( at ) then Compat.NoteBlast( at ) end
+				return FromBlast( at, bang, volume, ... )
 			end
 		end
 		local effect = effects.Create( "effect_explosion_scaleable" )
@@ -231,8 +249,8 @@ if ( CLIENT ) then
 	-- (0..1), from PBS: walls, corners, doors, water, your car. Ask again as long as it sounds.
 	function Compat.Through( ent, pos )
 		if ( !PBS.module or !PBS.module.HearOther ) then return 1 end
-		local index = ent:EntIndex()
-		local f = PBS.module.HearOther( index, pos.x, pos.y, pos.z, index )
+		-- (What it belongs to doesn't block it: a car whoever sits in it, a contraption its radio.)
+		local f = PBS.module.HearOther( ent:EntIndex(), pos.x, pos.y, pos.z, PBS.Map.GroupOf( ent ) )
 		local meUnder, itUnder = LocalPlayer():WaterLevel() == 3, ent:WaterLevel() == 3
 		if ( meUnder != itUnder ) then f = f * 0.15 elseif ( meUnder ) then f = f * 0.5 end
 		local cabin = PBS.Engine and PBS.Engine.cabin or 0
@@ -245,14 +263,20 @@ if ( CLIENT ) then
 		local c = cache[ talker ]
 		if ( c and now - c.t < 0.05 ) then return c.factor end
 		local f = Compat.Through( talker, talker:EyePos() )
+		-- Out of the area the server tells you about, they stand here where you last saw them, often in
+		-- plain view, while there is at least a corner between you. (How much that takes is a guess;
+		-- where they really are is not for this client to know.)
+		if ( talker:IsDormant() ) then f = math.min( f, 0.25 ) end
 		cache[ talker ] = { t = now, factor = f }
 		return f
 	end
 
-	-- Whether Enhanced Proximity Voice Chat sets the voices' volumes (with PBS's part in it, below).
-	function Compat.VoicesTaken()
+	-- With Enhanced Proximity Voice Chat at work: true if the walls in its voices are PBS's (cl_voice.lua),
+	-- false if its own stay (pbs_compat_epvc 0). nil without it.
+	function Compat.EpvcWalls()
 		local enabled = GetConVar( "proximity_enabled" )
-		return Compat.epvcWrapped == true and epvcAdapter:GetBool() and enabled != nil and enabled:GetBool()
+		if ( !Compat.epvcWrapped or !enabled or !enabled:GetBool() ) then return nil end
+		return epvcAdapter:GetBool()
 	end
 
 	local function Wrap()
@@ -263,16 +287,12 @@ if ( CLIENT ) then
 		local original = PLAYER.SetVoiceVolumeScale
 		PLAYER.SetVoiceVolumeScale = function( talker, volume, ... )
 			local me = LocalPlayer()
-			if ( epvcAdapter:GetBool() and enabled:GetBool() and PBS.Engine and PBS.Engine.Ready() and !PBS.Engine.UseVanilla()
+			if ( Compat.EpvcWalls() and PBS.Voice and PBS.Voice.WallsWanted() and PBS.Engine and PBS.Engine.Ready() and !PBS.Engine.UseVanilla()
 				and IsValid( me ) and talker != me and me:Alive() and talker:Alive() ) then
-				-- EPVC's own fall-off with distance, PBS's walls, water and vehicles.
+				-- EPVC's own fall-off with distance, without its walls: PBS's, water, vehicles and your
+				-- hearing after a blast go on top (cl_voice.lua).
 				local distance = me:GetPos():Distance( talker:GetPos() )
-				volume = math.Clamp( 1 - distance / math.max( 1, radius:GetFloat() ), 0, 1 ) * Compat.VoiceFactor( talker )
-				-- And your hearing after a blast (round 14): this replaces the volume the deafness
-				-- sets (cl_voice.lua), so with EPVC voices never went quiet.
-				local deafVoice = GetConVar( "pbs_deaf_voice" )
-				local hearing = deafVoice and deafVoice:GetBool() and PBS.module and PBS.module.Hearing and PBS.module.Hearing() or 1
-				if ( isnumber( hearing ) and hearing < 0.999 ) then volume = volume * math.Clamp( hearing, 0, 1 ) end
+				volume = math.Clamp( 1 - distance / math.max( 1, radius:GetFloat() ), 0, 1 )
 			end
 			return original( talker, volume, ... )
 		end

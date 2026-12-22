@@ -6,7 +6,9 @@ hypotheses that need checking first; the rest were measured or read in the code.
 
 Round 15 (December 2026) is under way: `docs/ROUND15_PLAN.md` is the approved plan. Its steps up to
 beta13 (walls and floors that carry sound, P3) are built and checked offline only. Next is beta14:
-distance you can hear (P4), better reverb (P5), and the rest of the add-ons (C3, C6, C7).
+distance you can hear (P4), better reverb (P5), and the rest of the add-ons (C3, C6, C7). What that
+means for how sound behaves is worked out in `docs/BETA14_PLAN.md`; the parts that change the game's
+sound wait for the owner's answers there.
 
 Before starting any of this, read "How a round of work goes" at the end: the owner approves the
 plan first.
@@ -41,7 +43,7 @@ plan first.
 | 3.2 | **Max preset** that turns everything up, with each preset's cost shown after `pbs_benchmark`. | Planned in `docs/ROUND11_PLAN.md` stage 8; the owner allowed a new top preset (round 8, Q22). Presets today: Light, Balanced, Detailed. | `PRESETS` in `cl_settings.lua`; `cl_benchmark.lua`. |
 | 3.3 | **A/B key picker** in the menu: built (`pbs_ab_key`), to be tried in the game. | The owner asked for a key you can turn on in the menu (2026-10-11). | Quick tab in `cl_settings.lua`. |
 | 3.4 | Audio settings from the first plan: limiter ceiling, output device, buffer size. | `IMPLEMENTATION_PLAN.md` A17; only the volume and HRTF switches exist. | `engine/limiter.h`, `cl_engine.lua`, `cl_settings.lua`. |
-| 3.5 | The remaining partial addons: GWarheads, GMissiles (the harness couldn't set them off), ActMod, Nuke Pack 4 (uses `surface.PlaySound`, which is unspatialised). | The owner's compatibility list (`docs/COMPAT_REPORT.md`). | `sh_compat.lua`; read the addons' Lua with `tools/gma_grep.py`. |
+| 3.5 | The remaining partial addons: GWarheads (the harness couldn't set them off), ActMod. (Nuke Pack 4 and GMissiles: done for beta14, checked in the game.) | The owner's compatibility list (`docs/COMPAT_REPORT.md`). | `sh_compat.lua`; read the addons' Lua with `tools/gma_grep.py`. |
 | 3.6 | Decide what to do with the pre-PBS 2 experimental features on maps without a sound map: baked pathing (`pbs_pathing`, on), reverb spots (`pbs_reverb_spots`, off). With a sound map they are replaced (`Reflections::SetSoundMapMode`). | Less code to maintain; pathing still bakes its own cache on unbaked maps [H: check how often it runs now]. | `cl_map.lua`, `acoustics/reflections_pathing.cpp`, `acoustics/bake_job.h`. |
 | 3.7 | Fresh map measurements: Fazbear's Forgotten was not re-baked offline since beta4 (its BSP is inside a workshop `.gma`). | Numbers in the notes are old for that map. | `tools/gma.py extract`, then `pbs_soundmap_tests ultra <bsp> <level>`. |
 

@@ -18,6 +18,7 @@ decided and why. They may describe code that has changed since; the code wins.
 | `BETA11_NOTES.md` | What beta11 brought since beta8, what to listen for, and what has not been tried in the game. |
 | `BETA10_NOTES.md` | The same for beta10, replaced the same day because it could click loudly. |
 | `ROUND15_PLAN.md` | The plan for the big overhaul (sound physics, baking, add-ons), approved 2026-12-22, being built in its order. |
+| `BETA14_PLAN.md` | How sound should behave from beta14 on: distance, the room round far sounds, walls, buildings in the way. Waits for the owner's answers. |
 | `ROADMAP.md` | Open bugs, what needs the owner, planned improvements, how a round of work goes. |
 | `HISTORY.md` | How the project got here, version by version, and the lessons. |
 | `STATUS.md` | How good PBS is right now: what the owner heard, what is measured, what nobody has heard yet. |

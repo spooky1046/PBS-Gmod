@@ -154,7 +154,7 @@ See `docs/ROADMAP.md` for the plan.
 | Ear ringing toggleable (bomb mods have their own) | 10-11 | Done | `pbs_ear_ringing`. |
 | When ears ring, all other sound goes silent and slowly comes back | 10-12, 10-13 | Done | `cl_deafness.lua`: small blast 2 s silence and 5 s back, really close 4 s and 15 s (the owner's numbers); game: silent until 4 s, back at 20 s. |
 | Deafness 100 % when a blast hurts you, and for close blasts that don't hurt, with settings | 10-13 | Done | `pbs_deafness` (close, not hurt); `pbs_deaf_silence`, `pbs_deaf_return`, `pbs_ring_tone`. |
-| Voice chat goes silent too ("YES") | 10-13 | Partial | `pbs_deaf_voice` with `SetVoiceVolumeScale` (`cl_deafness.lua`); never heard with a real friend. |
+| Voice chat goes silent too ("YES") | 10-13 | Partial | `pbs_deaf_voice` (`cl_voice.lua`, beta14): on top of each player's own volume, which the scoreboard still shows and sets. Never heard with a real friend. |
 | Ringing stops on respawn, fading over half a second, with settings | 10-18 | Done | `pbs_deaf_respawn`, `pbs_deaf_respawn_fade` 0.5. |
 | Loud explosions lost their strength: less bass and shockwave; hit harder than vanilla with the limiter kept; as many options as possible | 10-12 | Done | `pbs_blast_bass` (6 dB), `pbs_blast_thump`. |
 | Blast mod explosions come from the blast's direction | 10-11 compat | Done | HBOMBS, GB4 and GB5 net messages wrapped (`sh_compat.lua`). |
@@ -199,8 +199,8 @@ other real-life sound effects were missing.
 | Add-on sounds played straight from a file (ROUTINE, Combustible Lemon, Friday the 13th), from "check my add-ons more thoroughly" | 12-21 | Partial | beta12: `cl_files.lua`, `pbs_compat_files`. Not tried in the game yet. |
 | Viewfinder's camcorder works on PBS sounds | 12-21 | Partial | beta12: the gamemode is asked before PBS takes a sound, player filters on PBS's output (`pbs_compat_filters`). Filter tested offline; not tried in the game yet. |
 | Loops go through PBS on their first play | 12-21 | Partial | beta12: `pbs_take_loops`, `cl_relay.lua`. Not tried in the game yet. |
-| Enhanced Proximity Voice Chat, so it works with PBS | 10-11, 10-12 ("A for now") | Partial | Voices muffled by walls, water and vehicles (`pbs_compat_epvc`); untested with a friend. |
-| HBOMBS, Nuke Pack 4, Garry's Bombs 5, GWarheads, GMissiles, ActMod | 10-11 | Partial | HBOMBS/GB4/GB5 blasts from their direction (`sh_compat.lua`), GB5 checked in game; Nuke Pack 4 uses `surface.PlaySound` (stays like vanilla); GWarheads/GMissiles not triggered by the test harness; ActMod partial (`docs/COMPAT_REPORT.md`). |
+| Enhanced Proximity Voice Chat, so it works with PBS | 10-11, 10-12 ("A for now") | Partial | Voices made quieter by walls, water and vehicles (`pbs_compat_epvc`); beta14 does the same for every other 3D voice chat (`pbs_voice_walls`) and for Media Player's screens and radios (`pbs_media_walls`). Untested with a friend. |
+| HBOMBS, Nuke Pack 4, Garry's Bombs 5, GWarheads, GMissiles, ActMod | 10-11 | Partial | HBOMBS/GB4/GB5 blasts from their direction (`sh_compat.lua`), GB5 checked in game; beta14: Nuke Pack 4 and GMissiles too, both checked in the game (each sound came from where the bomb went off); GWarheads not triggered by the test harness; ActMod partial (`docs/COMPAT_REPORT.md`). |
 | NPCs or pills using DrGBase | 10-11 | Done | DrGBase checked in game (partials test), Bon/Nosey nextbots pass. |
 | Work alongside ULX/ULib and the other addons that hook sounds | M0 finding | Done | PBS capture at ULib's `HOOK_LOW` so it runs last. |
 | "Sound Muffling Effect" overlap: removed by the owner | 10-11 | Dropped | Owner removed that addon. |

@@ -17,6 +17,7 @@ local DEDUPE_WINDOW = 0.15
 local PENDING_TIMEOUT = 0.5
 local HOLD_TIME = 0.3     -- how long a first play waits for PBS before falling back to vanilla
 local TAKEOVER_TIME = 30  -- how long PBS may still take over a loop the game started meanwhile
+local VOICE_RETRY = 0.25   -- seconds until a loop that found every voice taken asks again
 
 local names = {}          -- sound id -> wave name (from registrations)
 local pending = {}        -- START events waiting for their registration
@@ -116,7 +117,32 @@ end
 -- beta13 they stopped, and stayed silent until their add-on started them anew). The server does the
 -- same for the ones it sent (sv_relay.lua).
 local handed = {}
+-- The server's loops this client heard when it left PBS; and those its own code stopped (id -> entity,
+-- name, channel): the server doesn't know of that stop and would start them again on the way.
+local away, stoppedHere = {}, {}
+-- Loops the game plays itself, by entity and channel: a sound there ends them, as in Source, but the
+-- game never hears of one PBS takes (ReplaceOnChannel).
+local gameLoops = {}
+local StopGameCopy
+local function NoteGameLoop( entIndex, chan, name )
+	if ( entIndex == 0 or chan == CHAN_AUTO or chan == CHAN_STATIC ) then return end
+	gameLoops[ entIndex .. "|" .. chan ] = Rules.Loops( name ) and name or nil
+end
+local function StoppedHere( id, entIndex, name, chan )
+	stoppedHere[ id ] = { entIndex = entIndex, name = name, chan = chan }
+end
 function Relay.HandOver()
+	away = {}
+	for id, s in pairs( relayed ) do
+		if ( s.lifecycle and !s.holding ) then away[ id ] = { entIndex = s.entIndex, name = s.name, chan = s.chan } end
+	end
+	if ( next( stoppedHere ) ) then
+		for _, wait in ipairs( { 0.25, 1 } ) do   -- once the server's copies are here
+			timer.Simple( wait, function()
+				for _, h in pairs( stoppedHere ) do StopGameCopy( h.name, Entity( h.entIndex ), h.entIndex, h.chan ) end
+			end )
+		end
+	end
 	for key, s in pairs( locals ) do
 		if ( s.ends == math.huge and !s.vanilla and ( ( s.entIndex or 0 ) == 0 or IsValid( s.ent ) ) ) then
 			StopSoundRecord( s, 0.05 )
@@ -130,7 +156,7 @@ function Relay.HandOver()
 			end
 			C.reemitting = false
 			handed[ #handed + 1 ] = { kind = "local", name = s.name, ent = s.ent, entIndex = s.entIndex, origName = s.origName, chan = s.chan, volume = s.vol, pitch = s.pitch, level = s.level,
-				flags = 0, patch = s.patch, eventPos = s.pos or vector_origin, pos = s.pos or vector_origin, ownDoppler = s.ownDoppler, since = SysTime(), compared = PBS.Engine.Ready() }
+				flags = 0, patch = s.patch, eventPos = s.seenAt or s.pos or vector_origin, pos = s.seenAt or s.pos or vector_origin, ownDoppler = s.ownDoppler, since = SysTime(), compared = PBS.Engine.Ready() }
 		end
 	end
 end
@@ -142,6 +168,8 @@ function Relay.TakeBack()
 		if ( takeLoops:GetBool() and ( h.patch or h.compared ) ) then
 			h.since, h.deadline = now - ( real - h.since ), now + TAKEOVER_TIME
 			takeovers[ #takeovers + 1 ] = h
+		else
+			NoteGameLoop( h.entIndex or 0, h.chan or CHAN_AUTO, h.name )
 		end
 	end
 	handed = {}
@@ -154,10 +182,23 @@ local function CancelHanded( entIndex, name, origName )
 		if ( h.entIndex == entIndex and ( h.name == name or ( origName and h.origName == origName ) ) ) then table.remove( handed, i ) end
 	end
 end
+-- Its volume or pitch changed, or another sound took its channel (ReplaceOnChannel's rule).
+local function ChangeHanded( entIndex, name, volume, pitch )
+	for _, h in ipairs( handed ) do
+		if ( h.entIndex == entIndex and h.name == name and !h.patch ) then h.volume, h.pitch = volume or h.volume, pitch or h.pitch end
+	end
+end
+local function ReplaceHanded( entIndex, chan, name, patch )
+	if ( entIndex == 0 or chan == CHAN_STATIC ) then return end
+	for i = #handed, 1, -1 do
+		local h = handed[ i ]
+		if ( h.entIndex == entIndex and h.chan == chan and ( chan != CHAN_AUTO or h.name == name ) and !( patch and h.patch == patch ) ) then table.remove( handed, i ) end
+	end
+end
 
 -- Stops the copy the game plays: on its own channel, and by its name on the entity. (A stop for a
 -- sound that isn't there does nothing; one that missed would leave the loop playing twice.)
-local function StopGameCopy( name, ent, entIndex, chan, pos )
+function StopGameCopy( name, ent, entIndex, chan, pos )
 	C.reemitting = true
 	EmitSound( name, pos or vector_origin, entIndex, chan or CHAN_AUTO, 0, 75, 4 --[[ SND_STOP ]], 100 )
 	if ( IsValid( ent ) ) then ent:StopSound( name ) end
@@ -180,6 +221,13 @@ function Relay.CountPlaying( name )
 	for _, s in pairs( relayed ) do if ( s.name == name and s.handle ) then n = n + 1 end end
 	for _, s in pairs( locals ) do if ( s.name == name and s.handle ) then n = n + 1 end end
 	return n
+end
+
+-- (Tests.) The volume of one of them.
+function Relay.VolumeOf( name )
+	for _, list in ipairs( { relayed, locals } ) do
+		for _, s in pairs( list ) do if ( s.name == name and s.handle ) then return s.heardVol or s.vol end end
+	end
 end
 
 function Relay.IsExplosion( name )
@@ -308,6 +356,7 @@ end
 local function TakeOverRelayed( s, now )
 	local t = s.takeover
 	if ( now > t.deadline ) then s.takeover = nil return end
+	if ( now < ( t.nextTry or 0 ) ) then return end
 	local e, name = t.e, s.name
 	local info = PBS.Engine.Info( name )   -- asking is what notices that it is ready
 	if ( !info and PBS.Engine.Pending( name ) ) then return end
@@ -318,7 +367,11 @@ local function TakeOverRelayed( s, now )
 	local ent = e.ent > 0 and Entity( e.ent ) or NULL
 	local pos, attached = PBS.Engine.SourcePosition( ent, e.pos, e.chan )
 	local handle, why, gain = PBS.Engine.Play( name, pos, IsValid( ent ) and ent:GetVelocity() or vector_origin, { level = e.level, pitch = e.pitch, volume = e.vol, chan = e.chan, ent = ent, attach = attached and vector_origin or nil, start = at, arrived = true } )
-	if ( why == "busy" ) then return end   -- again next frame
+	if ( why == "busy" ) then
+		t.nextTry = now + VOICE_RETRY
+		if ( info.loops ) then t.deadline = now + TAKEOVER_TIME end
+		return
+	end
 	s.takeover = nil
 	if ( !handle ) then return end
 	StopGameCopy( s.vanillaName, ent, s.entIndex, s.chan, s.pos )
@@ -330,6 +383,11 @@ end
 local function HandleEvent( e )
 	if ( e.type == N.START ) then
 		local name = names[ e.sound ]
+		local stopped = stoppedHere[ e.inst ]
+		if ( stopped and name ) then
+			if ( stopped.name == name and stopped.entIndex == e.ent ) then return end   -- the same one again, after Compare
+			stoppedHere[ e.inst ] = nil
+		end
 		if ( !name ) then
 			pending[ #pending + 1 ] = { e = e, t = Now() }
 			return
@@ -342,10 +400,13 @@ local function HandleEvent( e )
 	elseif ( e.type == N.UPDATE ) then
 		local s = relayed[ e.inst ]
 		if ( s ) then
+			-- One that ends by itself lasts longer when it is bent down.
+			if ( s.ends != math.huge and !s.holding ) then s.ends = Now() + math.max( 0, s.ends - Now() ) * math.max( 1, s.pitch or 100 ) / math.max( 1, e.pitch or 100 ) end
 			s.vol, s.pitch = e.vol, e.pitch
 			if ( s.holding ) then s.holding.e.vol, s.holding.e.pitch = e.vol, e.pitch end   -- it starts with these
 		end
 	else
+		stoppedHere[ e.inst ] = nil
 		local s = relayed[ e.inst ]
 		if ( s ) then
 			if ( !s.holding ) then StopSoundRecord( s, e.fade ) end   -- a held start just gets dropped: RetryRelayed sees it is gone
@@ -383,8 +444,10 @@ net.Receive( N.LIVE, function()
 	local live = {}
 	for i = 1, net.ReadUInt( 16 ) do live[ net.ReadUInt( 16 ) ] = true end
 	local now = Now()
+	for id in pairs( stoppedHere ) do if ( !live[ id ] ) then stoppedHere[ id ] = nil end end
 	for id, s in pairs( relayed ) do
-		if ( s.lifecycle and !live[ id ] and now - s.started > 1 ) then
+		-- (One that plays its file once ends by itself: the server only guesses how long it is.)
+		if ( s.lifecycle and s.ends == math.huge and !live[ id ] and now - s.started > 1 ) then
 			StopSoundRecord( s, 0.1 )
 			relayed[ id ] = nil
 			stats.watchdogStops = stats.watchdogStops + 1
@@ -401,6 +464,11 @@ end )
 -- it loops (in-game check 2026-11-02); world sounds never replace each other; a patch replaces
 -- itself.
 local function ReplaceOnChannel( entIndex, chan, name, patch )
+	local loop = entIndex != 0 and gameLoops[ entIndex .. "|" .. chan ]
+	if ( loop ) then
+		gameLoops[ entIndex .. "|" .. chan ] = nil
+		StopGameCopy( loop, Entity( entIndex ), entIndex, chan )
+	end
 	-- (A loop the game plays for now: the game may never hear of the sound that replaces it, so its
 	-- copy is stopped here, or it would play on underneath.)
 	for _, h in ipairs( takeovers ) do
@@ -483,6 +551,7 @@ end
 -- Once PBS has its file it goes on from where the game is. Returns true when settled.
 local function TakeOverLocal( h, now )
 	if ( h.cancelled or now > h.deadline ) then return true end
+	if ( now < ( h.nextTry or 0 ) ) then return false end
 	local info, patch = PBS.Engine.Info( h.name ), h.patch
 	if ( !info and PBS.Engine.Pending( h.name ) ) then return false end
 	if ( !info or ( patch and !patch:IsPlaying() ) or ( h.entIndex != 0 and !IsValid( h.ent ) ) ) then return true end
@@ -494,7 +563,11 @@ local function TakeOverLocal( h, now )
 	h.vel = IsValid( h.ent ) and !h.fixed and h.ent:GetVelocity() or nil
 	h.arrived = true   -- it is being heard already: no wait for it to travel here
 	local handle, why, gain = PlayLocal( h )
-	if ( why == "busy" ) then return false end
+	if ( why == "busy" ) then   -- every voice taken: a loop waits for one, however long
+		h.nextTry = now + VOICE_RETRY
+		if ( info.loops ) then h.deadline = now + TAKEOVER_TIME end
+		return false
+	end
 	if ( handle ) then
 		h.cancelled = true   -- settled: RecordLocal needn't stop it again
 		StopGameCopy( h.name, h.ent, h.entIndex, h.chan, h.eventPos )
@@ -511,7 +584,15 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	local flags = data.Flags or 0
 	local entIndex = Rules.EntityIndex( data.Entity )
 	if ( PBS.Engine.UseVanilla() ) then
-		if ( Rules.IsStop( flags ) ) then CancelHanded( entIndex, data.SoundName or "", data.OriginalSoundName ) end
+		local name, chan = data.SoundName or "", data.Channel or CHAN_AUTO
+		local ctx = C.Context()
+		local patch = ctx and ctx.patch
+		if ( Rules.IsStop( flags ) ) then CancelHanded( entIndex, name, data.OriginalSoundName )
+		elseif ( Rules.IsChange( flags ) and !patch ) then ChangeHanded( entIndex, name, data.Volume, data.Pitch )
+		else
+			ReplaceHanded( entIndex, chan, name, patch )
+			NoteGameLoop( entIndex, chan, name )
+		end
 		return
 	end
 	local name = data.SoundName or ""
@@ -551,6 +632,7 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	-- vanilla. Test drop 6: the underwater ambience kept playing after surfacing.
 	if ( !ctx and PBS.Engine.LoopsNow( name ) != false ) then
 		Trace( "engine_loop", name, entIndex, data, "vanilla: the game stops it where PBS can't see" )
+		NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name )
 		return
 	end
 	-- Addon stand-ins for what PBS simulates (sh_compat.lua).
@@ -642,7 +724,16 @@ function C.OnStopSound( ent, name )
 	end
 	for id, s in pairs( relayed ) do
 		-- (A held start is just dropped: RetryRelayed sees its slot is gone.)
-		if ( s.ent == ent and IsValid( ent ) and s.name == name ) then if ( !s.holding ) then StopSoundRecord( s, 0 ) end relayed[ id ] = nil end
+		if ( s.ent == ent and IsValid( ent ) and s.name == name ) then
+			if ( !s.holding ) then StopSoundRecord( s, 0 ) end
+			relayed[ id ] = nil
+			if ( s.lifecycle and s.ends == math.huge ) then StoppedHere( id, entIndex, name, s.chan ) end
+		end
+	end
+	if ( PBS.Engine and PBS.Engine.UseVanilla() ) then
+		for id, s in pairs( away ) do
+			if ( s.entIndex == entIndex and s.name == name ) then StoppedHere( id, entIndex, name, s.chan ) end
+		end
 	end
 end
 
@@ -659,7 +750,18 @@ end
 -- bomb plays its explosion and removes itself at once; removal test, 2026-10-12: vanilla kept
 -- the explosion going, PBS had cut it). Loops stop: vanilla would leave them playing forever.
 PBS.Hook( "EntityRemoved", "pbs_relay", function( ent, fullUpdate )
-	if ( fullUpdate ) then return end
+	if ( fullUpdate ) then
+		-- After a hitch in the connection everything is made anew under the same number: its loops go
+		-- along with it again once it is back (UpdateSounds; not at once, or it finds the old one).
+		for _, tbl in ipairs( { relayed, locals } ) do
+			for _, s in pairs( tbl ) do if ( s.ent == ent ) then s.ent, s.wasHere, s.findAt = NULL, nil, Now() + 0.1 end end
+		end
+		return
+	end
+	if ( next( gameLoops ) ) then
+		local its = "^" .. ent:EntIndex() .. "|"
+		for key in pairs( gameLoops ) do if ( string.find( key, its ) ) then gameLoops[ key ] = nil end end
+	end
 	for id, s in pairs( relayed ) do
 		-- (A vanilla copy played while the file was still loading: whether it loops is known by now.)
 		-- Only this entity's records are asked (round 14: every record was, with two Engine.Info calls
@@ -684,7 +786,7 @@ local UPDATE_INTERVAL = 1 / 30
 -- started it anew.
 -- One that soon loses it again waits longer each time: with more loops than voices they would
 -- otherwise take each other's in turn, all of them flickering.
-local VOICE_CHECK, VOICE_RETRY, VOICE_RETRY_MOST, VOICE_KEPT = 0.5, 0.25, 8, 3
+local VOICE_CHECK, VOICE_RETRY_MOST, VOICE_KEPT = 0.5, 8, 3
 local function Revive( s, now )
 	s.nextVoice = now + ( s.retry or VOICE_RETRY )
 	if ( ( s.vol or 1 ) < 0.004 or !s.lifecycle and ( s.entIndex or 0 ) != 0 and !IsValid( s.ent ) ) then return end
@@ -715,9 +817,9 @@ local function HasVoice( s, now )
 end
 
 -- A sound's volume and pitch as they are now, where it is now.
-local function Follow( s, pos, vel )
+local function Follow( s, pos, vel, inWater )
 	local gain = s.gain or 1
-	PBS.Engine.Update( s.handle, pos, vel, math.min( 1, s.vol or 1 ) * gain, s.pitch, gain > 1 and 2 or nil )
+	PBS.Engine.Update( s.handle, pos, vel, math.min( 1, s.vol or 1 ) * gain, s.pitch, gain > 1 and 2 or nil, inWater )
 end
 
 local due = {}   -- relayed loops the game plays for now
@@ -725,11 +827,12 @@ local function UpdateSounds( tbl, now )
 	for k, s in pairs( tbl ) do
 		-- Started on something this client had never seen (a car on the other side of the map): the sound
 		-- goes along with it once it is here. Only loops: the number of something gone is given out again.
-		if ( s.lifecycle and ( s.entIndex or 0 ) > 0 and !IsValid( s.ent ) and !s.wasHere ) then
+		local lasts = s.lifecycle or s.ends == math.huge
+		if ( lasts and ( s.entIndex or 0 ) > 0 and !IsValid( s.ent ) and !s.wasHere and now >= ( s.findAt or 0 ) ) then
 			local ent = Entity( s.entIndex )
 			if ( IsValid( ent ) ) then s.ent = ent end
 		end
-		if ( s.lifecycle and !s.wasHere and IsValid( s.ent ) ) then s.wasHere = true end
+		if ( lasts and !s.wasHere and IsValid( s.ent ) ) then s.wasHere = true end
 		if ( s.takeover ) then
 			due[ #due + 1 ] = s   -- after this: taking over writes a new record
 		elseif ( now > s.ends ) then
@@ -742,14 +845,16 @@ local function UpdateSounds( tbl, now )
 			-- A sound of the world's own, or one whose entity is gone: it stays where it is, but may fade.
 			s.nextUpdate = now + UPDATE_INTERVAL
 			if ( s.pos and !s.attached and ( s.vol != s.heardVol or s.pitch != s.heardPitch ) ) then
-				Follow( s, s.pos, vector_origin )
+				Follow( s, s.seenAt or s.pos, vector_origin )
 				s.heardVol, s.heardPitch = s.vol, s.pitch
 			end
 		elseif ( s.handle and now >= ( s.nextUpdate or 0 ) ) then
 			s.nextUpdate = now + UPDATE_INTERVAL
 			s.heardVol, s.heardPitch = s.vol, s.pitch
 			if ( s.attached ) then
-				Follow( s, vector_origin, vector_origin )   -- volume and pitch only: it follows the listener
+				-- Volume and pitch only: it follows the listener, and is under water when they are (not when
+				-- the map's 0 0 0 is: until beta13 your own sounds were dull and faint on such maps).
+				Follow( s, vector_origin, vector_origin, PBS.Engine.submerged == true )
 			elseif ( s.ent:IsDormant() ) then
 				-- Out of the PVS: GetPos() is stale, so don't follow it; the sound stays where it was
 				-- last seen, else where its event put it (volume and pitch still apply).

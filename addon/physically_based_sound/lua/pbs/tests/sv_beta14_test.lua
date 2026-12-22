@@ -20,22 +20,6 @@ local function Reply( ply, what, pos ) net.Start( "pbs_beta14" ) net.WriteString
 local LOOPS = {}   -- four that loop, picked by the client
 local prop, bot, stays, stops
 
--- As in the round 8 test: past a wall that a line from the player hits, on the floor there.
-local function BehindWall( ply )
-	local eye = ply:EyePos()
-	for i = 0, 31 do
-		local dir = Angle( 0, i * 11.25, 0 ):Forward()
-		local tr = util.TraceLine( { start = eye, endpos = eye + dir * 900, mask = MASK_SOLID_BRUSHONLY } )
-		if ( tr.Hit and !tr.HitSky ) then
-			local p = tr.HitPos + dir * 96
-			if ( bit.band( util.PointContents( p ), CONTENTS_SOLID ) == 0 ) then
-				local ground = util.TraceLine( { start = p, endpos = p - Vector( 0, 0, 300 ), mask = MASK_SOLID_BRUSHONLY } )
-				if ( ground.Hit and !ground.StartSolid ) then return ground.HitPos + Vector( 0, 0, 4 ) end
-			end
-		end
-	end
-end
-
 -- Voices come from the player there (as proximity voice addons have it), while the test runs.
 hook.Add( "PlayerCanHearPlayersVoice", "pbs_beta14_test", function( _, talker ) if ( talker == bot and IsValid( bot ) ) then return true, true end end )
 
@@ -78,10 +62,19 @@ function STEPS.bot_open( ply )
 	Reply( ply, "bot_open", pos )
 end
 function STEPS.bot_wall( ply )
-	local pos = BehindWall( ply )
-	if ( pos ) then bot:SetPos( pos ) end
-	Write( { kind = "bot_wall", placed = pos != nil, distance = pos and math.Round( pos:Distance( ply:GetPos() ) ) } )
-	Reply( ply, "bot_wall", pos )
+	bot:SetPos( net.ReadVector() )
+	Reply( ply, "bot_wall", bot:GetPos() )
+end
+-- Another proximity voice addon sets every volume itself while it is on: off, and on again after.
+local proximity
+function STEPS.proximity_off( ply )
+	local cvar = GetConVar( "proximity_enabled" )
+	if ( cvar and cvar:GetBool() ) then proximity = cvar:GetString() RunConsoleCommand( "proximity_enabled", "0" ) end
+	Reply( ply, "proximity_off" )
+end
+function STEPS.proximity_back( ply )
+	if ( proximity ) then RunConsoleCommand( "proximity_enabled", proximity ) end
+	Reply( ply, "proximity_back" )
 end
 function STEPS.bot_kick( ply )
 	if ( IsValid( bot ) ) then bot:Kick( "test done" ) end
