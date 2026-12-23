@@ -1,4 +1,4 @@
-# How good is PBS right now (2.0.0-beta14, December 2026)
+# How good is PBS right now (2.0.0-beta15, December 2026)
 
 An honest picture of where PBS stands, for the owner and for whoever works on it next. Every claim
 says how it is known: **heard** (the owner's own words after listening), **measured** (a test or
@@ -9,7 +9,7 @@ in-game run, with the numbers), or **not yet checked**.
 The core works and is fast. Direction, distance, doppler, walls, doors, room reverb and the sound
 map bake are solid and well tested, since beta14 in the game again too (the game tests had stopped at
 beta8). What is missing is **listening**. Big changes since beta4 fixed the owner's last complaints
-(corners, abrupt endings, wrong directions, Bon and Nosey) and beta10 to beta14 changed much of the
+(corners, abrupt endings, wrong directions, Bon and Nosey) and beta10 to beta15 changed much of the
 rest; they pass every test, but nobody has listened to them yet. Multiplayer with friends works
 but has barely been tried. A fair label is **a good beta that needs ears and a friends session
 before 2.0**.
@@ -32,7 +32,7 @@ before 2.0**.
 
 | Area | Result | How |
 |---|---|---|
-| Offline tests | 222 + 432 checks pass, Lua check clean (beta14) | `pbs_tests`, `pbs_soundmap_tests`, `tools/luacheck` (2026-12-23) |
+| Offline tests | 222 + 494 checks pass, Lua check clean (beta15) | `pbs_tests`, `pbs_soundmap_tests`, `tools/luacheck` (2026-12-23) |
 | Frame cost | PBS adds 1.4 ms a frame in a busy scene on gm_construct (2.3 ms in round 8; 0.7 cost 35.5 ms on Fazbear's Forgotten against 11.6-13.1 ms for beta1). With `pbs_enable 0` nothing of PBS runs. | `perf` in-game test, beta8 |
 | Starting a sound in another room | 73 microseconds on gm_construct, 36 on gm_boreas (was 2.2 ms and 143 ms) | Round 14 speed-up measurements (commit "2.0.0-beta8") |
 | Bake | gm_construct Normal 17 s and 572 MB (it said 643), Fazbear's Forgotten Fast 12 s and 76 MB (71); no frame over 46 ms meanwhile; loading a saved bake 0.6 s, no frame over 14 ms. (Beta8: gm_construct Accurate 31 s, Ultra 153 s) | `soundmap` in-game test, after beta13 (2026-12-22) |
@@ -49,7 +49,7 @@ before 2.0**.
 
 ## Built, tested, but not heard by the owner yet
 
-These came in betas 4 to 14 and pass their tests. Whether they sound right is **not yet checked**.
+These came in betas 4 to 15 and pass their tests. Whether they sound right is **not yet checked**.
 
 - Corners: reworked bending that holds a corner and follows you round several (beta4).
 - Abrupt endings: the room's reverb carries a recorded echo's tail, the far echo dies away, a stop
@@ -65,6 +65,9 @@ These came in betas 4 to 14 and pass their tests. Whether they sound right is **
 - Sounds add-ons play straight from a file, the camcorder's filter, loops taken over (beta12).
 - Walls and floors that carry sound, steps upstairs (beta13).
 - Reverb built anew, ways round buildings, voice chat and Media Player behind walls (beta14).
+- Walls, buildings and hills that block, guns that get quieter with distance and point somewhere, more of
+  the hall in far sounds, the room next to yours answering (beta15). The numbers are calculated and tested;
+  whether that much is good to play with is for ears.
 
 ## Weak spots we know about
 
@@ -84,9 +87,6 @@ Details and where to look are in `docs/ROADMAP.md`.
 - beta10's first bounces could click loudly (uncleared buffers); fixed in beta11, checked offline.
 - Not tried in the game yet: new maps baking by themselves, and Glide's engines through PBS (beta10).
 - How strong the thump through the ceiling and the first bounces should be is a guess until heard.
-- Walls let too much through, sounds behind buildings and hills come round them too strongly, and guns
-  sound as loud at 100 m as at 3 m. The numbers and the plan are in `docs/BETA14_PLAN.md`; they wait for
-  the owner's answers.
 - The strength of the camcorder filters is made from their descriptions, not compared with the game's.
 - Not built yet: a Max preset.
 - Some addons are only partly covered or untested: GWarheads, ActMod (`docs/COMPAT_REPORT.md`).

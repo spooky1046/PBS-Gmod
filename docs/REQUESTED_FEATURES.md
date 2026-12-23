@@ -168,7 +168,7 @@ See `docs/ROADMAP.md` for the plan.
 | Prop collisions with physics: a door blown or kicked into a wall heard down a hallway | 10-12 | Done | `sv_impacts.lua`, `pbs_impacts`. |
 | Metal and heavy objects really loud, ringing longer, sharper or heavier | 10-12 | Done | Impact mass in the relay (protocol 2), metal and heavy tone (`docs/DROP6_NOTES.md`). |
 | Bullets whoosh or crack past you; anyone the bullet passes except the shooter; physics-based crack and whizz; replace M9K's with an option, on by default | 10-12 | Done | `sv_nearmiss.lua`, `cl_nearmiss.lua`, `pbs_nearmiss`, `pbs_nearmiss_hear`, `pbs_compat_m9k_nearmiss` 1. |
-| Guns louder in front of the barrel | 10-12 Q20 | Done | `pbs_muzzle`. |
+| Guns louder in front of the barrel | 10-12 Q20 | Done | `pbs_muzzle`; since beta15 10 dB, and their echo stays as loud. |
 | Bon and "the new" pill, melee weapons like chainsaws and some map sounds played right next to you | 10-27 round 10 | Done | Takeover fixes, `pbs_trace` to find bypassing sounds, Realistic Chainsaw handled; beta4 game test: pill and 3 nextbots, every step relayed. |
 | Nosey's steps doubled; endless loops (elevators on gm_mallparking_plus) | 10-27 | Done | Loop watcher on the server, beta4 loop fix (vanilla does not loop 0x400 files); game: 0 copies left playing. |
 | "Bon and Nosey still not fixed" (sounds next to you for Bon, doubled steps for Nosey, both NPCs and players); decompile them | 10-27 round 11 | Done | Beta4: they are Lua plus models, read from the workshop files with `tools/gma.py`; game test passed (beta4 and beta8). Owner's listening not yet reported. |
@@ -257,8 +257,8 @@ other real-life sound effects were missing.
 
 ## Waiting on the owner
 
-- Listening on beta14: corners, next-room level, vents, room reverb, deafness feel, explosions indoors.
-- The four questions in `docs/BETA14_PLAN.md`: how much walls, buildings and distance should take.
+- Listening on beta15: how much walls, buildings and distance take, corners, next-room level, vents, room reverb, deafness feel, explosions indoors.
+- Whether the four recommended answers in `docs/BETA14_PLAN.md`, as built in beta15, sound right to them.
 - A session with friends: the "no module" friend's `pbs_status`, voice chat during deafness, a
   friend without the DLL, the weakest PC's `pbs_benchmark` file.
 - Whether to keep GWater2 (it crashes gm_boreas on the owner's AMD card, without PBS involved).

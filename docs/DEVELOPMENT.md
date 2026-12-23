@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (beta14): `pbs_tests` 222 checks,
-`pbs_soundmap_tests` 432 checks. One after the other they take about six minutes;
+returns 0 only when nothing failed. In December 2026 (beta15): `pbs_tests` 222 checks,
+`pbs_soundmap_tests` 494 checks. One after the other they take about six minutes;
 `powershell -File tools/run-tests.ps1` runs them side by side in under a minute.
 
 ```powershell
@@ -190,6 +190,7 @@ gm_construct.
 | `files` |  | beta12's addon sounds: files played with the `3d` flag and their stand-in channel, the gamemode asked once per sound, the game's player filter on PBS, a loop taken over once its file is read. |
 | `walls` | `map`, `spots` | beta13: noises and steps on the floor above and in the room next door, with walls carrying sound off and on (needs a bake of this version). |
 | `beta14` | `map` | Loops that go to the game and back when you compare, voice chat through a wall (a bot), nukes from their direction. |
+| `beta15` | `map`, `only`, `spots` | How loud things are, each setting off and on: a noise next door, behind a building, a gun 6 to 90 m off, a bot's gun pointing at you and away, a walk past a building, and what 48 sounds cost. |
 | `partials` |  | The partially supported addons set off in game. |
 | `compat` | `dump` | Server-side survey of installed addon Lua for the compatibility list. |
 | `drop6` | `maxWaves`, `only` | Settings window, presets and the drop 6 features. |

@@ -1,6 +1,6 @@
 # History
 
-How PBS got to 2.0.0-beta14, and the lessons that shaped it. Dates are 2026. The detailed plans
+How PBS got to 2.0.0-beta15, and the lessons that shaped it. Dates are 2026. The detailed plans
 and results of each step are in `docs/` (see `docs/README.md`); the commit log has the rest.
 
 ## The start: a plan, then milestones M0 to M5 (October 11-12)
@@ -73,6 +73,7 @@ kept for HRTF.
 | 2.0.0-beta12 | 12-22 | Rest of the baking plan (small cubes round buildings on big maps at every level, the emptiness round a map left out, less memory; bake version 13) and add-ons: sounds played straight from a file, Viewfinder's camcorder and the game's player filters, loops taken over once their file is read (`docs/BETA12_NOTES.md`). The Lua checker now finds unknown names. Offline tests only. | 573 offline checks. gm_boreas Normal 34 to 17-unit cubes, 25 to 31 s; de_school2 Ultra 798 to 622 MB. |
 | 2.0.0-beta13 | 12-22 | Sounds at an entity's feet no longer step through the floor to a listener below (an old bug, found while testing the next part); walls and floors carry sound (plan P3, `docs/BETA13_NOTES.md`). Offline tests only. | 585 offline checks. Steps upstairs heard as if there were no floor: 4442 of 5257 places on three real maps before, 17 now. A look at the walls takes 0.2 to 0.4 ms there. |
 | 2.0.0-beta14 | 12-23 | The first game tests since beta8, and reviewers in rounds over beta13 and each fix since (`docs/BETA14_NOTES.md`). Fixed: sounds on grass were muffled (beta13), bakes that stood still (since beta5), noises on your roof came in through it, loops around comparing with the normal game. New: the reverb built anew, halls whose treble dies with the air, ways round buildings, voice chat and Media Player behind walls, nukes from where they went off. | 222 + 432 checks. In the game (gm_construct, bots): loops, voices, nukes, walls. Unevenness of the reverb's tones over seven rooms 6.8-11.6 dB before, 6.4-7.6 now (a perfect one 5.6). |
+| 2.0.0-beta15 | 12-23 | How loud things are (`docs/BETA14_PLAN.md`, part 2; `docs/BETA15_NOTES.md`): walls block speech and steps by their weight, buildings and hills block, guns get quieter with distance and point somewhere, far sounds in a hall are more of the hall, the room next to yours answers a sound in yours. | 222 + 494 checks. A voice next door behind 3 cm of wood 16 dB quieter, steps behind a house 21, a gun there 10. Walks past houses on three real maps: sounds jump about as rarely as before (72 of 7567 steps of 10 cm over 6 dB, 65 before). |
 
 ## Lessons worth keeping
 

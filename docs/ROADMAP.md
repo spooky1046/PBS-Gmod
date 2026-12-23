@@ -1,13 +1,13 @@
 # Roadmap
 
-What is open after 2.0.0-beta14 (December 2026) and the plan for what comes next. Each item says
+What is open after 2.0.0-beta15 (December 2026) and the plan for what comes next. Each item says
 what it is, why it matters, where to look and how to tell it is done. Items marked [H] are
 hypotheses that need checking first; the rest were measured or read in the code.
 
 Round 15 (December 2026) is under way: `docs/ROUND15_PLAN.md` is the approved plan. Built: everything
-up to P3, better reverb (P5), and the add-ons but for GWarheads, ActMod and C6 (a robot test that plays
-through many add-ons). Next is distance you can hear (P4) and walls and corners that really block: `docs/BETA14_PLAN.md`
-has the four questions the owner has to answer first, and in its section 5 the numbers to build it by.
+up to P5 (since beta15 also distance you can hear, and walls and corners that really block:
+`docs/BETA14_PLAN.md`), and the add-ons but for GWarheads, ActMod and C6 (a robot test that plays
+through many add-ons).
 
 Before starting any of this, read "How a round of work goes" at the end: the owner approves the
 plan first.

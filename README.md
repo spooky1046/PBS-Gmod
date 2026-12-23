@@ -3,7 +3,7 @@
 Physically raycasted sound for GMod. PBS replaces the game's 3D world sound with sound that
 behaves like the real thing, built for headphones.
 
-**Status: 2.0.0-beta14 (December 2026), a private beta. It passes its tests offline and in the game; nobody has listened to its new parts yet (`docs/BETA14_NOTES.md`, `docs/STATUS.md`).**
+**Status: 2.0.0-beta15 (December 2026), a private beta. It passes its tests offline and in the game; nobody has listened to its new parts yet (`docs/BETA15_NOTES.md`, `docs/STATUS.md`).**
 
 ## What you hear
 

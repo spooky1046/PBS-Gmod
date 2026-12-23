@@ -18,7 +18,7 @@ It has two halves:
 | Binary module | `module/` | C++20 DLL `gmcl_pbs_win64.dll` for the **64-bit Windows GMod client**. Its own audio engine (WASAPI output through miniaudio, Steam Audio 4.8.1 for HRTF), map reading, occlusion, the sound map bake and sound travel. Also builds `pbs_baker.exe` (bakes run in their own process) and two offline test programs. |
 | Lua addon | `addon/physically_based_sound/` | Takes over the game's sounds (server relay plus client capture), drives the module, the settings window (F10), the bake prompt, deafness, doors, addon compatibility and the in-game tests. |
 
-Current version: **2.0.0-beta14** (December 2026). The project owner plays on a listen server with
+Current version: **2.0.0-beta15** (December 2026). The project owner plays on a listen server with
 about four friends; PBS only runs for players who installed it. Releases are private zips for
 friends, built with `tools/make-release.ps1`.
 
@@ -49,11 +49,11 @@ powershell -File tools/run-tests.ps1                 # both test programs side b
 ```
 
 All three must be green before you call anything done. Now: `pbs_tests` 222 checks,
-`pbs_soundmap_tests` 432 checks, luacheck 83 files, 0 errors. Two compiler warnings (C4456) are
+`pbs_soundmap_tests` 494 checks, luacheck 83 files, 0 errors. Two compiler warnings (C4456) are
 old and known. `phonon.dll` must sit next to any exe you run; the build copies it there, so
 don't copy an exe somewhere else on its own.
 
-`pbs_soundmap_tests.exe` has scene modes (`bake`, `rooms`, `corners`, `directions`, `engine`, `early`, `objects`, `walls`, `review`,
+`pbs_soundmap_tests.exe` has scene modes (`bake`, `rooms`, `corners`, `directions`, `engine`, `early`, `objects`, `walls`, `review`, `answers`, `farther`, `blocks`, `outside`,
 `handover`, `ultra`) and modes for real maps, such as `map <bsp> [voxel]`, `round <bsp> [voxel]`,
 `ultra <bsp> <fast|normal|accurate|ultra|doors|estimate>`, `format`, `frametime`, `handover <bsp>`
 and `life`. `docs/DEVELOPMENT.md` lists them all.

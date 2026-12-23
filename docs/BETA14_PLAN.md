@@ -1,8 +1,8 @@
 # beta14 plan: how sound behaves (distance, rooms, walls, corners)
 
 Part of the approved overhaul ([ROUND15_PLAN.md](ROUND15_PLAN.md), P4 and P5). The parts under
-"Needs your yes" change how the game sounds. Since 2026-12-23 they are being built for the version after
-beta14 with the recommended answers: the owner said to go on and was told which answers that means.
+"Needs your yes" change how the game sounds. They are built in beta15
+(2026-12-23) with the recommended answers: the owner said to go on and was told which answers that means.
 
 **[V]** = verified: read in the code and recalculated, measured, or tested. **[C]** = calculated from
 PBS's own formulas by a reviewer, not measured. **[H]** = a guess to settle by ear.
