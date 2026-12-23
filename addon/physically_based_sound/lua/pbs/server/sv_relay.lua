@@ -142,8 +142,8 @@ local function Unqueue( q, id )
 	return start
 end
 
-local function StopInstance( inst, fade )
-	unsettled[ inst ] = nil
+-- To everyone who hears it through PBS: it ends, over so many seconds.
+local function SendStop( inst, fade )
 	for ply in pairs( inst.players ) do
 		if ( IsValid( ply ) and ready[ ply ] ) then
 			local q = Queue( ply )
@@ -151,6 +151,11 @@ local function StopInstance( inst, fade )
 			if ( !Unqueue( q, inst.id ) ) then q.evr[ #q.evr + 1 ] = { type = N.STOP, inst = inst.id, fade = fade or 0 } end
 		end
 	end
+end
+
+local function StopInstance( inst, fade )
+	unsettled[ inst ] = nil
+	SendStop( inst, fade )
 	-- Stop the vanilla copy too.
 	if ( inst.vanillaPlayers and #inst.vanillaPlayers > 0 ) then
 		local rf = RecipientFilter()
@@ -247,6 +252,10 @@ local function ReplaceFor( players, entIndex, chan, name, loops, patch )
 		if ( other.vanillaPlayers and other.chan != CHAN_STATIC and !( patch and other.patch == patch )
 			and ( chan == CHAN_AUTO and other.name == name and ( loops or other.loops ) or chan != CHAN_AUTO and other.chan == chan ) ) then
 			for _, ply in ipairs( players ) do table.RemoveByValue( other.vanillaPlayers, ply ) end
+			if ( #other.vanillaPlayers == 0 and next( other.players ) == nil ) then   -- nobody left who hears it
+				unsettled[ other ] = nil
+				Forget( other )
+			end
 		end
 	end
 end
@@ -529,7 +538,9 @@ timer.Create( "pbs_relay_watch", 0.1, 0, function()
 	end
 	local now = CurTime()
 	for _, inst in pairs( instances ) do
-		if ( inst.watch ) then
+		if ( inst.fadeEnds ) then
+			if ( now > inst.fadeEnds ) then StopInstance( inst, 0 ) end
+		elseif ( inst.watch ) then
 			if ( !IsValid( inst.ent ) ) then
 				StopInstance( inst, 0.05 )
 			elseif ( inst.watch( inst.ent ) ) then
@@ -542,9 +553,17 @@ timer.Create( "pbs_relay_watch", 0.1, 0, function()
 	end
 end )
 
+-- A fade out (FadeOut): the game goes on changing the volume of its own copy until it is over. The record
+-- stays until then: those changes find it and go to whoever has the game's copy. Without it they were
+-- the game's, which starts a sound it isn't playing: you heard the loop once more, from its beginning
+-- and through every wall, while PBS's faded.
 function C.OnPatchStop( patch, fade )
 	local inst = byPatch[ patch ]
-	if ( inst ) then StopInstance( inst, fade ) end
+	if ( !inst ) then return end
+	if ( ( fade or 0 ) <= 0 ) then StopInstance( inst, 0 ) return end
+	SendStop( inst, fade )
+	inst.players, inst.watch = {}, nil
+	inst.fadeEnds = CurTime() + fade + 0.2
 end
 
 -- An entity removed while its sound plays: loops stop (vanilla would leave them playing

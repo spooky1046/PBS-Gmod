@@ -498,16 +498,30 @@ namespace pbs::soundmap
             // carries far more through; from a yard, where nothing rings, it is all there is: a shot 5 m
             // in front of an open garage hardly made it ring. Only with a clear line to the opening.
             const int sourceSpace = m_map.regions[ size_t( rs ) ].space;
+            // Feet and grenades are on the ground, and mostly in a cube the bake counts as ground: the
+            // line starts in the air next to it (review 5: over half of the lines were refused there).
+            Vec3 air = source;
+            for ( int k = 1; k <= 2 * std::max( 1, m_map.coarseScale ) && m_map.RegionAt( air, 0 ) < 0; k++ )
+                for ( float up : { 1.0f, -1.0f } )
+                {
+                    air = source + Vec3{ 0.0f, 0.0f, up * float( k ) * m_map.voxel };
+                    if ( m_map.RegionAt( air, 0 ) >= 0 ) break;
+                }
             auto straightOut = [ & ]( const Portal& p, float ringing ) -> float
             {
-                const Vec3 to = p.center - source;
-                const float units = Length( to ), d = units * kMetresPerUnit;
-                const float facing = units > 1.0f ? std::fabs( Dot( to, p.normal ) ) / units : 1.0f;
-                const float share = p.area * facing / ( 4.0f * kPi * d * d + 2.0f * p.area );
+                // The rectangle's solid angle over the sphere: up to a half, right in it.
+                const Vec3 rel = source - p.center;
+                const float u = Dot( rel, p.axisU ), v = Dot( rel, p.axisV ), h = std::max( 1.0f, std::fabs( Dot( rel, p.normal ) ) );
+                const float w2 = 0.5f * std::max( 1.0f, p.width ), h2 = 0.5f * std::max( 1.0f, p.height );
+                const auto corner = [ h ]( float a, float b ) { return std::atan2( a * b, h * std::sqrt( a * a + b * b + h * h ) ); };
+                const float whole = ( corner( w2 - u, h2 - v ) + corner( w2 + u, h2 - v ) + corner( w2 - u, h2 + v ) + corner( w2 + u, h2 + v ) ) / ( 4.0f * kPi );
+                const float filled = std::min( 1.0f, p.area / ( 4.0f * w2 * h2 * kMetresPerUnit * kMetresPerUnit ) );   // (it isn't always a rectangle)
+                const float share = std::clamp( whole * filled, 0.0f, 0.5f );
                 if ( share < 0.1f * ringing || m_map.voxel <= 0.0f ) return 0.0f;   // (not worth a look)
-                const int steps = int( units / m_map.voxel );
+                const Vec3 to = p.center - air;
+                const int steps = int( Length( to ) / m_map.voxel );
                 for ( int k = 1; k < steps; k++ )
-                    if ( m_map.RegionAt( source + to * ( float( k ) / float( steps ) ), 0 ) < 0 ) return 0.0f;
+                    if ( m_map.RegionAt( air + to * ( float( k ) / float( steps ) ), 0 ) < 0 ) return 0.0f;
                 return share;
             };
             while ( !queue.empty() )

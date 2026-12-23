@@ -60,7 +60,7 @@ local function Compare()
 	-- This client's own: a plain loop that stays, one that is stopped while comparing, and a patch.
 	me:EmitSound( OWN[ 1 ], 75, 100, 0.5, CHAN_STATIC )
 	me:EmitSound( OWN[ 2 ], 75, 100, 0.5, CHAN_STATIC )
-	local patch = CreateSound( me, OWN[ 3 ] )
+	local patch, patchName = CreateSound( me, OWN[ 3 ] ), OWN[ 3 ]
 	patch:PlayEx( 0.5, 100 )
 	Wait( 1.5 )
 	local rec = { kind = "compare", before = Counts( LOOPS ), ownBefore = Counts( OWN ) }
@@ -83,7 +83,8 @@ local function Compare()
 	rec.ok = table.concat( rec.after, "" ) == "1010" and table.concat( rec.ownAfter, "" ) == "101" and table.concat( rec.lateAfter, "" ) == "11" and table.concat( rec.during, "" ) == "0000"
 		and math.abs( rec.volumes[ 1 ] - 0.3 ) < 0.02 and math.abs( rec.volumes[ 2 ] - 0.2 ) < 0.02
 	Write( rec )
-	-- This client's motor on a channel of the can, and the server's "off" there: it stops.
+	-- This client's motor on a channel of the can, and the server's "off" there: it stops; also with no
+	-- voice left for the "off". One that is a sound patch goes on: whoever made it stops it.
 	local can = Entity( PROP )
 	if ( IsValid( can ) ) then
 		can:EmitSound( OWN[ 2 ], 75, 100, 0.5, CHAN_BODY )
@@ -92,9 +93,49 @@ local function Compare()
 		Ask( "motor_off" )
 		Wait( 1 )
 		motor.after = PBS.Relay.CountPlaying( OWN[ 2 ] )
-		motor.ok = motor.before == 1 and motor.after == 0
+		can:EmitSound( OWN[ 2 ], 75, 100, 0.5, CHAN_BODY )
+		Wait( 1 )
+		local play = PBS.Engine.Play
+		PBS.Engine.Play = function( name, ... ) if ( string.find( name, "button9", 1, true ) ) then motor.refused = true return nil, "busy" end return play( name, ... ) end
+		Ask( "motor_off" )
+		Wait( 1 )
+		PBS.Engine.Play = play
+		motor.afterBusy = PBS.Relay.CountPlaying( OWN[ 2 ] )
+		sound.Add( { name = "pbs_test.motor", channel = CHAN_BODY, volume = 0.5, level = 75, pitch = 100, sound = OWN[ 2 ] } )
+		local machine = CreateSound( can, "pbs_test.motor" )
+		machine:PlayEx( 0.5, 100 )
+		Wait( 1 )
+		motor.patchBefore = PBS.Relay.CountPlaying( OWN[ 2 ] )
+		Ask( "motor_off" )
+		for i = 1, 10 do machine:ChangePitch( 100 + i, 0 ) Wait( 0.1 ) end
+		motor.patchAfter = PBS.Relay.CountPlaying( OWN[ 2 ] )
+		machine:Stop()
+		motor.ok = motor.before == 1 and motor.after == 0 and motor.refused and motor.afterBusy == 0 and motor.patchBefore == 1 and motor.patchAfter == 1
 		Write( motor )
+		-- While comparing this client's own sound ends a loop of the server's: it stays ended.
+		Ask( "body_loop" )
+		Wait( 1 )
+		local ended = { kind = "ended", before = PBS.Relay.CountPlaying( LOOPS[ 2 ] ) }
+		RunConsoleCommand( "pbs_ab", "1" )
+		Wait( 1.5 )
+		can:EmitSound( "buttons/button9.wav", 75, 100, 0.5, CHAN_BODY )
+		Wait( 0.5 )
+		RunConsoleCommand( "pbs_ab", "0" )
+		Wait( 2 )
+		ended.after = PBS.Relay.CountPlaying( LOOPS[ 2 ] )
+		ended.ok = ended.before == 1 and ended.after == 0
+		Write( ended )
 	end
+	-- Patches faded out: nothing of it reaches the game, which would play them once more.
+	local left = 0
+	hook.Add( "EntityEmitSound", "pbs_beta14_left", function( data )
+		if ( !PBS.Capture.reemitting and PBS.Rules.IsChange( data.Flags or 0 ) and data.SoundName == patchName ) then left = left + 1 end
+	end, HOOK_MONITOR_LOW )
+	patch:FadeOut( 1 )
+	local server = Ask( "fade" ) or vector_origin
+	hook.Remove( "EntityEmitSound", "pbs_beta14_left" )
+	Write( { kind = "fade", server = server.x, own = left, after = { PBS.Relay.CountPlaying( LOOPS[ 3 ] ), PBS.Relay.CountPlaying( OWN[ 3 ] ) }, asked = server.y == 1,
+		ok = server.y == 1 and server.x == 0 and left == 0 and PBS.Relay.CountPlaying( LOOPS[ 3 ] ) == 0 and PBS.Relay.CountPlaying( OWN[ 3 ] ) == 0 } )
 	Ask( "loops_end" )
 	me:StopSound( OWN[ 1 ] )
 	me:StopSound( LATE[ 2 ] )

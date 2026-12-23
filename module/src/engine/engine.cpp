@@ -444,6 +444,7 @@ namespace pbs
         {
             RoomBus& b = m_roomBuses[ size_t( k ) ];
             b.reverb.Init( config.sampleRate );
+            b.reverb.CountFromTheSound( true );
             b.send.assign( size_t( config.frameSize ), 0.0f );
             b.wetL.assign( size_t( config.frameSize ), 0.0f );
             b.wetR.assign( size_t( config.frameSize ), 0.0f );
@@ -2854,7 +2855,18 @@ namespace pbs
                 if ( b.region < 0 ) continue;
                 b.idle = b.fed ? 0 : b.idle + 1;
                 b.loud += ( b.asked - b.loud ) * ( 1.0f - std::exp( -float( block ) / ( 0.2f * float( m_config.sampleRate ) ) ) );
-                if ( !b.fed && b.reverb.Silent() ) continue;   // nothing in it, nothing ringing
+                if ( !b.fed && b.reverb.Silent() )
+                {
+                    // Nothing in it, nothing ringing: the next sound finds it where it is then, not where
+                    // it was heard from last (review 5: into a room without a sound, and your first shot
+                    // there still came from its doorway, 16 dB too weak).
+                    b.own = b.appliedGain = -1.0f;
+                    b.hasFrom = false;
+                    b.fromAvg = Vec3{};
+                    b.fromAvgWeight = b.fromWeight = 0.0f;
+                    b.ears.Reset();
+                    continue;
+                }
             }
             ringing++;
             // Where it is heard from (round 11, directions): the energy-weighted opening of what fed

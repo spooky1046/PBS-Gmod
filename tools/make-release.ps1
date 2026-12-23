@@ -19,6 +19,11 @@ if ($init -notmatch 'PBS\.VERSION\s*=\s*"([^"]+)"') { throw "No PBS.VERSION in p
 $version = $matches[1]
 $moduleVersion = Get-Content -LiteralPath (Join-Path $repo "module\src\version.h") -Raw
 if ($moduleVersion -notmatch [regex]::Escape("""$version""")) { throw "module/src/version.h doesn't say $version" }
+# ... and the DLL was built after it was changed (the addon refuses one of another version). Asked before
+# anything of an earlier release is deleted.
+$dll = Join-Path $repo "module\build\$Config\gmcl_pbs_win64.dll"
+if (-not (Test-Path -LiteralPath $dll)) { throw "Missing $dll (build the module first)" }
+if (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($dll)).Contains($version)) { throw "The built DLL isn't ${version}: build the module first (tools/build-module.ps1 or cmake)" }
 
 $dist = Join-Path $repo "dist"
 $name = "PhysicallyBasedSound-$version"

@@ -589,10 +589,11 @@ namespace reviewtests
             Fmt( "alike %.2f at 100 Hz (without it %.2f), %.2f at 300 Hz, %.2f at 2.5 kHz; loudness within %.1f dB", bass, before, mid, treble, louder ) );
     }
 
-    // Middle band, filtered.
-    std::vector<double> Middle( const std::vector<float>& x, int rate )
+    // Middle band, filtered (or another one, narrower with a higher q).
+    template <class T>
+    std::vector<double> Middle( const std::vector<T>& x, int rate, double hz = 2500.0, double q = 1.0 )
     {
-        const double w = 6.283185307 * 2500.0 / rate, alpha = std::sin( w ) / 2.0, c = std::cos( w ), a0 = 1.0 + alpha;
+        const double w = 6.283185307 * hz / rate, alpha = std::sin( w ) / ( 2.0 * q ), c = std::cos( w ), a0 = 1.0 + alpha;
         std::vector<double> y( x.size() );
         double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
         for ( size_t i = 0; i < x.size(); i++ )
@@ -612,14 +613,15 @@ namespace reviewtests
         const int rate = 48000, n = rate * 4;
         struct { const char* what; float t[ 3 ], path; } rooms[] = {
             { "a carpeted bedroom", { 0.6f, 0.41f, 0.31f }, 2.4f }, { "a tiled bathroom", { 1.3f, 1.02f, 0.55f }, 1.8f },
-            { "the same with no way out", { 6.6f, 2.8f, 0.83f }, 1.8f }, { "a steel hangar", { 3.8f, 5.3f, 1.0f }, 16.0f } };
+            { "the same with no way out", { 6.6f, 2.8f, 0.83f }, 1.8f }, { "a street", { 0.55f, 0.43f, 0.3f }, 9.5f }, { "a steel hangar", { 3.8f, 5.3f, 1.0f }, 16.0f } };
         for ( const auto& room : rooms )
         {
-            std::vector<double> heard( size_t( n ), 0.0 );
+            std::vector<double> heard( size_t( n ), 0.0 ), treble( size_t( n ), 0.0 );
             for ( uint32_t seed = 1; seed <= 6; seed++ )
             {
                 RoomReverb reverb;
                 reverb.Init( rate );
+                reverb.CountFromTheSound( true );
                 reverb.Configure( room.t, room.path, seed );
                 std::vector<float> in( size_t( n ), 0.0f ), l( size_t( n ), 0.0f ), r( size_t( n ), 0.0f );
                 in[ 0 ] = 1.0f;
@@ -628,12 +630,29 @@ namespace reviewtests
                 {
                     const auto y = Middle( *ear, rate );
                     for ( size_t i = 0; i < y.size(); i++ ) heard[ i ] += y[ i ] * y[ i ];
+                    if ( room.path < 10.0f ) continue;
+                    const auto high = Middle( Middle( Middle( *ear, rate, 8000.0, 8.0 ), rate, 8000.0, 8.0 ), rate, 8000.0, 8.0 );
+                    for ( size_t i = 0; i < high.size(); i++ ) treble[ i ] += high[ i ] * high[ i ];
                 }
+            }
+            // How loud it is once it is there, against an even fade that began with the sound (its whole
+            // energy 1 per ear and seed: the level's own rule).
+            {
+                std::vector<float> click( size_t( rate / 10 ), 0.0f );
+                click[ 0 ] = 1.0f;
+                double made = 0.0;
+                for ( double y : Middle( click, rate ) ) made += y * y;
+                const double k = 13.8155 / room.t[ 1 ], from = room.path < 10.0f ? 0.1 : 0.3;
+                double late = 0.0;
+                for ( int i = int( from * rate ); i < int( ( from + 0.1 ) * rate ); i++ ) late += heard[ size_t( i ) ];
+                const double off = 10.0 * std::log10( late / 12.0 / made / ( std::exp( -k * from ) - std::exp( -k * ( from + 0.1 ) ) ) );
+                Check( std::fabs( off ) < 1.5, Fmt( "%s: %.1f to %.1f s after the sound it is %+.1f dB off an even fade", room.what, from, from + 0.1, off ) );
             }
             double all = 0.0, centre = 0.0;
             for ( size_t i = 0; i < heard.size(); i++ ) { all += heard[ i ]; centre += heard[ i ] * double( i ) / rate; }
             centre /= all;
-            if ( room.path < 10.0f )
+            if ( room.path > 5.0f && room.path < 10.0f ) continue;   // (its first 28 ms are the first bounces' own)
+            if ( room.path < 5.0f )
             {
                 // Against an even fade from the start.
                 double early = 0.0;
@@ -642,42 +661,136 @@ namespace reviewtests
                 Check( std::fabs( off ) < 2.5 && std::fabs( centre - 1.0 / k ) < std::max( 0.012, 0.05 / k ), Fmt( "%s: 10 to 20 ms after the sound its ring is %+.1f dB off an even fade; its middle at %.0f ms (%.0f)", room.what, off, centre * 1000.0, 1000.0 / k ) );
                 continue;
             }
-            double left = 0.0;
-            for ( size_t i = heard.size(); i-- > 0; ) { left += heard[ i ]; heard[ i ] = left; }
-            size_t a = 0, b = 0;
-            while ( heard[ a ] > heard[ 0 ] * 0.316 ) a++;
-            while ( heard[ b ] > heard[ 0 ] * 0.0316 ) b++;
-            const double rings = 6.0 * double( b - a ) / rate;
+            // The time to fall by 60 dB, from -5 to -15 dB of what is left to come.
+            auto ringTime = [ & ]( std::vector<double>& e )
+            {
+                double left = 0.0;
+                for ( size_t i = e.size(); i-- > 0; ) { left += e[ i ]; e[ i ] = left; }
+                size_t a = 0, b = 0;
+                while ( e[ a ] > e[ 0 ] * 0.316 ) a++;
+                while ( e[ b ] > e[ 0 ] * 0.0316 ) b++;
+                return 6.0 * double( b - a ) / rate;
+            };
+            const double rings = ringTime( heard ), high = ringTime( treble );
+            // The air's loss grows with the square of the frequency: at 8 kHz it lies between the two so.
+            const double air = ( 1.0 / room.t[ 2 ] - 1.0 / room.t[ 1 ] ) / ( 100.0 - 6.25 ), want = 1.0 / ( 1.0 / room.t[ 1 ] + air * ( 64.0 - 6.25 ) );
+            Check( std::fabs( high / want - 1.0 ) < 0.15, Fmt( "%s: at 8 kHz it rings %.2f s (%.2f in air that takes the treble)", room.what, high, want ) );
             Check( std::fabs( rings / room.t[ 1 ] - 1.0 ) < 0.1, Fmt( "%s set to %.1f s in the middle and %.1f in the treble rings %.1f s in the middle", room.what, room.t[ 1 ], room.t[ 2 ], rings ) );
         }
     }
 
     // A sound in the open just outside a building's opening goes in by the opening itself, not only by
-    // what rings out there (nothing does).
+    // what rings out there (nothing does). Friends, NPCs and grenades sound at their feet, on ground that
+    // lies anywhere in the bake's cubes; and the closer, the more goes in, up to a half in the opening.
     void TestInFrontOfAGarage()
     {
         std::puts( "a sound in front of an open garage makes it ring" );
+        double most = 0.0, falls = 0.0;
+        int heights = 0;
+        for ( int k = 0; k < 8; k++ )
+        {
+            Scene s( 0.05f );
+            SkyYard( s, 1600, 1200 );
+            s.Add( { -200, -200, -40.0f - 3.0f * float( k ) }, { 200, 200, -16 } );   // (moves the cubes)
+            // 12 x 8 x 3 m inside, its front (x = 0) open 200 wide and 118 high.
+            s.Add( { 0, -173, 118 }, { 488, 173, 134 } );
+            s.Add( { 472, -173, 0 }, { 488, 173, 118 } );
+            s.Add( { 0, -173, 0 }, { 472, -157, 118 } );
+            s.Add( { 0, 157, 0 }, { 472, 173, 118 } );
+            s.Add( { 0, -157, 0 }, { 16, -100, 118 } );
+            s.Add( { 0, 100, 0 }, { 16, 157, 118 } );
+            SoundMap m;
+            if ( !s.Bake( m, { { 200, 0, 64 }, { -400, 0, 64 } } ) ) { Check( false, "the garage bakes" ); return; }
+            const Vec3 you{ 240, 0, 64 }, front{ -197, 0, 64 }, beside{ -20, 700, 64 }, inside{ 120, 60, 64 };
+            const Propagator p( m );
+            const int in = m.RegionAt( you ), out = m.RegionAt( front );
+            const Portal* door = in >= 0 && out >= 0 ? PortalBetween( m, in, out ) : nullptr;
+            if ( in == out || !door ) { Check( false, "the garage is a room of its own" ); return; }
+            // By hand: what of a sphere round the sound the opening takes, added up in small pieces.
+            auto byHand = [ & ]( Vec3 at )
+            {
+                double part = 0.0;
+                const float w = door->width, h = door->height;
+                for ( int a = 0; a < 60; a++ )
+                    for ( int b = 0; b < 60; b++ )
+                    {
+                        const Vec3 to = door->center + door->axisU * ( w * ( ( float( a ) + 0.5f ) / 60.0f - 0.5f ) ) + door->axisV * ( h * ( ( float( b ) + 0.5f ) / 60.0f - 0.5f ) ) - at;
+                        const double d2 = Dot( to, to );
+                        part += w * h / 3600.0 * std::fabs( Dot( to, door->normal ) ) / ( d2 * std::sqrt( d2 ) ) / 12.566371;
+                    }
+                return part * door->area / ( UnitsToMetres( w ) * UnitsToMetres( h ) ) + door->area / p.Absorption( out, 1 );
+            };
+            const float own = p.Compute( you, inside ).reverberant[ 1 ];
+            auto under = [ & ]( Vec3 at ) { return 10.0 * std::log10( std::max( 1e-9f, p.Compute( you, at ).reverberant[ 1 ] / own ) ); };
+            if ( k == 0 )
+            {
+                const double ring = under( front ), round = under( beside ), hand = 10.0 * std::log10( byHand( front ) );
+                Check( std::fabs( ring - hand ) < 0.5 && ring > round + 10.0, Fmt( "%.1f m in front of it: %.1f dB under the same sound inside (%.1f by hand); round the corner %.1f", UnitsToMetres( door->center.x - front.x ), -ring, -hand, -round ) );
+            }
+            for ( float z : { 0.03f, 64.0f } )
+            {
+                const Vec3 at{ -197, 0, z };
+                most = std::max( most, std::fabs( under( at ) - 10.0 * std::log10( byHand( at ) ) ) );
+                double last = -99.0;
+                for ( float d = 118.0f; d > 3.0f; d *= 0.8f )
+                {
+                    const double now = under( { door->center.x - d, 60, z } );
+                    falls = std::max( falls, last - now );
+                    last = now;
+                }
+                falls = std::max( falls, -3.5 - last );   // (in the opening half of it goes in)
+            }
+            heights++;
+        }
+        Check( heights == 8 && most < 1.0, Fmt( "on the ground or at a head's height, for 8 heights of the ground: at most %.1f dB off by hand", most ) );
+        Check( falls < 0.3, Fmt( "from 3 m to the opening it only rises, to nearly a half (falls %.1f dB at most)", std::max( 0.0, falls ) ) );
+    }
+
+    // A room's reverb that has gone silent takes its new place at once: the room you walked into without a
+    // sound is all round you, the one you left comes from its doorway, from the very first shot.
+    void TestFirstShotInARoom()
+    {
+        std::puts( "the first shot after a quiet walk into another room" );
         Scene s( 0.05f );
-        SkyYard( s, 1600, 1200 );
-        // 12 x 8 x 3 m inside, its front (x = 0) open 200 wide and 112 high.
-        s.Add( { 0, -173, 118 }, { 488, 173, 134 } );
-        s.Add( { 472, -173, 0 }, { 488, 173, 118 } );
-        s.Add( { 0, -173, 0 }, { 472, -157, 118 } );
-        s.Add( { 0, 157, 0 }, { 472, 173, 118 } );
-        s.Add( { 0, -157, 0 }, { 16, -100, 118 } );
-        s.Add( { 0, 100, 0 }, { 16, 157, 118 } );
-        SoundMap m;
-        if ( !s.Bake( m, { { 200, 0, 64 }, { -400, 0, 64 } } ) ) { Check( false, "the garage bakes" ); return; }
-        const Vec3 you{ 240, 0, 64 }, front{ -197, 0, 64 }, beside{ -20, 700, 64 }, inside{ 120, 60, 64 };
-        const Propagator p( m );
-        const int in = m.RegionAt( you ), out = m.RegionAt( front );
-        const Portal* door = in >= 0 && out >= 0 ? PortalBetween( m, in, out ) : nullptr;
-        if ( in == out || !door ) { Check( false, "the garage is a room of its own" ); return; }
-        const float ring = p.Compute( you, front ).reverberant[ 1 ], round = p.Compute( you, beside ).reverberant[ 1 ], own = p.Compute( you, inside ).reverberant[ 1 ];
-        const float metres = UnitsToMetres( std::sqrt( Dot( door->center - front, door->center - front ) ) );
-        const float expected = door->area / ( 4.0f * 3.14159265f * metres * metres + 2.0f * door->area ) + door->area / p.Absorption( out, 1 );
-        Check( std::fabs( 10.0f * std::log10( ring / own / expected ) ) < 0.5f && ring > 10.0f * round,
-            Fmt( "%.1f m in front of it: %.1f dB under the same sound inside (%.1f by hand); round the corner %.1f", metres, -10.0 * std::log10( ring / own ), -10.0 * std::log10( expected ), -10.0 * std::log10( round / own ) ) );
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 160, 144 } );
+        s.Add( { 400, 240, 0 }, { 416, 400, 144 } );
+        auto m = std::make_shared<SoundMap>();
+        if ( !s.Bake( *m, { { 200, 200, 64 }, { 600, 200, 64 } } ) || m->RegionAt( { 200, 60, 64 } ) == m->RegionAt( { 600, 60, 64 } ) ) { Check( false, "the two rooms bake" ); return; }
+        const Vec3 one{ 200, 60, 64 }, two{ 600, 60, 64 }, shot{ 700, 330, 64 };
+        // Walks through `places`, a shot in the second room from each; the last one's tail.
+        auto tail = [ & ]( std::initializer_list<Vec3> places )
+        {
+            EngineRig rig;
+            if ( !rig.Start() ) return -200.0;
+            rig.Use( s, m );
+            auto noise = MakeNoise( rig.engine.SampleRate() );
+            noise.frames = rig.engine.SampleRate() / 20;
+            noise.samples.resize( size_t( noise.frames * noise.channels ) );
+            const SoundId burst = rig.engine.Sounds().AddMade( "burst", std::move( noise ) );
+            double heard = -200.0;
+            for ( Vec3 at : places )
+            {
+                ListenerState l;
+                l.position = at;
+                rig.engine.SetListener( l );
+                for ( int i = 0; i < 20; i++ ) { rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) ); }
+                PlayParams p;
+                p.sound = burst;
+                p.position = shot;
+                p.level = 140;
+                rig.engine.Play( p );
+                rig.Render( 0.2f );
+                heard = TotalDb( rig.Render( 0.2f ) );
+                rig.Render( 1.0f );
+                for ( int i = 0; i < 400 && rig.engine.Stats().roomReverbs > 0; i++ ) rig.Render( 0.1f );   // until nothing rings
+            }
+            rig.engine.Shutdown();
+            return heard;
+        };
+        const double into = tail( { one, two } ), there = tail( { two } ), out = tail( { two, one } ), never = tail( { one } );
+        Check( std::fabs( into - there ) < 1.5 && std::fabs( out - never ) < 1.5 && there > never + 3.0,
+            Fmt( "in the room you walked into %.1f dB (%.1f for one who was always there), from the one you left %.1f (%.1f)", into, there, out, never ) );
     }
 
     // Into another room while something plays in the old one: the new room rings with what gets in there,
@@ -868,6 +981,7 @@ namespace reviewtests
         TestTwoEars();
         TestWhenTheRingStarts();
         TestInFrontOfAGarage();
+        TestFirstShotInARoom();
         TestIntoAnotherRoom();
         TestBadSampleInARoom();
         TestLeavingTheMap();

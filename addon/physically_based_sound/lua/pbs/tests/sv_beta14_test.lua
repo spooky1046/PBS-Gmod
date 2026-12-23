@@ -23,6 +23,13 @@ local prop, bot, stays, stops
 -- Voices come from the player there (as proximity voice addons have it), while the test runs.
 hook.Add( "PlayerCanHearPlayersVoice", "pbs_beta14_test", function( _, talker ) if ( talker == bot and IsValid( bot ) ) then return true, true end end )
 
+-- What PBS leaves to the game of these loops' changes of volume, by name (ULib runs this one after PBS's,
+-- and only when PBS had no answer).
+local leftToGame = {}
+hook.Add( "EntityEmitSound", "pbs_beta14_left", function( data )
+	if ( !PBS.Capture.reemitting and PBS.Rules.IsChange( data.Flags or 0 ) ) then leftToGame[ data.SoundName ] = ( leftToGame[ data.SoundName ] or 0 ) + 1 end
+end, HOOK_MONITOR_LOW )
+
 local STEPS = {}
 function STEPS.loops( ply )
 	prop = ents.Create( "prop_physics" )
@@ -52,6 +59,16 @@ function STEPS.which( ply ) Reply( ply, "which", Vector( IsValid( prop ) and pro
 function STEPS.motor_off( ply )
 	prop:EmitSound( "buttons/button9.wav", 75, 100, 0.5, CHAN_BODY )
 	Reply( ply, "motor_off" )
+end
+function STEPS.body_loop( ply )
+	prop:EmitSound( LOOPS[ 2 ], 75, 100, 0.8, CHAN_BODY )
+	Reply( ply, "body_loop" )
+end
+-- A patch faded out: a second and a half later, how many of its changes went to the game.
+function STEPS.fade( ply )
+	leftToGame = {}
+	stays:FadeOut( 1 )
+	timer.Simple( 1.5, function() Reply( ply, "fade", Vector( leftToGame[ LOOPS[ 3 ] ] or 0, HOOK_MONITOR_LOW and 1 or 0, 0 ) ) end )
 end
 function STEPS.loops_end( ply )
 	if ( stays ) then stays:Stop() end

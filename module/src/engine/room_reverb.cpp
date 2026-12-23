@@ -29,13 +29,13 @@ namespace pbs
         float TapSign( int i, int t ) { return ( ( uint32_t( i * 37 + t * 101 + 11 ) * 2654435761u ) >> 31 ) ? -1.0f : 1.0f; }
 
         // The absorption filter's gain at angular frequency w (radians per sample):
-        // |high + (mid - high) LP5 + (low - mid) LP1|, LP a one-pole lowpass a / (1 - (1 - a) / z).
+        // |high + (mid - high) LP5^2 + (low - mid) LP1|, LP a one-pole lowpass a / (1 - (1 - a) / z).
         float FilterGain( float low, float mid, float high, float a1, float a5, float w )
         {
             const std::complex<float> zi = std::polar( 1.0f, -w );
             const std::complex<float> lp1 = a1 / ( 1.0f - ( 1.0f - a1 ) * zi );
             const std::complex<float> lp5 = a5 / ( 1.0f - ( 1.0f - a5 ) * zi );
-            return std::abs( high + ( mid - high ) * lp5 + ( low - mid ) * lp1 );
+            return std::abs( high + ( mid - high ) * lp5 * lp5 + ( low - mid ) * lp1 );
         }
     }
 
@@ -53,9 +53,11 @@ namespace pbs
         for ( auto& line : m_lines ) line.assign( size_t( limit ), 0.0f );
         for ( int k = 0; k < 4; k++ ) m_ap[ size_t( k ) ].assign( size_t( NextPrime( int( kAllpass[ k ] * float( sampleRate ) ) ) ), 0.0f );
         m_lp1Coeff = 1.0f - std::exp( -6.2831853f * 1000.0f / float( sampleRate ) );
-        // (5 kHz up to beta13: this gentle a filter then took 2.5 kHz down with the treble, and a hangar
-        // whose middle rings 5 s and its treble 1 s got 3.9 s there.)
-        m_lp5Coeff = 1.0f - std::exp( -6.2831853f * 8000.0f / float( sampleRate ) );
+        // (Up to beta13 one lowpass at 5 kHz: that gentle a filter takes 2.5 kHz down with the treble, and a
+        // hangar whose middle rings 5 s and its treble 1 s got 3.9 s there. One at 8 kHz let 8 to 10 kHz
+        // ring half as long again as the air does. Two after each other at 10 kHz follow the air, whose
+        // loss grows with the square of the frequency, within a tenth up to 8 kHz.)
+        m_lp5Coeff = 1.0f - std::exp( -6.2831853f * 10000.0f / float( sampleRate ) );
         m_earsCoeff = EarsAlike::Coefficient( sampleRate );
         m_length.fill( 0 );
     }
@@ -119,7 +121,7 @@ namespace pbs
         const float rate = float( m_rate );
         float w[ 3 ];
         for ( int b = 0; b < 3; b++ ) w[ b ] = 6.2831853f * std::min( kBandHz[ b ], 0.45f * rate ) / rate;
-        double mid2 = 0.0, first2 = 0.0;
+        double mid2 = 0.0, first2 = 0.0, begins = 0.0;
         const float share = kShare / std::sqrt( float( m_taps ) );
         for ( int i = 0; i < kLines; i++ )
         {
@@ -128,6 +130,7 @@ namespace pbs
             // gentle, so each band's gain leaks into its neighbours: the gains are corrected until
             // the filter's response at each band's centre is the target (a few rounds converge).
             const float len = float( m_length[ k ] );
+            begins += double( len ) / double( 2 * m_taps * kLines );
             float target[ 3 ], g[ 3 ];
             for ( int b = 0; b < 3; b++ ) g[ b ] = target[ b ] = std::pow( 10.0f, -3.0f * len / ( m_t60[ b ] * rate ) );
             for ( int round = 0; round < 6; round++ )
@@ -161,6 +164,11 @@ namespace pbs
         first2 /= double( kLines ) * double( m_taps );   // (what comes out the first time; the same as mid2 when fed at the start only)
         const double energy = first2 / ( double( kLines ) * std::max( 1e-6, 1.0 - mid2 ) );
         m_inputGain = float( 1.035 / std::sqrt( std::max( 1e-9, energy ) ) );
+        if ( m_fromTheSound )
+        {
+            for ( int n : m_apLength ) begins += double( n );
+            m_inputGain *= float( std::exp( -0.5 * 13.8155 / m_t60[ 1 ] * begins / rate ) );
+        }
     }
 
     void RoomReverb::Reset()
@@ -169,6 +177,7 @@ namespace pbs
         for ( int k = 0; k < 4; k++ ) std::fill( m_ap[ size_t( k ) ].begin(), m_ap[ size_t( k ) ].begin() + m_apLength[ size_t( k ) ], 0.0f );
         m_lp1.fill( 0.0f );
         m_lp5.fill( 0.0f );
+        m_lp5b.fill( 0.0f );
         m_apPos.fill( 0 );
         m_ears.Reset();
         m_energy = 0.0f;
@@ -230,13 +239,15 @@ namespace pbs
             {
                 const int i = q * 4;
                 const __m128 in4 = _mm_loadu_ps( y + i );
-                __m128 lp1 = _mm_loadu_ps( &m_lp1[ size_t( i ) ] ), lp5 = _mm_loadu_ps( &m_lp5[ size_t( i ) ] );
+                __m128 lp1 = _mm_loadu_ps( &m_lp1[ size_t( i ) ] ), lp5 = _mm_loadu_ps( &m_lp5[ size_t( i ) ] ), lp5b = _mm_loadu_ps( &m_lp5b[ size_t( i ) ] );
                 lp1 = _mm_add_ps( lp1, _mm_mul_ps( c1, _mm_sub_ps( in4, lp1 ) ) );
                 lp5 = _mm_add_ps( lp5, _mm_mul_ps( c5, _mm_sub_ps( in4, lp5 ) ) );
                 _mm_storeu_ps( &m_lp1[ size_t( i ) ], lp1 );
                 _mm_storeu_ps( &m_lp5[ size_t( i ) ], lp5 );
+                lp5b = _mm_add_ps( lp5b, _mm_mul_ps( c5, _mm_sub_ps( lp5, lp5b ) ) );
+                _mm_storeu_ps( &m_lp5b[ size_t( i ) ], lp5b );
                 const __m128 o = _mm_add_ps( _mm_mul_ps( _mm_loadu_ps( &m_take[ size_t( i ) ] ), in4 ),
-                    _mm_add_ps( _mm_mul_ps( _mm_loadu_ps( &m_take5[ size_t( i ) ] ), lp5 ), _mm_mul_ps( _mm_loadu_ps( &m_take1[ size_t( i ) ] ), lp1 ) ) );
+                    _mm_add_ps( _mm_mul_ps( _mm_loadu_ps( &m_take5[ size_t( i ) ] ), lp5b ), _mm_mul_ps( _mm_loadu_ps( &m_take1[ size_t( i ) ] ), lp1 ) ) );
                 left = _mm_add_ps( left, _mm_mul_ps( o, _mm_loadu_ps( kSignL + i ) ) );
                 right = _mm_add_ps( right, _mm_mul_ps( o, _mm_loadu_ps( kSignR + i ) ) );
                 // Within the four: sums and differences of neighbours, then of pairs.

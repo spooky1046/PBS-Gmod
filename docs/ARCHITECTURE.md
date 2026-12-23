@@ -148,7 +148,7 @@ Rule: **worker threads never call Lua.** Lua polls status functions from the gam
   matrix, 3-band absorption set from the baked reverb time; 8 lines up to beta13). 6 room buses
   plus 2 that let tails fade out. A sound enters each line at up to 12 places along it, and the
   diffusers in front are as long as the room allows, so the tail starts right after the first
-  bounces, however small the room; the treble splits off at 8 kHz. Each sound is sent with its own level per band, so what came
+  bounces, however small the room; the treble splits off at 10 kHz with two filters after each other, which follows the air up there. Each sound is sent with its own level per band, so what came
   through a shut door also rings dull. In your own room the two ears share the bass
   (`EarsAlike` in `filters.h`), as they do in a real one.
 - `limiter.h/.cpp`: look-ahead master limiter, ceiling -1 dBFS.

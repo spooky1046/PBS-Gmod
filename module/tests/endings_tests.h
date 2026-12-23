@@ -531,17 +531,33 @@ static void TestEndings()
 
     // F6: walking out of a ringing room, its tail goes to the doorway behind you over 0.4 s.
     {
-        size_t crossTest = 0, crossControl = 0;
-        const auto test = endings::LeaveRoom( rig, burst, true, crossTest );
-        const auto control = endings::LeaveRoom( rig, burst, false, crossControl );
+        // Three different bursts together, from the moment of crossing: one tail alone wobbles by nearly
+        // as much as the limit (1.9 to 2.0 dB from run to run).
+        std::vector<double> test, control;
+        for ( uint32_t k = 0; k < 3; k++ )
+        {
+            const SoundId other = k == 0 ? burst : rig.Load( Fmt( "end_burst%.0f", double( k ) ).c_str(), MakeWav( Noise( r / 20, 0.5f, 13 + 100 * k ), 1, r, 16, 1 ) );
+            for ( bool walk : { true, false } )
+            {
+                size_t cross = 0;
+                const auto env = endings::LeaveRoom( rig, other, walk, cross );
+                auto& sum = walk ? test : control;
+                const size_t n = env.size() > cross ? env.size() - cross : 0;
+                if ( k == 0 ) sum.assign( n, 0.0 );
+                sum.resize( std::min( sum.size(), n ) );
+                for ( size_t i = 0; i < sum.size(); i++ ) sum[ i ] += std::pow( 10.0, env[ cross + i ] / 10.0 );
+            }
+        }
+        for ( auto* sum : { &test, &control } )
+            for ( double& e : *sum ) e = 10.0 * std::log10( std::max( 1e-30, e / 3.0 ) );
         if ( test.empty() || control.empty() ) Check( false, "F6: the two rooms bake" );
         else
         {
             double biggest = 0.0;
-            for ( size_t i = 0; crossTest + i + 6 < std::min( test.size(), crossTest + 60 ); i++ )
-                biggest = std::max( biggest, endings::Falls( test, crossTest + i ) - std::max( 0.0, endings::Falls( control, crossControl + i ) ) );
+            for ( size_t i = 0; i + 6 < std::min( { test.size(), control.size(), size_t( 60 ) } ); i++ )
+                biggest = std::max( biggest, endings::Falls( test, i ) - std::max( 0.0, endings::Falls( control, i ) ) );
             const size_t at = 60;
-            const double fromDoor = test[ std::min( test.size() - 1, crossTest + at ) ] - control[ std::min( control.size() - 1, crossControl + at ) ];
+            const double fromDoor = test[ std::min( test.size() - 1, at ) ] - control[ std::min( control.size() - 1, at ) ];
             Check( biggest <= 2.0, Fmt( "F6: walking out of a ringing room, its tail never drops by more than 2 dB at once beyond its own decay (%.1f dB)", biggest ) );
             Check( fromDoor < -6.0, Fmt( "F6: ... 0.6 s on it is heard from the doorway behind you, %.1f dB under staying in it", fromDoor ) );
         }

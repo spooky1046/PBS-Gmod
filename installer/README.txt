@@ -32,9 +32,10 @@ In game
 F10 opens the settings (the key can be changed there; F10 is also the game's console key,
 PBS closes the console again when both open). Everything is also a pbs_* console variable.
 
-The first time you load a map, PBS reads its walls (a few seconds) and offers to bake its
-sound map: the rooms and doorways sound travels through. The bake runs in the background
-while you play and is saved for next time. Everyone bakes their own.
+The first time you load a map, PBS reads its walls (a few seconds) and then bakes its sound map
+by itself: the rooms and doorways sound travels through. That runs in the background while you
+play and is saved for next time. Prefer to be asked? F10, tab "Map and bake". There the host can
+also send bakes to friends (they have to accept them in the same place).
 
 If something's wrong
 --------------------
