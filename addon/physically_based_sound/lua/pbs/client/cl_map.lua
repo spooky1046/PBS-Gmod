@@ -37,7 +37,7 @@ local cv = {
 -- a fresh install (version 0) went only to 3 here, so the steps for 5 and 6 ran on the second
 -- launch and put back pathing and the speed of sound the player had switched off in the first.
 local version = GetConVar( "pbs_settings_version" )
-local savedVersion = version and version:GetInt() or 9
+local savedVersion = version and version:GetInt() or 10
 -- Version 3: test builds saved earlier reverb defaults (16 bounces cut the tail short); put the
 -- map and reverb settings back to their defaults once.
 if ( savedVersion < 3 ) then for _, c in pairs( cv ) do c:Revert() end end
@@ -54,14 +54,13 @@ if ( savedVersion > 0 and savedVersion < 7 and cv.samples:GetInt() == 8 and cv.r
 end
 -- New maps bake by themselves (it asked before; the owner's answer of 2026-12-22).
 if ( savedVersion > 0 and savedVersion < 7 ) then RunConsoleCommand( "pbs_bake_auto", "1" ) end
--- Version 8 (beta13): the same for walls that carry sound.
-if ( savedVersion > 0 and savedVersion < 8 and cv.samples:GetInt() == 8 and cv.reverbRays:GetInt() == 1024 ) then RunConsoleCommand( "pbs_wall_sound", "0" ) end
 -- Version 9 (beta14): "Through walls" did nothing in beta13. Moved then and forgotten, it would now open or
 -- shut every wall.
-if ( savedVersion < 9 ) then
-	cv.floor:Revert()
-	RunConsoleCommand( "pbs_settings_version", "9" )
-end
+if ( savedVersion < 9 ) then cv.floor:Revert() end
+-- Version 10 (beta15): the Light preset turned "Walls and floors carry sound" off. Real walls need it (steps
+-- upstairs would be gone), and it costs next to nothing.
+if ( savedVersion > 0 and savedVersion < 10 and cv.samples:GetInt() == 8 and cv.reverbRays:GetInt() == 1024 and PBS.cvars.walls:GetFloat() == 0 ) then RunConsoleCommand( "pbs_wall_sound", "1" ) end
+if ( savedVersion < 10 ) then RunConsoleCommand( "pbs_settings_version", "10" ) end
 
 local READ_BUDGET = 4 * 1024 * 1024   -- BSP bytes read per frame
 local PROP_BUDGET = 4                 -- prop models measured per frame
@@ -101,6 +100,7 @@ function Map.PushSettings()
 		things = cv.objects:GetFloat(),
 		through = cv.floor:GetFloat(),
 		walls = PBS.cvars.walls:GetFloat() > 0,
+		blocks = PBS.cvars.wallsBlock:GetBool(),
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
@@ -130,6 +130,7 @@ for name, c in pairs( cv ) do
 end
 cvars.AddChangeCallback( "pbs_early", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_wall_sound", function() Map.PushSettings() end, "pbs_map" )
+cvars.AddChangeCallback( "pbs_walls_block", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_objects", function( _, old, new )
 	if ( Map.state.phase == "active" and ( ( tonumber( old ) or 0 ) > 0 ) != ( ( tonumber( new ) or 0 ) > 0 ) ) then Map.RefreshObjects() end
 end, "pbs_map_objects" )

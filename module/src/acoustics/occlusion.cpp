@@ -318,29 +318,52 @@ namespace pbs
         o.maxs = o.maxs + Vec3{ 1.0f, 1.0f, 1.0f };
     }
 
-    void MaterialTransmission( const AcousticMaterial& m, float metres, float out[ 3 ] )
+    namespace
+    {
+        // Through a wall of the reference thickness (amplitude).
+        float AtReference( const AcousticMaterial& m, int band, bool quiet )
+        {
+            return quiet && m.quiet[ band ] >= 0.0f ? std::min( 1.0f, m.quiet[ band ] ) : std::sqrt( std::clamp( m.transmission[ band ], 0.0f, 1.0f ) );
+        }
+    }
+
+    float LoudShare( int level ) { return std::clamp( float( level - 75 ) / 65.0f, 0.0f, 1.0f ); }
+
+    void WallPasses( const float loud[ 3 ], const float quiet[ 3 ], float loudShare, float through, float out[ 3 ] )
+    {
+        for ( int b = 0; b < 3; b++ )
+        {
+            const float any = std::min( 1.0f, loud[ b ] * through );
+            const float real = through > 1.0f ? std::pow( quiet[ b ], 1.0f / through ) : quiet[ b ] * through;
+            out[ b ] = real >= any || loudShare >= 1.0f ? any : loudShare <= 0.0f ? real : any * std::pow( real / any, 1.0f - loudShare );
+        }
+    }
+
+    void MaterialTransmission( const AcousticMaterial& m, float metres, float out[ 3 ], bool quiet )
     {
         // Steam Audio's material values are fractions of energy; the direct effect takes
         // amplitude coefficients, hence the square root. Thicker than the reference loses
         // 6 dB per doubling (mass law); thinner gains back up to no loss at all.
         for ( int b = 0; b < 3; b++ )
         {
-            const float amp = std::sqrt( std::clamp( m.transmission[ b ], 0.0f, 1.0f ) );
+            const float amp = AtReference( m, b, quiet );
             if ( m.open )
             {
                 out[ b ] = amp;
                 continue;
             }
-            const float t = std::max( metres, 0.005f );
+            // (Map brushes are often far thicker than the wall they stand for: a pane of glass, a steel
+            // plate, a board. For quiet sounds only so much of it counts.)
+            const float t = std::max( quiet && m.most > 0.0f ? std::min( metres, m.most * m.referenceMetres ) : metres, 0.005f );
             out[ b ] = std::min( 1.0f, amp * ( m.referenceMetres / t ) );
         }
     }
 
-    void LayersTransmission( const std::vector<AcousticMaterial>& materials, const Layer* layers, size_t count, float metres, float out[ 3 ] )
+    void LayersTransmission( const std::vector<AcousticMaterial>& materials, const Layer* layers, size_t count, float metres, float out[ 3 ], bool quiet )
     {
         if ( count == 1 )
         {
-            MaterialTransmission( materials[ size_t( layers[ 0 ].material ) ], ( layers[ 0 ].t1 - layers[ 0 ].t0 ) * metres * layers[ 0 ].square, out );
+            MaterialTransmission( materials[ size_t( layers[ 0 ].material ) ], ( layers[ 0 ].t1 - layers[ 0 ].t0 ) * metres * layers[ 0 ].square, out, quiet );
             return;
         }
         // Between every two edges, the heaviest layer there is.
@@ -350,7 +373,7 @@ namespace pbs
         {
             const AcousticMaterial& m = materials[ size_t( layers[ i ].material ) ];
             if ( m.open )
-                for ( int b = 0; b < 3; b++ ) open[ b ] = std::min( open[ b ], std::sqrt( std::clamp( m.transmission[ b ], 0.0f, 1.0f ) ) );
+                for ( int b = 0; b < 3; b++ ) open[ b ] = std::min( open[ b ], AtReference( m, b, quiet ) );
         }
         float at = -1.0f;
         for ( ;; )
@@ -369,10 +392,13 @@ namespace pbs
                 const Layer& l = layers[ i ];
                 const AcousticMaterial& m = materials[ size_t( l.material ) ];
                 if ( m.open || l.t0 > from || l.t1 < to ) continue;
+                // (Only so much of a layer counts for quiet sounds, spread over all of it.)
+                const double own = double( l.t1 - l.t0 ) * metres * double( l.square );
+                const double counts = quiet && m.most > 0.0f ? std::min( 1.0, double( m.most * m.referenceMetres ) / std::max( 1e-6, own ) ) : 1.0;
                 for ( int b = 0; b < 3; b++ )
                 {
-                    const double amp = std::sqrt( std::clamp( double( m.transmission[ b ] ), 1e-12, 1.0 ) );
-                    most[ b ] = std::max( most[ b ], double( l.square ) / ( amp * double( m.referenceMetres ) ) );
+                    const double amp = std::max( 1e-6, double( AtReference( m, b, quiet ) ) );
+                    most[ b ] = std::max( most[ b ], double( l.square ) * counts / ( amp * double( m.referenceMetres ) ) );
                 }
                 square = std::max( square, double( l.square ) );
             }
@@ -546,7 +572,7 @@ namespace pbs
         m_listener = ear;
     }
 
-    void Occlusion::SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group )
+    void Occlusion::SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group, int level )
     {
         std::lock_guard<std::mutex> lock( m_mutex );
         if ( slot >= m_inputs.size() ) return;
@@ -555,10 +581,12 @@ namespace pbs
         {
             m_slots[ slot ].valid = false;
             in.group = 0;
+            in.level = 75;
             m_newSource = true;   // a new sound: a pass now, not at the next tick (it may be waiting for it)
             m_cv.notify_all();
         }
         if ( group >= 0 ) in.group = group;   // it can change: a friend who talks gets into a car
+        if ( level >= 0 ) in.level = level;
         in.active = true;
         in.generation = generation;
         in.position = position;
@@ -714,7 +742,9 @@ namespace pbs
     Occlusion::Snapshot Occlusion::Take( bool fold ) const
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        return { m_world, m_materials, fold || !m_running ? Objects() : m_objects, m_settings, m_grateMaterial, m_ownGroup };
+        Snapshot s{ m_world, m_materials, fold || !m_running ? Objects() : m_objects, m_settings, m_grateMaterial, m_ownGroup };
+        s.blocks = m_settings.blocks && m_settings.walls && m_soundMap;
+        return s;
     }
 
     // 1 when nothing blocks the segment, 0 when something does.
@@ -736,9 +766,10 @@ namespace pbs
         return blocked ? 0.0f : 1.0f;
     }
 
-    void Occlusion::Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings ) const
+    void Occlusion::Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings, float* quiet ) const
     {
         out[ 0 ] = out[ 1 ] = out[ 2 ] = 1.0f;
+        if ( quiet ) quiet[ 0 ] = quiet[ 1 ] = quiet[ 2 ] = 1.0f;
         const geo::World& w = *s.world;
         const auto& materials = *s.materials;
         auto materialOf = [ & ]( int surface ) -> int
@@ -818,13 +849,18 @@ namespace pbs
                 float t[ 3 ];
                 LayersTransmission( materials, &layers[ first ], last - first, lengthMetres, t );
                 for ( int k = 0; k < 3; k++ ) out[ k ] *= t[ k ];
+                if ( quiet )
+                {
+                    LayersTransmission( materials, &layers[ first ], last - first, lengthMetres, t, true );
+                    for ( int k = 0; k < 3; k++ ) quiet[ k ] *= t[ k ];
+                }
                 if ( crossings ) crossings->push_back( { layers[ thickest ].material, ( end - layers[ first ].t0 ) * lengthMetres } );
             }
             first = last;
         }
     }
 
-    DirectPath Occlusion::ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, bool floor ) const
+    DirectPath Occlusion::ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, int level, bool floor ) const
     {
         DirectPath r;
         if ( !s.world || !s.settings.enabled ) return r;
@@ -842,10 +878,14 @@ namespace pbs
 
         if ( r.occlusion < 1.0f )
         {
-            if ( s.settings.thickness ) Transmission( s, listener, probe, r.transmission, nullptr );
+            if ( s.settings.thickness )
+            {
+                const float loud = s.blocks ? LoudShare( level ) : 1.0f;
+                float quiet[ 3 ] = { 1.0f, 1.0f, 1.0f };
+                Transmission( s, listener, probe, r.transmission, nullptr, loud < 1.0f ? quiet : nullptr );
+                WallPasses( r.transmission, quiet, loud, s.settings.through, r.transmission );
+            }
             else r.transmission[ 0 ] = r.transmission[ 1 ] = r.transmission[ 2 ] = 0.0f;
-            if ( s.settings.through != 1.0f )
-                for ( float& t : r.transmission ) t = std::min( 1.0f, t * s.settings.through );
             if ( floor )
                 for ( int k = 0; k < 3; k++ ) r.transmission[ k ] = std::max( r.transmission[ k ], s.settings.floor[ k ] );
         }
@@ -1452,11 +1492,11 @@ namespace pbs
         return prop;
     }
 
-    DirectPath Occlusion::Estimate( Vec3 listener, Vec3 source, int group ) const
+    DirectPath Occlusion::Estimate( Vec3 listener, Vec3 source, int group, int level ) const
     {
         Snapshot s = Take( false );   // the game's thread: the worker folds the moves in, 40 times a second
         Aim( s, listener, source, group );
-        return ComputeWith( s, listener, source, 1 );
+        return ComputeWith( s, listener, source, 1, level );
     }
 
     bool Occlusion::InWater( Vec3 p ) const
@@ -1469,11 +1509,11 @@ namespace pbs
         return world && world->InWater( p );
     }
 
-    DirectPath Occlusion::Compute( Vec3 listener, Vec3 source, int group ) const
+    DirectPath Occlusion::Compute( Vec3 listener, Vec3 source, int group, int level ) const
     {
         Snapshot s = Take();
         Aim( s, listener, source, group );
-        DirectPath r = ComputeWith( s, listener, source, s.settings.samples );
+        DirectPath r = ComputeWith( s, listener, source, s.settings.samples, level );
         if ( s.world && s.settings.bending && r.occlusion < 1.0f )
         {
             std::vector<Vec3> near;
@@ -1487,7 +1527,7 @@ namespace pbs
     {
         Snapshot s = Take();
         Aim( s, listener, source, 0 );
-        DirectPath r = ComputeWith( s, listener, source, s.settings.samples );
+        DirectPath r = ComputeWith( s, listener, source, s.settings.samples, 75 );
         if ( s.world && s.settings.bending && r.occlusion < 1.0f )
         {
             std::vector<Vec3> near;
@@ -1590,6 +1630,7 @@ namespace pbs
                 m_newSource = false;
                 if ( m_stop ) return;
                 s = { m_world, m_materials, Objects(), m_settings, m_grateMaterial, m_ownGroup, m_soundMap, m_doorOpen, m_builtPropagator };
+                s.blocks = m_settings.blocks && m_settings.walls && m_soundMap;
                 listener = m_listener;
                 inputs = m_inputs;
             }
@@ -1662,12 +1703,13 @@ namespace pbs
                 return space >= 0 ? space : region;
             };
             const auto clear = [ & ]( Vec3 a, Vec3 b ) { return Visibility( s, a, b ) > 0.5f; };
+            const auto solid = [ & ]( Vec3 p ) { return s.world->InsideBlockingSolid( p ); };
             const int listenerSpace = spaceOf( listenerRegion );
             if ( !s.settings.walls || !propagator || !s.materials || s.materials->empty() || listenerSpace < 0 ) { wallRays.clear(); wallsSpace = -1; }
             else if ( wallRays.empty() || listenerSpace != wallsSpace || Length( listener - wallsFrom ) > 32.0f || t0 - wallsTime > std::chrono::milliseconds( 250 ) )
             {
                 const auto w0 = std::chrono::steady_clock::now();
-                walls::Look( *s.world, *s.materials, *propagationMap, listener, listenerSpace, clear, wallRays, s.settings.through );
+                walls::Look( *s.world, *s.materials, *propagationMap, listener, listenerSpace, clear, wallRays, s.settings.through, s.blocks );
                 wallsFrom = listener;
                 wallsSpace = listenerSpace;
                 wallsTime = t0;
@@ -1714,10 +1756,10 @@ namespace pbs
                     BendLegs( bare, *propagator, listener, source, legs, prop, legCache, uint32_t( i + 1 ) << 16 | in.generation, searches );
                 }
                 const bool otherRoom = prop.valid && prop.sourceRegion != prop.listenerRegion;
-                if ( otherRoom && !wallRays.empty() ) prop.wall = walls::Hear( wallRays, spaceOf( prop.sourceRegion ), listener, in.position, clear );
+                if ( otherRoom && !wallRays.empty() ) prop.wall = walls::Hear( wallRays, spaceOf( prop.sourceRegion ), listener, in.position, clear, in.level, solid );
                 // In another room with a way through the openings, that way (and the rooms' reverb)
                 // carries what the floor stood in for: no floor, or it would be counted twice.
-                DirectPath r = ComputeWith( s, listener, source, s.settings.samples, !( otherRoom && prop.wayCount > 0 ) );
+                DirectPath r = ComputeWith( s, listener, source, s.settings.samples, in.level, !( otherRoom && prop.wayCount > 0 ) );
                 // Bending: searched for each sound about ten times a second (every fourth pass,
                 // spread over the sounds), the last result kept in between. Not for a sound in
                 // another room of the sound map: its ways through the openings replace it.

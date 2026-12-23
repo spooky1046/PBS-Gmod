@@ -94,6 +94,7 @@ namespace pbs::soundmap
         // The sound is made on the floor (or wall) between: where that is on your side, and its loss.
         bool contact = false;
         Vec3 contactFrom;
+        float contactAside = 0.0f;              // metres it went along the slab to get there
         float contactLoss[ 3 ] = { 0, 0, 0 };   // dB
     };
 

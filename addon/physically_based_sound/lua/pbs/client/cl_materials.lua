@@ -5,6 +5,7 @@
 --   absorption, scattering: used for reflections (M5).
 --   transmission: fraction of sound energy that gets through a wall of `reference` metres.
 --     Thicker walls lose 6 dB more per doubling (mass law), see acoustics/occlusion.cpp.
+--   WALLS below: what a real wall lets through of quiet sounds, and what a floor of it weighs.
 --
 -- Sources: the absorption/scattering/transmission numbers of the first eleven are Steam
 -- Audio's documented material presets (phonon.h, IPLMaterial). Steam Audio doesn't say how
@@ -45,6 +46,33 @@ M.list = {
 
 M.index = {}
 for i, m in ipairs( M.list ) do M.index[ m.name ] = i end
+
+-- beta15 (docs/BETA14_PLAN.md, A). The transmission above lets a voice next door through as if the walls
+-- were cardboard. It stays for guns and explosions, whose loss must not hide them; speech and steps get
+-- what follows, and what is between them in level something in between.
+--   quiet: amplitude that gets through `reference` metres. Left out: the transmission's own numbers read
+--     as amplitude, which doubles the loss in dB (20 cm of concrete: 36/54/60 dB; measured walls of that
+--     weight have 43 to 63, engineeringtoolbox.com/sound-transmission-massive-walls-d_1409.html).
+--   most: brushes are often far thicker than the wall they stand for; only this many times the reference
+--     counts (for quiet sounds, and for a floor's weight).
+--   density: kg/m3, for steps on the floor above (acoustics/wall_sound.h). skin: tiles and carpet lie on
+--     a slab that is the same brush; its whole thickness counts, as concrete.
+-- What isn't listed lets the same through of every sound.
+M.WALLS = {
+	generic  = { most = 0, density = 1000 },
+	brick    = { most = 0, density = 1900, quiet = { 0.0141, 0.0025, 0.00126 } },
+	concrete = { most = 0, density = 2300 },
+	ceramic  = { most = 4, density = 2300, skin = true },
+	gravel   = { most = 0, density = 1700 },
+	carpet   = { most = 4, density = 2300, skin = true },
+	glass    = { most = 2, density = 2500 },
+	plaster  = { most = 4, density = 1000 },
+	wood     = { most = 3, density = 600 },
+	metal    = { most = 2, density = 7800, quiet = { 0.0251, 0.0126, 0.0057 } },
+	rock     = { most = 0, density = 2600 },
+	plastic  = { most = 4, density = 1000 },
+	acoustic = { most = 4, density = 300 },
+}
 
 -- Source surfaceprops (scripts/surfaceproperties*.txt) -> PBS material.
 M.surfaceprops = {
@@ -119,6 +147,9 @@ function M.Table()
 	local out = {}
 	for i, m in ipairs( M.list ) do
 		local o = overrides.materials[ m.name ] or {}
+		local w = M.WALLS[ m.name ]
+		-- (A wall of the player's own numbers follows those, not ours.)
+		local quiet = w and ( istable( o.transmission ) and o.transmission or w.quiet or m.transmission )
 		out[ i ] = {
 			name = m.name,
 			absorption = istable( o.absorption ) and o.absorption or m.absorption,
@@ -126,6 +157,10 @@ function M.Table()
 			transmission = istable( o.transmission ) and o.transmission or m.transmission,
 			reference = isnumber( o.reference ) and o.reference or m.reference,
 			open = m.open == true,
+			quiet = istable( o.quiet ) and o.quiet or quiet or nil,
+			most = isnumber( o.most ) and o.most or w and w.most or 0,
+			density = isnumber( o.density ) and o.density or w and w.density or 1000,
+			skin = w != nil and w.skin == true,
 		}
 	end
 	return out

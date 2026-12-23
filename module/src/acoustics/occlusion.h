@@ -47,6 +47,15 @@ namespace pbs
         float scattering = 0.05f;
         float transmission[ 3 ] = { 0.100f, 0.050f, 0.030f };
         float referenceMetres = 0.10f;   // thickness the transmission values are for
+        // The transmission above lets far more through than a real wall. A gun keeps that, or a shot next
+        // door would be gone; a voice or a step gets what a real one lets through (WallPasses): amplitude
+        // at referenceMetres, per band. Below zero: the same for every sound.
+        float quiet[ 3 ] = { -1.0f, -1.0f, -1.0f };
+        float most = 0.0f;               // ... thicker than this many times the reference counts as that much (0: no limit)
+        // What a step puts into a floor of it goes by its weight (wall_sound.h). skin: a thin layer on a
+        // slab (carpet, tiles) whose brush is the whole slab: all of it counts, at the slab's weight.
+        float density = 1000.0f;         // kg/m^3
+        bool skin = false;
         bool open = false;               // grates, foliage: a crossing costs this much regardless of thickness
     };
 
@@ -72,6 +81,9 @@ namespace pbs
         float things = 1.0f;
         // Which rooms lie behind the walls round you and what those let through (wall_sound.h).
         bool walls = false;
+        // Walls take from quiet sounds what real ones do (AcousticMaterial::quiet). Only together with
+        // `walls` and a sound map: without them nothing would be left of a step on the floor above.
+        bool blocks = true;
     };
 
     struct DirectPath
@@ -130,7 +142,8 @@ namespace pbs
 
         void SetListener( Vec3 ear );
         // group: what the sound belongs to (see SetShapeObject). -1: what it was (nothing, for a new generation).
-        void SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group = -1 );
+        // level: its SNDLVL, for what walls let through of it (WallPasses). -1: what it was (75 for a new generation).
+        void SetSource( uint32_t slot, uint16_t generation, Vec3 position, int group = -1, int level = -1 );
         void ClearSource( uint32_t slot );
 
         // Moving geometry: a brush model of the map (doors, trains) or a set of hulls, placed
@@ -149,10 +162,10 @@ namespace pbs
         void SetOwnGroup( int group );
 
         // A one-line estimate, safe on any thread (used when a sound starts).
-        DirectPath Estimate( Vec3 listener, Vec3 source, int group = 0 ) const;
+        DirectPath Estimate( Vec3 listener, Vec3 source, int group = 0, int level = 75 ) const;
         bool InWater( Vec3 p ) const;   // any thread
         // Full computation for one source, bending included (tests).
-        DirectPath Compute( Vec3 listener, Vec3 source, int group = 0 ) const;
+        DirectPath Compute( Vec3 listener, Vec3 source, int group = 0, int level = 75 ) const;
 
         // Like Compute, but it keeps the corner(s) found on the previous call while their legs stay
         // clear, and grows the chain when the listener walks past a new corner (the worker's
@@ -236,6 +249,7 @@ namespace pbs
             // For the sound at hand (Aim): what it belongs to, and the objects either end is inside of.
             int group = 0;
             std::vector<int> inside;
+            bool blocks = false;             // OcclusionSettings::blocks, with all it needs
         };
         // Puts both ends out of what they are stuck in (the ear only when it is in a wall).
         static void Aim( Snapshot& s, Vec3& listener, Vec3& source, int group );
@@ -267,6 +281,7 @@ namespace pbs
             uint16_t generation = 0;
             Vec3 position;
             int group = 0;
+            int level = 75;
         };
 
         Snapshot Take( bool fold = true ) const;
@@ -274,7 +289,7 @@ namespace pbs
         std::shared_ptr<const ObjectSet> Objects() const;
         // floor: keep the settings' least for a blocked sound (energy that reaches you some other
         // way); off when the sound map carries that energy itself (ways through the openings).
-        DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, bool floor = true ) const;
+        DirectPath ComputeWith( const Snapshot& s, Vec3 listener, Vec3 source, int samples, int level, bool floor = true ) const;
         // Points the listener (or a sound) can see, fanned out up to 30 m, for the bending search.
         void Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const;
         // Fills r.bent/bend/bendLength/bendFrom with the best way round, via one corner from
@@ -291,7 +306,7 @@ namespace pbs
         // One search step that holds the previous corner(s): a fresh search (full) or a cheap re-check.
         void HeldBend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, std::vector<Vec3>& held, bool& has, DirectPath& r, bool full ) const;
         float Visibility( const Snapshot& s, Vec3 a, Vec3 b ) const;      // 1 clear, 0 blocked
-        void Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings ) const;
+        void Transmission( const Snapshot& s, Vec3 a, Vec3 b, float out[ 3 ], std::vector<Crossing>* crossings, float* quiet = nullptr ) const;
         // The legs of ways through the rooms that meet a wall inside a room (beta14). The rooms only
         // say that two openings lie in the same one: outdoors that is the whole outdoors, and the way
         // from the roof to the front door went straight down through the house. Such a leg goes round
@@ -383,8 +398,15 @@ namespace pbs
         std::atomic<int> m_listenerRegion{ -1 };
     };
 
-    // Transmission through `metres` of a material, per band (mass law around its reference).
-    void MaterialTransmission( const AcousticMaterial& m, float metres, float out[ 3 ] );
+    // Transmission through `metres` of a material, per band (mass law around its reference). quiet: what a
+    // real wall of it lets through (AcousticMaterial::quiet).
+    void MaterialTransmission( const AcousticMaterial& m, float metres, float out[ 3 ], bool quiet = false );
+    // What walls let through of a sound of this level: `loud` of a gun or a blast (140 and up), `quiet` of
+    // speech and steps (75 and less), in between by the level (in dB); never more than `loud`. through: the
+    // player's "Through walls" (OcclusionSettings::through): times that for loud ones; for quiet ones above 1
+    // it divides the loss (twice as much through 54 dB is still nothing). out may be loud or quiet itself.
+    float LoudShare( int level );   // 0: 75 and less, 1: 140 and up
+    void WallPasses( const float loud[ 3 ], const float quiet[ 3 ], float loudShare, float through, float out[ 3 ] );
     // A stretch of one material along a line, as fractions of it. square: geo::Squareness.
     struct Layer
     {
@@ -395,5 +417,5 @@ namespace pbs
     // What a wall of touching layers lets through (amplitude, per band), however they are ordered: their
     // weights add up, as one wall's (mass law). Where two overlap, the one that blocks more counts.
     // metres: the line's length. count > 0.
-    void LayersTransmission( const std::vector<AcousticMaterial>& materials, const Layer* layers, size_t count, float metres, float out[ 3 ] );
+    void LayersTransmission( const std::vector<AcousticMaterial>& materials, const Layer* layers, size_t count, float metres, float out[ 3 ], bool quiet = false );
 }

@@ -102,6 +102,7 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `round <bsp> [voxel]` | A real map: how often a way round what stands in the open is found (from each end, and as you walk), and what a search costs. |
 | `answers` | Only the rooms next to yours that answer a sound in yours (beta15). |
 | `answers <bsp> [voxel]` | A real map: how often and how loud a room answers, and what finding out costs. |
+| `blocks` | Only what walls take from quiet and loud sounds, and steps on the floor above (beta15). |
 | `farther` | Only how loud far sounds are and what the room takes of them (beta15). |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
@@ -306,6 +307,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_other_rooms` | client | 1 | Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3). | `cl_engine.lua` |
 | `pbs_early` | client | 1 | The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound. | `cl_engine.lua` |
 | `pbs_wall_sound` | client | 1 | Walls and floors carry sound (needs a sound map): noise next door from the wall, steps and drops upstairs through the ceiling. 0 = off, up to 3. | `cl_engine.lua` |
+| `pbs_walls_block` | client | 1 | Walls take from speech and steps what real walls take; guns and explosions still come through (needs a sound map and `pbs_wall_sound`). 0 = every sound as until beta14. | `cl_engine.lua` |
 | `pbs_early_level` | client | 1 | How loud the first bounces off the walls are (1 = as the walls reflect them). | `cl_engine.lua` |
 | `pbs_settings_version` | client | 0 | Internal: version of the saved PBS settings. | `cl_engine.lua` |
 | `pbs_notice` | client | 1 | Say in chat when Physically Based Sound can't run. | `cl_loader.lua` |

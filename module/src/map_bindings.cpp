@@ -449,7 +449,8 @@ namespace pbs
         }
 
         // pbs.MapActivate( materials, surfaceMaterials ) -> ok
-        //   materials: { { name, absorption = {3}, scattering, transmission = {3}, reference, open }, ... }
+        //   materials: { { name, absorption = {3}, scattering, transmission = {3}, reference, open,
+        //     quiet = {3}, most, density, skin }, ... } (AcousticMaterial, occlusion.h)
         //   surfaceMaterials: material index (1-based) per surface, in MapSurfaces order
         LUA_FUNCTION( MapActivate )
         {
@@ -480,6 +481,10 @@ namespace pbs
                     m.scattering = TableNumber( LUA, t, "scattering", m.scattering );
                     m.referenceMetres = TableNumber( LUA, t, "reference", m.referenceMetres );
                     m.open = TableBool( LUA, t, "open", false );
+                    TableBands( LUA, t, "quiet", m.quiet );
+                    m.most = TableNumber( LUA, t, "most", m.most );
+                    m.density = TableNumber( LUA, t, "density", m.density );
+                    m.skin = TableBool( LUA, t, "skin", false );
                 }
                 LUA->Pop();
                 materials.push_back( m );
@@ -683,11 +688,11 @@ namespace pbs
             for ( int k = 0; k < 3; k++ ) LUA->PushNumber( p.transmission[ k ] );
         }
 
-        // pbs.OcclusionCompute( lx, ly, lz, sx, sy, sz ) -> occlusion, tLow, tMid, tHigh
+        // pbs.OcclusionCompute( lx, ly, lz, sx, sy, sz [, level = 75] ) -> occlusion, tLow, tMid, tHigh
         LUA_FUNCTION( OcclusionCompute )
         {
             if ( !Occ() ) { PushPath( LUA, DirectPath{} ); return 4; }
-            PushPath( LUA, Occ()->Compute( ArgVec( LUA, 1 ), ArgVec( LUA, 4 ) ) );
+            PushPath( LUA, Occ()->Compute( ArgVec( LUA, 1 ), ArgVec( LUA, 4 ), 0, LUA->IsType( 7, Type::Number ) ? int( LUA->GetNumber( 7 ) ) : 75 ) );
             return 4;
         }
 
@@ -741,14 +746,14 @@ namespace pbs
             return 1;
         }
 
-        // pbs.HearThrough( lx, ly, lz, sx, sy, sz ) -> how much of a sound at s reaches an ear at l,
-        // 0..1 (mid band, distance not included): straight, through walls and round corners.
-        // For voice chat, whose audio PBS can't touch.
+        // pbs.HearThrough( lx, ly, lz, sx, sy, sz [, level] ) -> how much of a sound at s reaches an ear
+        // at l, 0..1 (mid band, distance not included): straight, through walls and round corners.
+        // level: walls take less from a loud one (75 when left out).
         LUA_FUNCTION( HearThrough )
         {
             if ( !Occ() || !Occ()->HasWorld() ) { LUA->PushNumber( 1.0 ); return 1; }
             const Vec3 l = ArgVec( LUA, 1 ), src = ArgVec( LUA, 4 );
-            const DirectPath p = Occ()->Compute( l, src );
+            const DirectPath p = Occ()->Compute( l, src, 0, LUA->IsType( 7, Type::Number ) ? int( LUA->GetNumber( 7 ) ) : 75 );
             float t = p.transmission[ 1 ];
             if ( p.bent && p.bendLength > 1.0f )
             {
@@ -801,6 +806,7 @@ namespace pbs
             s.things = std::clamp( TableNumber( LUA, 1, "things", s.things ), 0.0f, 4.0f );
             s.through = std::clamp( TableNumber( LUA, 1, "through", s.through ), 0.0f, 4.0f );
             s.walls = TableBool( LUA, 1, "walls", s.walls );
+            s.blocks = TableBool( LUA, 1, "blocks", s.blocks );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
         }

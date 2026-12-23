@@ -737,7 +737,7 @@ namespace pbs
             float reaches = 1.0f;
             if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
             {
-                const DirectPath path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group );
+                const DirectPath path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group, params.level );
                 reaches = path.occlusion + ( 1.0f - path.occlusion ) * std::max( 0.5f, std::min( 1.0f, path.transmission[ 1 ] ) );
             }
             const float mine = Loudness( info.volume, info.level, info.loops, info.position, reaches );
@@ -787,7 +787,7 @@ namespace pbs
         if ( traced )
         {
             // One line now, so a sound behind a wall doesn't start at full loudness.
-            c.path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group );
+            c.path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group, params.level );
             c.hasPath = true;
         }
         if ( m_propagator && params.level > 0 )
@@ -812,7 +812,7 @@ namespace pbs
             r = PlayResult::QueueFull;
             return kNoVoice;
         }
-        if ( m_occlusion ) m_occlusion->SetSource( slot, gen, params.position, params.group );
+        if ( m_occlusion ) m_occlusion->SetSource( slot, gen, params.position, params.group, params.level );
         if ( m_reflections && params.level > 0 ) m_reflections->SetPathSource( slot, gen, params.position, params.level );
 
         if ( victim >= 0 )
@@ -2537,7 +2537,7 @@ namespace pbs
             }
             if ( strength > 0.0f && wall.contact && ( flags & SOUND_CONTACT ) )
             {
-                const float reach = DistanceGain( UnitsToMetres( contactLen ), v.params.level, m_settings.distance );
+                const float reach = DistanceGain( UnitsToMetres( contactLen ) + wall.contactAside, v.params.level, m_settings.distance );
                 for ( int b = 0; b < 3; b++ ) target[ 1 ][ b ] = strength * reach * std::pow( 10.0f, -wall.contactLoss[ b ] / 20.0f );
             }
             for ( int kind = 0; kind < 2; kind++ )

@@ -39,7 +39,7 @@ namespace pbs::walls
     }
 
     void Look( const geo::World& world, const std::vector<AcousticMaterial>& materials, const soundmap::SoundMap& map, Vec3 listener, int listenerSpace,
-        const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through )
+        const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through, bool blocks )
     {
         const std::vector<Vec3>& sphere = Sphere();
         rays.assign( sphere.size(), Ray{} );
@@ -73,8 +73,9 @@ namespace pbs::walls
                 spans.push_back( { t0, t1, m >= 0 && size_t( m ) < materials.size() ? m : 0, geo::Squareness( solid, a, b, t0, t1 ) } );
             } );
             std::sort( spans.begin(), spans.end(), []( const Layer& x, const Layer& y ) { return x.t0 < y.t0; } );
-            float passes[ 3 ] = { 1.0f, 1.0f, 1.0f }, metres = 0.0f;
+            float passes[ 3 ] = { 1.0f, 1.0f, 1.0f }, quiet[ 3 ] = { 1.0f, 1.0f, 1.0f }, mass = 0.0f, thickest = 0.0f, middle = 0.0f;
             int layers = 0;
+            float covered = 0.0f;   // of the line, by the layers counted
             for ( size_t k = 0; k < spans.size(); )
             {
                 const size_t from = k;
@@ -84,7 +85,18 @@ namespace pbs::walls
                 float layer[ 3 ];
                 LayersTransmission( materials, &spans[ from ], k - from, UnitsToMetres( length ), layer );
                 for ( int c = 0; c < 3; c++ ) passes[ c ] *= layer[ c ];
-                metres += UnitsToMetres( ( run.t1 - run.t0 ) * length );
+                LayersTransmission( materials, &spans[ from ], k - from, UnitsToMetres( length ), layer, true );
+                for ( int c = 0; c < 3; c++ ) quiet[ c ] *= layer[ c ];
+                // Its mass: each layer's own (where two overlap, the first one's).
+                for ( size_t j = from, end = k; j < end; j++ )
+                {
+                    const float starts = j == from ? spans[ j ].t0 : std::max( spans[ j ].t0, covered );
+                    const AcousticMaterial& m = materials[ size_t( spans[ j ].material ) ];
+                    const float metres = UnitsToMetres( std::max( 0.0f, spans[ j ].t1 - starts ) * length );
+                    mass += m.density * ( m.most > 0.0f && !m.skin ? std::min( metres, m.most * m.referenceMetres ) : metres );
+                    covered = std::max( covered, spans[ j ].t1 );
+                }
+                if ( run.t1 - run.t0 > thickest ) { thickest = run.t1 - run.t0; middle = 0.5f * ( run.t0 + run.t1 ) * length - 1.0f; }
                 layers++;
                 // A little into the air behind this layer: which room is it? Less than 32 units to the
                 // next layer is the hollow inside a wall, not a room.
@@ -96,7 +108,8 @@ namespace pbs::walls
                 if ( space == listenerSpace ) break;      // a pillar: your own room goes on behind it
                 ray.space = space;
                 ray.depth = run.t1 * length - 1.0f;
-                ray.metres = metres;
+                ray.middle = middle;
+                ray.mass = mass;
                 ray.layers = layers;
                 // A wall of your own room gives off into it. One seen through an open door gives off
                 // into the room behind that door: you see it (share), but it doesn't fill yours.
@@ -106,45 +119,58 @@ namespace pbs::walls
                     const float away = UnitsToMetres( kReach * t );
                     ray.area = away * away * ( 12.566371f / float( kRays ) ) / std::max( 0.1f, std::fabs( Dot( ray.normal, ray.dir ) ) );
                 }
-                for ( int c = 0; c < 3; c++ ) ray.passes[ c ] = std::min( 1.0f, passes[ c ] * through );
+                WallPasses( passes, passes, 1.0f, through, ray.passes );
+                WallPasses( passes, quiet, blocks ? 0.0f : 1.0f, through, ray.quiet );
                 ray.through = through;
                 break;
             }
         }
     }
 
-    void ContactLossDb( float metres, int layers, float out[ 3 ] )
+    void ContactLossDb( float mass, float out[ 3 ] )
     {
-        const float thick = 3.0f * std::log2( std::max( 0.02f, metres ) / 0.1f );
-        const float low = std::clamp( 8.0f + thick, 5.0f, 20.0f ) + ( layers > 1 ? 8.0f : 0.0f );
+        const float low = std::clamp( 11.0f + 10.5f * std::log2( std::max( 1.0f, mass ) / 460.0f ), 6.0f, 30.0f );
         out[ 0 ] = low;
-        out[ 1 ] = low + 14.0f;
-        out[ 2 ] = low + 34.0f;
+        out[ 1 ] = low + 12.0f;
+        out[ 2 ] = low + 26.0f;
     }
 
-    soundmap::WallSound Hear( const std::vector<Ray>& rays, int sourceSpace, Vec3 listener, Vec3 source, const std::function<bool( Vec3, Vec3 )>& visible )
+    soundmap::WallSound Hear( const std::vector<Ray>& rays, int sourceSpace, Vec3 listener, Vec3 source, const std::function<bool( Vec3, Vec3 )>& visible,
+        int level, const std::function<bool( Vec3 )>& solid )
     {
         soundmap::WallSound out;
         if ( rays.empty() || sourceSpace < 0 ) return out;
+        const float loud = LoudShare( level );
         Vec3 sum{ 0, 0, 0 };
-        float weight = 0.0f, nearest = kTouching;
-        const Ray* under = nullptr;
+        float weight = 0.0f, nearest = kAgainst;
+        const Ray* beside = nullptr;                          // the wall it leans on
+        struct Under { const Ray* ray = nullptr; float gap = 0.0f, off = 1e30f; };
+        Under under, own;                                     // the ceiling it stands on: nearest to it, and the same of your own room
         for ( const Ray& ray : rays )
         {
-            if ( ray.space != sourceSpace ) continue;
-            for ( int b = 0; b < 3; b++ )
-            {
-                const float through = ray.passes[ b ] * ray.passes[ b ];
-                out.share[ b ] += through;
-                out.leak[ b ] += through * ray.area;
-            }
-            const float w = ray.passes[ 1 ] * ray.passes[ 1 ];
-            sum = sum + ray.dir * w;
-            weight += w;
+            if ( ray.space < 0 ) continue;
             // How far the sound is from this wall's other side.
             const float gap = Dot( ray.point - ray.normal * ray.depth - source, ray.normal );
-            const bool ceiling = ray.normal.z < -0.7f;   // yours: the sound is over it
-            if ( gap > -8.0f && gap < std::min( nearest, ceiling ? kTouching : kAgainst ) ) { nearest = gap; under = &ray; }
+            if ( ray.normal.z < -0.7f && gap > -8.0f && gap < kTouching )
+            {
+                // Yours, and the sound is on it, whichever room that is up there.
+                const float off = Length( source + ray.normal * ( gap + ray.depth ) - ray.point );
+                if ( off < under.off ) under = { &ray, gap, off };
+                if ( ray.area > 0.0f && off < own.off ) own = { &ray, gap, off };
+            }
+            if ( ray.space != sourceSpace ) continue;
+            float w = 0.0f;
+            for ( int b = 0; b < 3; b++ )
+            {
+                const float passes = loud <= 0.0f ? ray.quiet[ b ] : loud >= 1.0f || ray.quiet[ b ] >= ray.passes[ b ] ? ray.passes[ b ] : ray.passes[ b ] * std::pow( ray.quiet[ b ] / ray.passes[ b ], 1.0f - loud );
+                const float through = passes * passes;
+                out.share[ b ] += through;
+                out.leak[ b ] += through * ray.area;
+                if ( b == 1 ) w = through;
+            }
+            sum = sum + ray.dir * w;
+            weight += w;
+            if ( ray.normal.z >= -0.7f && gap > -8.0f && gap < nearest ) { nearest = gap; beside = &ray; }
         }
         for ( float& s : out.share ) s /= float( rays.size() );
         const float length = Length( sum );
@@ -154,18 +180,47 @@ namespace pbs::walls
             out.dir = sum * ( 1.0f / length );
             out.focus = std::min( 1.0f, length / weight );
         }
-        if ( under )
+        auto touch = [ & ]( const Ray& ray, Vec3 from, float more, float aside )
         {
-            // The place on your side right across from it.
-            const Vec3 from = source + under->normal * ( nearest + under->depth );
-            if ( visible( listener, from + under->normal * 2.0f ) )
+            out.contact = true;
+            out.contactFrom = from;
+            out.contactAside = aside;
+            ContactLossDb( ray.mass, out.contactLoss );
+            for ( float& loss : out.contactLoss ) loss = std::max( 0.0f, loss + more - 20.0f * std::log10( ray.through ) );
+        };
+        // From the place on your side right across from it, when you see that.
+        auto straight = [ & ]( const Ray& ray, float gap )
+        {
+            const Vec3 from = source + ray.normal * ( gap + ray.depth );
+            if ( solid && !solid( from - ray.normal * ray.middle ) ) return false;   // no floor there: beside it, or over a hole
+            if ( !visible( listener, from + ray.normal * 2.0f ) ) return false;
+            touch( ray, from, 0.0f, 0.0f );
+            return true;
+        };
+        if ( under.ray && straight( *under.ray, under.gap ) ) return out;
+        if ( beside && straight( *beside, nearest ) ) return out;
+        if ( !own.ray || !solid ) return out;
+        // Else along the slab towards you, as long as it goes on, to where you see the ceiling.
+        const Ray& ray = *own.ray;
+        const Vec3 spot = source + ray.normal * ( own.gap + ray.depth );
+        const Vec3 over = listener - ray.normal * Dot( listener - ray.point, ray.normal );
+        const float whole = Length( over - spot ), reach = std::min( whole, kCarries / kMetresPerUnit );
+        const Vec3 along = whole > 1e-3f ? ( over - spot ) * ( 1.0f / whole ) : Vec3{ 0, 0, 0 };
+        const auto sees = [ & ]( float at ) { return visible( listener, spot + along * at + ray.normal * 2.0f ); };
+        constexpr float kStep = 32.0f;
+        for ( float last = 0.0f, at = 0.0f;; last = at, at = std::min( reach, at + kStep ) )
+        {
+            if ( !solid( spot + along * at - ray.normal * ray.middle ) ) return out;
+            if ( at > 0.0f && sees( at ) )
             {
-                out.contact = true;
-                out.contactFrom = from;
-                ContactLossDb( under->metres, under->layers, out.contactLoss );
-                for ( float& loss : out.contactLoss ) loss = std::max( 0.0f, loss - 20.0f * std::log10( under->through ) );
+                float hidden = last, seen = at;
+                for ( int i = 0; i < 4; i++ ) { const float mid = 0.5f * ( hidden + seen ); ( sees( mid ) ? seen : hidden ) = mid; }
+                const float aside = UnitsToMetres( seen ), left = std::clamp( ( kCarries - aside ) / ( kCarries - kFades ), 0.0f, 1.0f );
+                const float fade = left * left * ( 3.0f - 2.0f * left );
+                if ( fade > 1e-3f ) touch( ray, spot + along * seen, std::min( kMostAlongDb, kJunctionDb + kAlongDb * aside ) - 20.0f * std::log10( fade ), aside );
+                return out;
             }
+            if ( at >= reach ) return out;
         }
-        return out;
     }
 }

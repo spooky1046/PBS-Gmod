@@ -38,6 +38,8 @@ local cv = {
 	earlyLevel = CreateClientConVar( "pbs_early_level", "1", true, false, "How loud the first bounces off the walls are (1 = as the walls reflect them).", 0, 3 ),
 	-- beta13: walls and floors give off the sound of the room behind them (module/src/acoustics/wall_sound.h).
 	walls = CreateClientConVar( "pbs_wall_sound", "1", true, false, "Walls and floors carry sound (needs a sound map): noise next door is heard from the wall, steps and drops upstairs thump through the ceiling. 0 = off, 1 = as worked out, up to 3.", 0, 3 ),
+	-- beta15: walls take from speech and steps what real ones do (module/src/acoustics/occlusion.h, WallPasses).
+	wallsBlock = CreateClientConVar( "pbs_walls_block", "1", true, false, "Walls block speech, steps and other quiet sounds like real walls (needs a sound map and pbs_wall_sound). Guns and explosions come through as before. 0 = off.", 0, 1 ),
 	-- beta15: how far away a gun sounds, and the room round far sounds (module/src/engine/distance.h).
 	fullDistance = CreateClientConVar( "pbs_distance_full", "1", true, false, "Guns, explosions and other very loud sounds get quieter with distance: 0 = hardly, like the normal game, 1 = half as much as in reality, 2 = as much as in reality (from 6 m on).", 0, 2 ),
 	farRoom = CreateClientConVar( "pbs_far_room", "0.5", true, false, "Far sounds in a room that rings: how much you hear the room instead of the sound itself (needs a sound map). 0 = off, 0.5 = half as much as in reality, 1 = as in reality.", 0, 1 ),
@@ -435,7 +437,7 @@ function Engine.Blast( pos, level, arrived )   -- arrived: its addon already wai
 			-- How much of it reaches you: the map's own estimate (walls, corners), else one line.
 			local through = 1
 			if ( PBS.module.HearThrough and PBS.Map and PBS.Map.state.phase == "active" ) then
-				through = PBS.module.HearThrough( listener.x, listener.y, listener.z, pos.x, pos.y, pos.z ) or 1
+				through = PBS.module.HearThrough( listener.x, listener.y, listener.z, pos.x, pos.y, pos.z, level ) or 1
 			elseif ( util.TraceLine( { start = listener, endpos = pos, mask = MASK_SOLID_BRUSHONLY } ).Hit ) then
 				through = 0.3
 			end

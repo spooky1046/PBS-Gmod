@@ -217,6 +217,17 @@ floor between, the place on your ceiling right under it. The audio thread adds b
 first for every sound, the second (its thump, with your room's reverb) only for steps and impacts
 (`SOUND_CONTACT`, set by `Engine.IsContact` and for physics impacts).
 
+**What a wall takes** (beta15, `pbs_walls_block`): each material has two losses, `transmission` (what PBS
+used until beta14) and `quiet` (about what a real wall of it takes; `M.WALLS` in `cl_materials.lua`). A
+sound of level 140 and more loses the first, one of 75 and less the second, and in between by level
+(`LoudShare`, `WallPasses`). The wall's own share of the next room and the way straight through it both
+work like that. It needs a sound map and `pbs_wall_sound`: without them nothing would make up for what
+the wall takes, so they keep the first loss.
+
+**Steps on the floor above** (`ContactLossDb`): by the floor's weight a square metre. If the wall below
+hides the place under the walker, the thump goes along the slab, as long as that is solid all the way,
+to where you can see your ceiling: 9 dB for the junction, 0.5 dB a metre, fading out from 8 to 12 m.
+
 A sound's place for the walls is worked out by `ProbePoint` in `occlusion.cpp`: it leaves the floor or
 wall it touches on its own side, never through it.
 
