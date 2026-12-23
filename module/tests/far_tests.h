@@ -192,7 +192,7 @@ namespace fartests
         noise.frames = rig.engine.SampleRate() / 20;
         noise.samples.resize( size_t( noise.frames * noise.channels ) );
         const SoundId burst = rig.engine.Sounds().AddMade( "burst", std::move( noise ) );
-        double shot[ 2 ] = {}, ring[ 2 ] = {};
+        double shot[ 2 ] = {}, ring[ 2 ] = {}, shotHigh[ 2 ] = {}, ringHigh[ 2 ] = {};
         for ( int k = 0; k < 4; k++ )   // at you and away; without rooms for the shot itself, then with them
         {
             const bool away = k % 2 == 1, rooms = k >= 2;
@@ -209,15 +209,19 @@ namespace fartests
             p.reverbSend = 0.6f;
             p.volume = away ? std::pow( 10.0f, -0.5f ) : 1.0f;
             p.roomSend = 1.0f / p.volume;
+            p.directHighDb = away ? -6.0f : 0.0f;
             const VoiceHandle h = rig.engine.Play( p );
             Propagation way;
             for ( int i = 0; i < 400 && !rig.engine.GetOcclusion()->PropagationFor( ( h & 0xFFFF ) - 1, uint16_t( h >> 16 ), way ); i++ ) std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
-            const double first = BandDb( rig.Render( 0.05f ), 2500.0f ).Both();
+            const std::vector<float> first = rig.Render( 0.05f );
             rig.Render( 0.1f );
-            const double after = BandDb( rig.Render( 0.4f ), 2500.0f ).Both();
-            if ( !rooms ) shot[ away ] = first; else ring[ away ] = after;
+            const std::vector<float> after = rig.Render( 0.4f );
+            if ( !rooms ) { shot[ away ] = BandDb( first, 1000.0f ).Both(); shotHigh[ away ] = BandDb( first, 10000.0f ).Both(); }
+            else { ring[ away ] = BandDb( after, 1000.0f ).Both(); ringHigh[ away ] = BandDb( after, 10000.0f ).Both(); }
         }
-        Check( std::fabs( shot[ 0 ] - shot[ 1 ] - 10.0 ) < 0.5 && std::fabs( ring[ 0 ] - ring[ 1 ] ) < 0.5, Fmt( "pointing away: the shot itself %+.1f dB, the hall's ring %+.1f", shot[ 1 ] - shot[ 0 ], ring[ 1 ] - ring[ 0 ] ) );
+        // (The shelf starts at 3.5 kHz: of its 6 dB about 4 are there in the band round 10 kHz, 0.3 at 1 kHz.)
+        Check( std::fabs( shotHigh[ 0 ] - shotHigh[ 1 ] - 14.0 ) < 1.0 && std::fabs( ringHigh[ 0 ] - ringHigh[ 1 ] ) < 0.5, Fmt( "its treble: the shot itself %+.1f dB, the hall's ring %+.1f", shotHigh[ 1 ] - shotHigh[ 0 ], ringHigh[ 1 ] - ringHigh[ 0 ] ) );
+        Check( std::fabs( shot[ 0 ] - shot[ 1 ] - 10.3 ) < 0.5 && std::fabs( ring[ 0 ] - ring[ 1 ] ) < 0.5, Fmt( "pointing away: the shot itself %+.1f dB, the hall's ring %+.1f", shot[ 1 ] - shot[ 0 ], ring[ 1 ] - ring[ 0 ] ) );
         rig.engine.Shutdown();
     }
 

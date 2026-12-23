@@ -484,6 +484,14 @@ namespace pbs::soundmap
             }
     }
 
+    // A joint inside one space is free up to 20 degrees; out in the open its edge comes in from there to 40.
+    void Propagator::FadeJoint( const Portal& p, float turn, float outdoor[ 3 ] ) const
+    {
+        if ( !Internal( p ) ) return;
+        const float in = std::clamp( ( turn - 20.0f ) / 20.0f, 0.0f, 1.0f );
+        for ( int k = 0; k < 3; k++ ) outdoor[ k ] *= in;
+    }
+
     void Propagator::TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ], float outdoor[ 3 ] ) const
     {
         for ( int band = 0; band < 3; band++ ) out[ band ] = outdoor[ band ] = 0.0f;
@@ -495,6 +503,7 @@ namespace pbs::soundmap
         const float turn = std::acos( std::clamp( Dot( in, on ) / ( lin * lon ), -1.0f, 1.0f ) ) * 57.29578f;
         if ( Internal( p ) && turn < 20.0f ) return;   // a joint inside one space, as in Compute
         Turn( p, lin + lon - Length( b - a ), turn, out, outdoor );
+        FadeJoint( p, turn, outdoor );
     }
 
     Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs, int level ) const
@@ -963,7 +972,11 @@ namespace pbs::soundmap
                 const bool freeJoint = Internal( p ) && turn < 20.0f;
                 const bool ductJoint = duct[ i ].ok && duct[ i + 1 ].ok;
                 if ( ductJoint && turn >= 10.0f ) ductTurn += turn;
-                if ( bent[ i ] && !freeJoint && !ductJoint ) Turn( p, excess, turn, turned[ i ].data(), edges[ i ].data() );
+                if ( bent[ i ] && !freeJoint && !ductJoint )
+                {
+                    Turn( p, excess, turn, turned[ i ].data(), edges[ i ].data() );
+                    FadeJoint( p, turn, edges[ i ].data() );
+                }
                 w.AddOutdoor( edges[ i ].data(), OutdoorShare( level ) );
                 for ( int band = 0; band < 3; band++ )
                 {

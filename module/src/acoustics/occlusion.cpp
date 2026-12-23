@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <utility>
 
 namespace pbs
 {
@@ -13,6 +14,7 @@ namespace pbs
     {
         constexpr int kMaxSamples = 64;
         constexpr float kProbeOffsetUnits = 8.0f;   // sound probes start this far towards the listener
+        constexpr float kNoWayDb[ 3 ] = { 23.0f, 30.0f, 40.0f };   // what the way round costs when none was found
         constexpr float kEndSlack = 0.999f;         // hits at the very end of a ray don't count
 
         // Evenly spread unit directions (Fibonacci sphere); index 0 is the centre (no offset).
@@ -197,18 +199,10 @@ namespace pbs
         return in;
     }
 
-    bool Occlusion::OnlyThings( const Snapshot& s, Vec3 a, Vec3 b, bool mapProps )
+    bool Occlusion::OnlyThings( const Snapshot& s, Vec3 a, Vec3 b )
     {
-        const bool objects = s.objects && !s.objects->items.empty();
-        if ( !objects && !mapProps ) return false;
+        if ( !s.objects || s.objects->items.empty() || s.world->Blocked( a, b, kEndSlack ) ) return false;
         bool only = true;
-        if ( s.world->Blocked( a, b, kEndSlack ) )
-        {
-            if ( !mapProps ) return false;
-            s.world->TraceSolids( a, b, [ & ]( const geo::ConvexSolid& solid, float t0, float ) { if ( solid.kind == geo::SolidKind::Block && !solid.thing && t0 < kEndSlack ) only = false; } );
-            if ( only ) s.world->TraceTerrain( a, b, [ & ]( int, float t ) { if ( t < kEndSlack ) only = false; } );
-            if ( !only || !objects ) return only;
-        }
         EachCrossed( s, a, b, [ & ]( const Object& o, const geo::ModelGeometry& g )
         {
             if ( o.thing || !only ) return;
@@ -220,52 +214,104 @@ namespace pbs
         return only;
     }
 
-    float Occlusion::Broad( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner ) const
+    bool Occlusion::Blockers( const Snapshot& s, Vec3 a, Vec3 b, std::vector<std::pair<float, float>>& out )
     {
-        const Vec3 d = b - a;
-        const float flat = std::sqrt( d.x * d.x + d.y * d.y );
-        const Vec3 side = flat > 1.0f ? Vec3{ -d.y / flat, d.x / flat, 0.0f } : Vec3{ 1.0f, 0.0f, 0.0f };
-        // The middle of what is in the way, and how far to each side of it a way past is clear.
-        const Vec3 middle = a + d * ( 0.5f * ( FirstHit( s, a, b ) + 1.0f - FirstHit( s, b, a ) ) );
-        const auto past = [ & ]( Vec3 way, float metres )
+        out.clear();
+        bool things = false;
+        s.world->TraceSolids( a, b, [ & ]( const geo::ConvexSolid& solid, float t0, float t1 )
         {
-            const Vec3 p = middle + way * ( metres / kMetresPerUnit );
-            return Visibility( s, a, p ) > 0.5f && Visibility( s, p, b ) > 0.5f;
-        };
-        const auto across = [ & ]( Vec3 axis, float first )
+            if ( solid.kind != geo::SolidKind::Block || t0 >= kEndSlack ) return;
+            if ( solid.thing ) things = true; else out.push_back( { t0, t1 } );
+        } );
+        // (A hill is its surface alone: from where the line goes in to where it last comes out.)
+        float in = 2.0f, last = -1.0f;
+        s.world->TraceTerrain( a, b, [ & ]( int, float t ) { if ( t < kEndSlack ) { in = std::min( in, t ); last = std::max( last, t ); } } );
+        if ( last >= 0.0f ) out.push_back( { in, last } );
+        EachCrossed( s, a, b, [ & ]( const Object& o, const geo::ModelGeometry& g )
         {
-            float width = 0.0f;
-            for ( const float way : { first, -first } )
+            const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
+            float t0, t1;
+            for ( const geo::ConvexSolid& solid : g.solids )
             {
-                float blocked = 0.0f, open = 0.0f;
-                for ( const float at : { 0.5f, 1.0f, 2.0f, 4.0f } )
-                {
-                    if ( past( axis * way, at ) ) { open = at; break; }
-                    blocked = at;
-                }
-                if ( open <= 0.0f ) return 1.0f;
-                for ( int i = 0; i < 2; i++ ) { const float mid = 0.5f * ( blocked + open ); ( past( axis * way, mid ) ? open : blocked ) = mid; }
-                width += 0.5f * ( blocked + open );
-                if ( width >= 4.0f ) return 1.0f;
+                if ( solid.kind != geo::SolidKind::Block || !geo::ClipSegment( solid, la, lb, t0, t1 ) || t0 >= kEndSlack ) continue;
+                if ( o.thing ) { things = true; return; }
+                out.push_back( { t0, t1 } );
             }
-            return std::clamp( ( width - 1.0f ) / 3.0f, 0.0f, 1.0f );
-        };
-        // First away from the corner, and down: a building goes on there, and one side is enough to know.
-        const float sideways = across( side, Dot( corner - middle, side ) > 0.0f ? -1.0f : 1.0f );
-        const float length = Length( d );
-        if ( sideways <= 0.0f || length < 1.0f ) return sideways;
-        const Vec3 up = Vec3{ -d.z * side.y, d.z * side.x, d.x * side.y - d.y * side.x } * ( 1.0f / length );
-        return std::min( sideways, across( up, -1.0f ) );
+        } );
+        // Less than 0.3 m apart: one obstacle.
+        std::sort( out.begin(), out.end() );
+        const float gap = 0.3f / std::max( 0.3f, UnitsToMetres( Length( b - a ) ) );
+        size_t n = 0;
+        for ( const auto& span : out )
+            if ( n > 0 && span.first <= out[ n - 1 ].second + gap ) out[ n - 1 ].second = std::max( out[ n - 1 ].second, span.second );
+            else out[ n++ ] = span;
+        out.resize( n );
+        return things;
     }
 
-    float Occlusion::BroadHeld( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, float& place ) const
+    float Occlusion::Broad( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, const std::vector<std::pair<float, float>>& blockers ) const
     {
-        if ( !s.width ) return Broad( s, a, b, corner );
+        const Vec3 d = b - a;
+        const float flat = std::sqrt( d.x * d.x + d.y * d.y ), length = Length( d );
+        if ( length < 1.0f ) return 0.0f;
+        const Vec3 side = flat > 1.0f ? Vec3{ -d.y / flat, d.x / flat, 0.0f } : Vec3{ 1.0f, 0.0f, 0.0f };
+        const Vec3 up = Vec3{ -d.z * side.y, d.z * side.x, d.x * side.y - d.y * side.x } * ( 1.0f / length );
+        // Each obstacle by itself, from 1 m before it to 1 m behind it (two trunks one behind the other are
+        // two trunks, not a house), and the broadest counts. Beyond six on a line: the first six.
+        const float metre = 1.0f / ( length * kMetresPerUnit );
+        float broadest = 0.0f;
+        std::vector<std::pair<float, float>> own;
+        for ( size_t i = 0; i < blockers.size() && i < 6 && broadest < 1.0f; i++ )
+        {
+            const auto [ in, out ] = blockers[ i ];
+            const float before = i > 0 ? blockers[ i - 1 ].second : 0.0f, after = i + 1 < blockers.size() ? blockers[ i + 1 ].first : 1.0f;
+            const Vec3 from = a + d * std::max( in - metre, 0.5f * ( before + in ) ), to = a + d * std::min( out + metre, 0.5f * ( out + after ) );
+            const Vec3 middle = a + d * ( 0.5f * ( in + out ) );
+            const auto open = [ & ]( Vec3 p, Vec3 q ) { Blockers( s, p, q, own ); return own.empty(); };   // (cars and crates aside)
+            const auto past = [ & ]( Vec3 way, float metres )
+            {
+                const Vec3 p = middle + way * ( metres / kMetresPerUnit );
+                return open( from, p ) && open( p, to );
+            };
+            // How far it goes that way, in metres, looking no further than `most`.
+            const auto reach = [ & ]( Vec3 way, float most )
+            {
+                float blocked = 0.0f, clear = 0.0f;
+                for ( const float at : { 0.5f, 1.0f, 2.0f, 4.0f } )
+                {
+                    if ( at > most ) break;
+                    if ( past( way, at ) ) { clear = at; break; }
+                    blocked = at;
+                }
+                if ( clear <= 0.0f ) return 4.0f;
+                for ( int k = 0; k < 2; k++ ) { const float mid = 0.5f * ( blocked + clear ); ( past( way, mid ) ? clear : blocked ) = mid; }
+                return 0.5f * ( blocked + clear );
+            };
+            const auto size = []( float width ) { return std::clamp( ( width - 1.0f ) / 3.0f, 0.0f, 1.0f ); };
+            // Sideways first away from the corner: a building goes on there. The nearer end counts too: a trunk
+            // against a house wall, or the last bit of a corner, still lets sound past on that side.
+            const Vec3 away = side * ( Dot( corner - middle, side ) > 0.0f ? -1.0f : 1.0f );
+            const float one = reach( away, 4.0f ), other = reach( away * -1.0f, one >= 4.0f ? 1.0f : 4.0f );
+            float here = std::min( size( one + other ), std::clamp( std::min( one, other ), 0.0f, 1.0f ) );
+            // Up and down one end is enough: things stand on the ground.
+            if ( here > broadest )
+            {
+                const float down = reach( up * -1.0f, 4.0f );
+                if ( down < 4.0f ) here = std::min( here, size( down + reach( up, 4.0f ) ) );
+            }
+            broadest = std::max( broadest, here );
+        }
+        return broadest;
+    }
+
+    float Occlusion::BroadHeld( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, const std::vector<std::pair<float, float>>& blockers, float& place ) const
+    {
+        if ( !s.width ) return Broad( s, a, b, corner, blockers );
         Width& w = *s.width;
         const bool first = w.value < 0.0f;
         if ( first || w.pass - w.looked >= 4 )
         {
-            w.seen = Broad( s, a, b, corner );
+            w.seen = Broad( s, a, b, corner, blockers );
             w.seenPlace = place;
             w.looked = w.pass;
         }
@@ -964,6 +1010,16 @@ namespace pbs
         return r;
     }
 
+    // In one room there is always a way round, behind a hill as behind a wall. When none was found (stairs
+    // round three corners, a detour of more than 25 m), what BendLegs gives a way it can't work out.
+    void Occlusion::StandIn( const Snapshot& s, Vec3 listener, Vec3 source, DirectPath& r ) const
+    {
+        if ( !s.blocks || !s.soundMap || r.bent || r.occlusion >= 1.0f || !s.settings.thickness ) return;
+        const int room = s.soundMap->RegionAt( listener );
+        if ( room < 0 || s.soundMap->RegionAt( source ) != room ) return;
+        for ( int k = 0; k < 3; k++ ) r.transmission[ k ] = std::max( r.transmission[ k ], std::pow( 10.0f, -kNoWayDb[ k ] / 20.0f ) );
+    }
+
     void Occlusion::Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const
     {
         static const float kElev[] = { -0.25f, 0.0f, 0.45f };   // radians
@@ -1213,7 +1269,8 @@ namespace pbs
             : s.outdoors ? s.settings.farCorners * std::min( outdoors( listener ), outdoors( source ) ) : 0.0f;
         // How far the way is out in the open (a way through a house isn't: by where its corners are, each by
         // its part of the detour), and how much of a building's edge its corners are.
-        float beyond = 0.0f, w = 0.0f;
+        float beyond = 0.0f, w = 0.0f, broad = 0.0f;
+        bool among = false;   // a car or a crate on the line too, a player's or the map's
         const auto weigh = [ & ]( const std::vector<float>& excess )
         {
             if ( ends <= 0.0f ) return;
@@ -1224,7 +1281,9 @@ namespace pbs
                 for ( size_t i = 0; i < n; i++ ) { const float part = std::max( 0.0f, excess[ i ] ) + 0.01f; sum += part * outdoors( cs[ i ] ); all += part; }
                 place = sum / all;
             }
-            const float broad = BroadHeld( s, listener, source, cs[ 0 ], place );
+            std::vector<std::pair<float, float>> blockers;
+            among = Blockers( s, listener, source, blockers );
+            broad = BroadHeld( s, listener, source, cs[ 0 ], blockers, place );
             beyond = std::min( ends, s.settings.farCorners * place );
             w = beyond * broad;
         };
@@ -1315,16 +1374,18 @@ namespace pbs
             }
         }
         const bool things = OnlyThings( s, listener, source );
-        if ( things || ( beyond > 0.0f && OnlyThings( s, listener, source, true ) ) )
+        if ( things || ( beyond > 0.0f && among && broad < 1.0f ) )
         {
-            // The map's own cars and crates too, out in the open.
-            const float share = things ? 1.0f : beyond;
+            // The map's own cars and crates too, out in the open; beside a trunk or a lamp post as well, and
+            // the less the more of a building's edge there is.
+            const float share = things ? 1.0f : beyond * ( 1.0f - broad );
             float turned = 0.0f;
             for ( size_t i = 0; i < n; i++ ) turned += turn( i == 0 ? listener : cs[ i - 1 ], cs[ i ], i + 1 < n ? cs[ i + 1 ] : source );
             for ( int k = 0; k < 3; k++ )
             {
-                r.bendIn[ k ] = today[ k ] + share * ( ThingLossDb( UnitsToMetres( r.bendLength - direct ), turned, k, s.settings.things ) - today[ k ] );
-                r.bendOut[ k ] = 0.0f;
+                const float thing = ThingLossDb( UnitsToMetres( r.bendLength - direct ), turned, k, s.settings.things );
+                if ( things ) { r.bendIn[ k ] = thing; r.bendOut[ k ] = 0.0f; }
+                else r.bendIn[ k ] = std::max( 0.0f, r.bendIn[ k ] + share * ( thing - today[ k ] ) );
             }
         }
         // Each edge: diffraction by the detour, at most the turn's cap (no step at the shadow line).
@@ -1380,7 +1441,10 @@ namespace pbs
         // A single new corner between the listener and the first held corner.
         DirectPath sub = r;
         std::vector<Vec3> subCorners;
+        // (Not the sound's own line: how broad what hides it is stays as it is.)
+        Width* const width = std::exchange( s.width, nullptr );
         Bend( s, listener, held[ 0 ], near, sub, &subCorners );
+        s.width = width;
         if ( !sub.bent || subCorners.size() != 1 ) return false;
         std::vector<Vec3> chain;
         chain.reserve( held.size() + 1 );
@@ -1510,7 +1574,7 @@ namespace pbs
         // dB where no way round is found: about three square corners, or the settings' least for a
         // blocked sound where that is louder. (In the game that least is off with ways through the
         // rooms on, and such a way was 60 dB down, gone.)
-        float nothing[ 3 ] = { 23.0f, 30.0f, 40.0f };
+        float nothing[ 3 ] = { kNoWayDb[ 0 ], kNoWayDb[ 1 ], kNoWayDb[ 2 ] };
         for ( int c = 0; c < 3; c++ ) nothing[ c ] = std::min( nothing[ c ], -20.0f * std::log10( std::max( 1e-3f, bare.settings.floor[ c ] ) ) );
 
         const float share = soundmap::OutdoorShare( level );
@@ -1577,8 +1641,13 @@ namespace pbs
                 }
                 // No time left to look: the corners held from the place before, or what was last found;
                 // for a new sound two square corners (out in the open a building's), until its turn comes.
-                else if ( hold && hold->known && LegAlong( bare, end, mouth, hold->last.corners, hold->last.count, outside, found ) ) {}
-                else if ( hold && hold->known ) found = hold->last;
+                // (Once a pass for all sounds: they share your end of the way.)
+                else if ( const auto now = cache.rough.find( key ); now != cache.rough.end() ) found = now->second;
+                else if ( hold && hold->known )
+                {
+                    if ( !LegAlong( bare, end, mouth, hold->last.corners, hold->last.count, outside, found ) ) found = hold->last;
+                    cache.rough.emplace( key, found );
+                }
                 else
                 {
                     const float beyond = outside * bare.settings.farCorners;
@@ -1651,6 +1720,7 @@ namespace pbs
         LegCache own;
         if ( walk && !*walk ) *walk = std::make_shared<Walk>();
         LegCache& cache = walk ? ( *walk )->cache : own;
+        cache.rough.clear();
         BendLegs( bare, rooms, s.world->InsideBlockingSolid( listener ) ? OutOfSolid( *s.world, source, listener ) : listener, OutOfSolid( *s.world, listener, source ), legs, prop, cache, 1, level, searches );
         return prop;
     }
@@ -1683,6 +1753,7 @@ namespace pbs
             std::vector<Vec3> near;
             Fan( s, listener, 24, true, near );
             Bend( s, listener, source, near, r );
+            StandIn( s, listener, source, r );
         }
         return r;
     }
@@ -1699,6 +1770,7 @@ namespace pbs
             hold.width.pass++;
             s.width = &hold.width;
             HeldBend( s, listener, source, near, hold.corners, hold.has, r, full );
+            StandIn( s, listener, source, r );
         }
         else hold.has = false;
         return r;
@@ -1830,6 +1902,7 @@ namespace pbs
             if ( legFar != s.settings.farCorners ) { legFar = s.settings.farCorners; legCache.Clear(); }
             if ( legWorld != s.world ) { legWorld = s.world; legCache.Clear(); earWasOpen = earWasOpen && !s.world->InsideBlockingSolid( openEar ); }
             const Snapshot bare{ s.world, nullptr, nullptr, s.settings };
+            legCache.rough.clear();
             searches = std::min( kLegCubes, searches + kLegCubes );   // a hard search is paid off over the next passes
             int listenerRegion = -1;
             if ( propagator )
@@ -1951,6 +2024,7 @@ namespace pbs
                     s.width = &cache.width;
                     HeldBend( s, listener, source, near, cache.corners, cache.hasCorner, r, full );
                     s.width = nullptr;
+                    StandIn( s, listener, source, r );
                     cache.searched = true;
                 }
                 else cache = BendCache{ in.generation, false, false, {}, cache.width };

@@ -533,6 +533,14 @@ static void TestVoiceStealing( Rig& rig, SoundId noise )
 
     rig.Render( 0.1f );
     Check( rig.engine.Stats().activeVoices == 64, Fmt( "the voice that gave way is gone after its fade (%.0f active)", double( rig.engine.Stats().activeVoices ) ) );
+    // A gun that points away: its echo is 10 dB louder than the shot, and counts.
+    PlayParams away = far;
+    away.volume = 0.5f;
+    const bool refused = rig.engine.Play( away, &result ) == kNoVoice && result == PlayResult::Busy;
+    away.roomSend = 3.16f;
+    const bool plays = rig.engine.Play( away, &result ) != kNoVoice;
+    Check( refused && plays, Fmt( "a quieter sound is refused (%.0f), but not when its echo is louder than what plays (%.0f; theirs %.4f)", double( refused ), double( plays ), DistanceGain( UnitsToMetres( 3000.0f ), 75, DistanceSettings{} ) ) );
+    rig.Render( 0.1f );
 
     // Without rendering, voices that give way can't finish fading: the reserve limits how many
     // can start at once.

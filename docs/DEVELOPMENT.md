@@ -71,8 +71,8 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (beta15): `pbs_tests` 222 checks,
-`pbs_soundmap_tests` 494 checks. One after the other they take about six minutes;
+returns 0 only when nothing failed. In December 2026 (beta15): `pbs_tests` 223 checks,
+`pbs_soundmap_tests` 495 checks. One after the other they take about six minutes;
 `powershell -File tools/run-tests.ps1` runs them side by side in under a minute.
 
 ```powershell
@@ -297,7 +297,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_vehicle_muffle` | client | 0.7 | Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest). | `cl_engine.lua` |
 | `pbs_ear_ringing` | client | 1 | Ear ringing after explosions, in PBS instead of the game's (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_reverb_loud` | client | 0.6 | Reverb of very loud sounds (explosions, gunshots), relative to the rest: 1 = the same, less = drier. | `cl_engine.lua` |
-| `pbs_far_room` | client | 0.5 | Far sounds in a room that rings hand part of themselves to the room; together they stay as loud (needs a sound map). 0 = off, 1 = as in reality. | `cl_engine.lua` |
+| `pbs_far_room` | client | 0.5 | Far sounds in a room that rings hand part of themselves to the room (needs a sound map). Together they stay as loud as in the normal game, so in a hall a far gun is louder than `pbs_distance_full` alone would leave it. 0 = off, 1 = as in reality. | `cl_engine.lua` |
 | `pbs_reverb_recorded` | client | 1 | Less PBS reverb on sounds that already have echo recorded into them, so the two don't stack. | `cl_engine.lua` |
 | `pbs_emphasis_height` | client | 0 | Stronger above/below: sounds above brighter, below duller (0 = natural, 1 = up to 6 dB). | `cl_engine.lua` |
 | `pbs_blast_bass` | client | 6 | Extra bass on explosions, in dB. | `cl_engine.lua` |

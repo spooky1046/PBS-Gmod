@@ -32,7 +32,7 @@ before 2.0**.
 
 | Area | Result | How |
 |---|---|---|
-| Offline tests | 222 + 494 checks pass, Lua check clean (beta15) | `pbs_tests`, `pbs_soundmap_tests`, `tools/luacheck` (2026-12-23) |
+| Offline tests | 223 + 495 checks pass, Lua check clean (beta15) | `pbs_tests`, `pbs_soundmap_tests`, `tools/luacheck` (2026-12-23) |
 | Frame cost | PBS adds 1.4 ms a frame in a busy scene on gm_construct (2.3 ms in round 8; 0.7 cost 35.5 ms on Fazbear's Forgotten against 11.6-13.1 ms for beta1). With `pbs_enable 0` nothing of PBS runs. | `perf` in-game test, beta8 |
 | Starting a sound in another room | 73 microseconds on gm_construct, 36 on gm_boreas (was 2.2 ms and 143 ms) | Round 14 speed-up measurements (commit "2.0.0-beta8") |
 | Bake | gm_construct Normal 17 s and 572 MB (it said 643), Fazbear's Forgotten Fast 12 s and 76 MB (71); no frame over 46 ms meanwhile; loading a saved bake 0.6 s, no frame over 14 ms. (Beta8: gm_construct Accurate 31 s, Ultra 153 s) | `soundmap` in-game test, after beta13 (2026-12-22) |

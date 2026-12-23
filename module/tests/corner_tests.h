@@ -132,6 +132,103 @@ namespace cornertests
         Check( apart < 1.0 && most > -6.5 && most < -2.0, Fmt( "a car of the map's and a player's: %.1f dB apart, %.1f dB at most", apart, most ) );
     }
 
+    // Found by the review of beta15: what is thin stays thin when there is more of it.
+    void TestThinThingsTogether()
+    {
+        std::puts( "two trunks in a row, a trunk against a house, a lamp post beside a car" );
+        const auto trunk = []( Scene& s, float x, float y ) { s.Add( { x - 8, y - 8, 0 }, { x + 8, y + 8, 200 } ); s.world->solids.back().brush = 7; };
+        const Vec3 you{ 0, 0, 64 }, step{ 560, 0, 64 };
+        const Vec3 seed{ 0, -500, 64 };
+        Yard one( { seed }, [ & ]( Scene& s ) { trunk( s, 40, 0 ); } );
+        Yard two( { seed }, [ & ]( Scene& s ) { trunk( s, 40, 0 ); trunk( s, 520, 0 ); } );
+        Yard wall( { seed }, [ & ]( Scene& s ) { trunk( s, 280, 0 ); s.Add( { -300, 20, 0 }, { 900, 300, 200 } ); } );
+        Yard house( { seed }, []( Scene& s ) { s.Add( { 200, -200, 0 }, { 360, 200, 200 } ); } );
+        if ( !one.ok || !two.ok || !wall.ok || !house.ok ) { Check( false, "the yards bake" ); return; }
+        const double a = Reaches( one.At( you, step ) ), b = Reaches( two.At( you, step ) ), c = Reaches( wall.At( you, step ) ), d = Reaches( house.At( you, step ) );
+        Check( a > -3.0 && b > -4.0 && c > -4.0 && d < -15.0, Fmt( "steps 14 m off: behind a trunk %.1f dB, behind two in a row %.1f, behind one against a house's wall %.1f (behind a house %.1f)", a, b, c, d ) );
+
+        // The car of the test above, with and without a lamp post in line with it.
+        const auto car = []( Scene& s ) { s.Add( { -90, -40, 0 }, { 90, 40, 60 } ); s.world->solids.back().thing = true; s.world->solids.back().brush = -1; };
+        Yard alone( { { 0, -300, 64 } }, car );
+        Yard post( { { 0, -300, 64 } }, [ & ]( Scene& s ) { car( s ); s.Add( { -4, 56, 0 }, { 4, 64, 200 } ); s.world->solids.back().brush = -1; } );
+        if ( !alone.ok || !post.ok ) { Check( false, "the car parks bake" ); return; }
+        double apart = 0.0, jump = 0.0, last = 0.0;
+        for ( float x = -60; x <= 60; x += 4 )
+        {
+            const double with = Reaches( post.At( { x, -200, 40 }, { 0, 150, 10 } ) ), without = Reaches( alone.At( { x, -200, 40 }, { 0, 150, 10 } ) );
+            apart = std::max( apart, std::fabs( with - without ) );
+            if ( x > -60 ) jump = std::max( jump, std::fabs( with - last ) );
+            last = with;
+        }
+        Check( apart < 3.0 && jump < 3.0, Fmt( "behind a car, a lamp post in line with it takes %.1f dB more at most, %.1f dB a step of 10 cm", apart, jump ) );
+    }
+
+    // A wall so long that no way round it is found, in one and the same yard.
+    void TestNoWayRound()
+    {
+        std::puts( "no way round found in your own room" );
+        Yard y( { { 0, -500, 64 } }, []( Scene& s )
+        {
+            for ( const AcousticMaterial& m : blocktests::AddonMaterials() ) if ( m.name == "concrete" ) s.materials[ 0 ] = m;
+            s.Add( { -1400, -4, 0 }, { 1000, 4, 890 } );
+        } );
+        if ( !y.ok ) { Check( false, "the yard bakes" ); return; }
+        const Vec3 you{ 0, -60, 64 }, there{ 0, 60, 64 };
+        // (The bake makes two rooms of this yard. A landing it counts to the room below is too small to have
+        // such a long way round, so here both sides are made one.)
+        const DirectPath apart = y.At( you, there );
+        const int room = y.m->RegionAt( you );
+        for ( int z = 0; z < y.m->nz; z++ )
+            for ( int at = 0; at < y.m->ny; at++ )
+                for ( int x = 0; x < y.m->nx; x++ ) if ( y.m->VoxelRegion( x, at, z ) ) y.m->SetVoxelRegion( x, at, z, uint16_t( room + 1 ) );
+        const DirectPath step = y.At( you, there ), gun = y.At( you, there, 140 );
+        const bool same = y.m->RegionAt( you ) >= 0 && y.m->RegionAt( you ) == y.m->RegionAt( there );
+        const double low = Db( step.transmission[ 0 ] ), mid = Db( step.transmission[ 1 ] ), high = Db( step.transmission[ 2 ] );
+        // 20 cm of concrete: 36 / 54 / 60 dB by itself, so what a way that can't be worked out costs is louder.
+        Check( same && Db( apart.transmission[ 1 ] ) < -45.0 && ( !step.bent && std::fabs( low + 23.0 ) < 0.6 && std::fabs( mid + 30.0 ) < 0.6 && std::fabs( high + 40.0 ) < 0.6 && Db( gun.transmission[ 1 ] ) > mid ),
+            Fmt( "%s: a step behind the wall %.1f / %.1f / %.1f dB, a gun %.1f", same ? "one room" : "two rooms", low, mid, high, Db( gun.transmission[ 1 ] ) ) );
+    }
+
+    // A joint the bake cut across a trench: a bend there comes in bit by bit.
+    void TestJointInTheOpen()
+    {
+        std::puts( "a joint inside one space, out in the open" );
+        double at19 = 0.0, at21 = 0.0, at45 = 0.0, wall45 = 0.0, jump = 0.0;
+        for ( const bool joint : { true, false } )
+        {
+            SoundMap m;
+            m.voxel = 24.0f;
+            m.regions.resize( 2 );
+            for ( int i = 0; i < 2; i++ ) { m.regions[ size_t( i ) ].skyFraction = 0.5f; m.regions[ size_t( i ) ].space = joint ? 0 : i; m.regions[ size_t( i ) ].surface = 100.0f; }
+            Portal p;
+            p.a = 0; p.b = 1;
+            p.center = { 0, 0, 64 };
+            p.normal = { 1, 0, 0 }; p.axisU = { 0, 1, 0 }; p.axisV = { 0, 0, 1 };
+            p.width = 118; p.height = 118; p.area = 9.0f;
+            m.portals.push_back( p );
+            Propagator rooms( m );
+            rooms.farCorners = 1.0f;
+            double last = 0.0;
+            for ( int i = 2; i <= 90; i++ )
+            {
+                const float off = 51.0f + 200.0f * std::tan( 0.25f * float( i ) * 3.14159265f / 180.0f );
+                float in[ 3 ], out[ 3 ];
+                rooms.TurnLoss( 0, { -200, -off, 64 }, { 200, -off, 64 }, in, out );
+                const double now = in[ 1 ] + out[ 1 ];
+                if ( joint )
+                {
+                    if ( i == 38 ) at19 = now;
+                    if ( i == 42 ) at21 = now;
+                    if ( i == 90 ) at45 = now;
+                    jump = std::max( jump, std::fabs( now - last ) );
+                }
+                else if ( i == 90 ) wall45 = now;
+                last = now;
+            }
+        }
+        Check( at19 == 0.0 && at21 < 1.5 && jump < 1.0 && at45 > 8.0 && std::fabs( at45 - wall45 ) < 0.01, Fmt( "%.1f dB at 19 degrees, %.1f at 21, %.1f at 45 (a real opening's edge %.1f), %.2f dB per half degree at most", at19, at21, at45, wall45, jump ) );
+    }
+
     // What made sounds jump on real maps: two corners close together (each hardly off the line between its
     // neighbours), a porch that is another room at the corner, and a railing, broad but thin.
     void TestSteadyRoundCorners()
@@ -357,6 +454,8 @@ namespace cornertests
                 {
                     const Vec3 you = hidden[ i ].you + side * ( 4.0f * float( j ) );
                     if ( world->InsideBlockingSolid( you ) ) break;
+                    // (From another room it comes by the ways through the openings.)
+                    if ( m->RegionAt( you ) != m->RegionAt( hidden[ i ].sound ) ) { last = 1.0; continue; }
                     const double now = Reaches( o.ComputeHold( you, hidden[ i ].sound, hold, j % 4 == 0 ) );
                     if ( last < 1.0 ) { steps++; big += std::fabs( now - last ) > 6.0; if ( std::fabs( now - last ) > worst ) { worst = std::fabs( now - last ); at = { you, hidden[ i ].sound }; } }
                     last = now;
@@ -371,6 +470,9 @@ namespace cornertests
     {
         TestBehindBuildings();
         TestTreesAndCars();
+        TestThinThingsTogether();
+        TestNoWayRound();
+        TestJointInTheOpen();
         TestThroughTheDoor();
         TestOnTheShelter();
         TestSteadyRoundCorners();

@@ -80,9 +80,9 @@ end )
 -- rooms. Printed and saved to data/pbs/why.txt, to send when something sounds wrong.
 local function Db3( t ) return t and string.format( "%.0f / %.0f / %.0f dB", t[ 1 ], t[ 2 ], t[ 3 ] ) or "-" end
 
-local function Describe( name, pos, listener, ago )
-	local w = PBS.module.SoundWhy( listener.x, listener.y, listener.z, pos.x, pos.y, pos.z ) or {}
-	local lines = { string.format( "%s, %.1f m away%s", tostring( name ), w.metres or 0, ago and string.format( " (%.0f s ago)", ago ) or "" ) }
+local function Describe( name, pos, listener, level, ago )
+	local w = PBS.module.SoundWhy( listener.x, listener.y, listener.z, pos.x, pos.y, pos.z, level or 75 ) or {}
+	local lines = { string.format( "%s (level %d), %.1f m away%s", tostring( name ), level or 75, w.metres or 0, ago and string.format( " (%.0f s ago)", ago ) or "" ) }
 	if ( w.mapped == nil ) then
 		lines[ #lines + 1 ] = "  no sound map on this map"
 	elseif ( w.mapped ) then
@@ -107,11 +107,11 @@ concommand.Add( "pbs_why", function()
 	table.sort( playing, function( a, b ) return a.pos:DistToSqr( listener ) < b.pos:DistToSqr( listener ) end )
 	out[ #out + 1 ] = "Playing now (nearest first):"
 	for i = 1, math.min( 10, #playing ) do
-		for _, line in ipairs( Describe( playing[ i ].name, playing[ i ].pos, listener ) ) do out[ #out + 1 ] = line end
+		for _, line in ipairs( Describe( playing[ i ].name, playing[ i ].pos, listener, playing[ i ].level ) ) do out[ #out + 1 ] = line end
 	end
 	out[ #out + 1 ] = "The last loud sounds (from where you were then):"
 	for _, r in ipairs( PBS.Engine.recentLoud or {} ) do
-		for _, line in ipairs( Describe( r.name, r.pos, r.listener, SysTime() - r.t ) ) do out[ #out + 1 ] = line end
+		for _, line in ipairs( Describe( r.name, r.pos, r.listener, r.level, SysTime() - r.t ) ) do out[ #out + 1 ] = line end
 	end
 	for _, line in ipairs( out ) do MsgN( line ) end
 	file.CreateDir( "pbs" )

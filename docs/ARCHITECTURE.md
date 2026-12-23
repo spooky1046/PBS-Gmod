@@ -156,9 +156,11 @@ Rule: **worker threads never call Lua.** Lua polls status functions from the gam
   (`pbs_distance_full`) fall off by 3 dB per doubling from 6 m on, as they hardly fall off in the normal
   game; it sits inside the curve, so all that is heard of a sound itself (straight, round corners, through
   openings, its first bounces) has it. **The hall takes its share** (`pbs_far_room`, `ShareWithRoom`): a far
-  sound in a room that rings hands part of its energy to the room's reverb, so all together stays as loud.
-  `RenderVoice` works that out per sound and block: only as much as you hear of that room's ringing, only
-  from what really arrives, and from the gain without the first thing (`GameDistanceGain`).
+  sound in a room that rings hands part of its energy to the room's reverb, so all together stays as loud
+  as in the normal game. `RenderVoice` works that out per sound and block: only as much as you hear of that
+  room's ringing, only from what really arrives, and from the gain without the first thing
+  (`GameDistanceGain`): in a real hall the ringing is as loud at its far end, so there a far gun loses less
+  than out in the open.
 - `coords.h`: the **only** place that converts Source units and axes to Steam Audio's.
 - `loopback.h/.cpp`: records the game's output to match loudness and measure in tests.
 - `sound_bank.h/.cpp`, `miniaudio_impl.cpp`, `filters.h`, `types.h`, `spsc_queue.h`.
@@ -229,12 +231,15 @@ degrees of turn, as walls bring the sound round. Out in the open nothing does, s
 a barrier takes (`OutdoorEdgeDb`: 14 / 18 / 22 dB at most, 18 / 23 / 28 for a whole way; half for a gun,
 `OutdoorShare`). `OutdoorPlaces` says how far each room is outside: by the sky in its boundary, and what
 opens widely onto such a place (under a shelter, a bridge) counts too. An opening counts as the less open of
-its two rooms, so a house's door costs what it did. `Occlusion::Broad` measures how far to both sides,
-and up and down, the obstacle goes: up to 1 m (trunks, lamp posts, a railing's beam) nothing changes, from
-4 m on all of it counts; a sound keeps that from pass to pass and follows it over about 0.3 s
+its two rooms, so a house's door costs what it did. `Occlusion::Blockers` lists what stands on the line and
+`Occlusion::Broad` measures how far to both sides, and up and down, each obstacle goes by itself; the
+broadest counts. Up to 1 m (trunks, lamp posts, a railing's beam) nothing changes, from 4 m on all of it
+counts, and less within 1 m of its nearer end; a sound keeps that from pass to pass and follows it over about 0.3 s
 (`Occlusion::Width`), as it differs at every step along railings and porches. The whole detour counts at
 least once however the corners share it: two close together would cost nothing. The map's
-own small props (`ConvexSolid::thing`) count as cars and crates (`ThingLossDb`). `Way::outdoor` and
+own small props (`ConvexSolid::thing`) count as cars and crates (`ThingLossDb`), the less the more of a
+building stands there too. In one room there is always a way round: when none was found (`StandIn`) it costs
+23 / 30 / 40 dB, as a leg of a way between rooms does. `Way::outdoor` and
 `DirectPath::bendOut` keep the outdoor part apart, as its limit and the sound's level go over all of it.
 
 **Steps on the floor above** (`ContactLossDb`): by the floor's weight a square metre. If the wall below

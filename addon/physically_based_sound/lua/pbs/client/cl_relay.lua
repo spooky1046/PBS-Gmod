@@ -100,7 +100,7 @@ function Relay.Playing()
 		for _, s in pairs( tbl ) do
 			if ( s.handle and !s.attached ) then
 				local pos = IsValid( s.ent ) and PBS.Engine.SourcePosition( s.ent, s.ent:GetPos(), s.chan ) or s.pos
-				if ( pos ) then out[ #out + 1 ] = { name = s.name, pos = pos } end
+				if ( pos ) then out[ #out + 1 ] = { name = s.name, pos = pos, level = s.level } end
 			end
 		end
 	end

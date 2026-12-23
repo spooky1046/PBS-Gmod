@@ -48,8 +48,8 @@ cd tools/luacheck; npm install; node check.mjs       # Lua syntax and globals ch
 powershell -File tools/run-tests.ps1                 # both test programs side by side, in under a minute
 ```
 
-All three must be green before you call anything done. Now: `pbs_tests` 222 checks,
-`pbs_soundmap_tests` 494 checks, luacheck 83 files, 0 errors. Two compiler warnings (C4456) are
+All three must be green before you call anything done. Now: `pbs_tests` 223 checks,
+`pbs_soundmap_tests` 495 checks, luacheck 85 files, 0 errors. Two compiler warnings (C4456) are
 old and known. `phonon.dll` must sit next to any exe you run; the build copies it there, so
 don't copy an exe somewhere else on its own.
 

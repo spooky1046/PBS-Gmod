@@ -17,6 +17,9 @@ Your bakes stay good.
 | **Guns point somewhere.** From behind the shooter a gun is 10 dB quieter and duller; its echo is as loud whichever way it points | 5 dB, and the echo got quieter with it | Gun direction |
 | **The room next to yours answers.** Shoot in front of an open garage and you hear the garage ring from its door | You only heard that from inside the garage | Reverb and echo |
 
+Also fixed: behind a hill or a very long wall, sounds in the same yard could cut out completely when PBS
+found no way round. Now they stay, faintly.
+
 Trees, lamp posts, railings and parked cars take next to nothing, as before. So do doorways and corners
 indoors.
 

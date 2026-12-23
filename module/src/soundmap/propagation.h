@@ -236,6 +236,7 @@ namespace pbs::soundmap
 
     private:
         void Turn( const Portal& p, float excessUnits, float degrees, float out[ 3 ], float outdoor[ 3 ] ) const;
+        void FadeJoint( const Portal& p, float turn, float outdoor[ 3 ] ) const;
 
         const SoundMap& m_map;
         std::vector<float> m_absorption;       // per region: its space's

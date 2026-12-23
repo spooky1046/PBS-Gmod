@@ -262,7 +262,7 @@ namespace pbs
             std::vector<int> inside;
             bool blocks = false;             // OcclusionSettings::blocks, with all it needs
             std::shared_ptr<const std::vector<float>> outdoors;   // soundmap::OutdoorPlaces of soundMap
-            Width* width = nullptr;          // of the sound being worked on, while its held way is looked at
+            mutable Width* width = nullptr;          // of the sound being worked on, while its held way is looked at
         };
         // Puts both ends out of what they are stuck in (the ear only when it is in a wall).
         static void Aim( Snapshot& s, Vec3& listener, Vec3& source, int group );
@@ -272,14 +272,18 @@ namespace pbs
         // those that don't count for the sound at hand.
         template <class F> static void EachCrossed( const Snapshot& s, Vec3 a, Vec3 b, F&& visit );
         static bool InsideObject( const Snapshot& s, Vec3 p );
-        // No wall and no door on the line a-b; mapProps: the map's own small props are things too.
-        static bool OnlyThings( const Snapshot& s, Vec3 a, Vec3 b, bool mapProps = false );
-        // How much of a building stands on the line a-b, 0 to 1, by how far it goes to the sides, or up and
+        // Something on the line a-b, and nothing but things players brought (no wall, no door).
+        static bool OnlyThings( const Snapshot& s, Vec3 a, Vec3 b );
+        // What stands on the line a-b, each obstacle from where to where (fractions, in order), cars and
+        // crates left out: whether there are any (a player's, or the map's own small props) is returned.
+        static bool Blockers( const Snapshot& s, Vec3 a, Vec3 b, std::vector<std::pair<float, float>>& out );
+        // How much of a building the broadest of them is, 0 to 1, by how far it goes to the sides, or up and
         // down when that is less: up to 1 m (a trunk, a lamp post, a railing's beam) nothing, as sound comes
         // past both sides of it; from 4 m on all. corner: where the way round was found.
-        float Broad( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner ) const;
+        float Broad( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, const std::vector<std::pair<float, float>>& blockers ) const;
+        void StandIn( const Snapshot& s, Vec3 listener, Vec3 source, DirectPath& r ) const;
         // The same through Snapshot::width, if there is one, and with it place (0 to 1, how far outside).
-        float BroadHeld( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, float& place ) const;
+        float BroadHeld( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, const std::vector<std::pair<float, float>>& blockers, float& place ) const;
 
         struct Slot
         {
@@ -351,10 +355,11 @@ namespace pbs
         struct LegCache
         {
             std::unordered_map<uint64_t, LegBend> legs, older;   // the older half goes when the newer is full
+            std::unordered_map<uint64_t, LegBend> rough;         // this pass only: checked with no time left to search
             std::unordered_map<uint64_t, LegHold> holds;         // by opening and whose end it is
             std::unordered_map<int, Mouth> mouths;               // by opening * 2 + side
             way::Search search;
-            void Clear() { legs.clear(); older.clear(); holds.clear(); mouths.clear(); }
+            void Clear() { legs.clear(); older.clear(); rough.clear(); holds.clear(); mouths.clear(); }
         };
         // The way round from a leg's free end to an opening's mouth in that room (way_round.h); the
         // corners held from before are kept unless the new way is clearly shorter.

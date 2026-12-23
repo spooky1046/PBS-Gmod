@@ -490,12 +490,14 @@ function Engine.Play( name, pos, vel, opts )
 	-- Explosions: more bass (round 8: they lacked weight).
 	if ( opts.blast ) then lowDb = lowDb + cv.blastBass:GetFloat() end
 	local listener = Engine.ListenerPos()
-	local dip, roomSend = 0, 1
+	local dip, roomSend, directHighDb = 0, 1, 0
 	if ( !attach ) then
-		-- A gun heard from behind the shooter is quieter and duller than from in front.
-		if ( opts.chan == CHAN_WEAPON and level >= 100 ) then
-			local gain, dull, rooms = Engine.Muzzle( opts.ent, listener )
-			volume, highDb, made, roomSend = volume * gain, highDb + dull, made * gain, rooms
+		-- A gun heard from behind the shooter is quieter and duller than from in front. Not one that loops
+		-- (a minigun): the shooter turns while it goes on.
+		if ( opts.chan == CHAN_WEAPON and level >= 100 and !opts.loop and ( opts.once or !( PBS.module.SoundInfo( id ) or {} ).loops ) ) then
+			local gain
+			gain, directHighDb, roomSend = Engine.Muzzle( opts.ent, listener )
+			volume, made = volume * gain, made * gain
 		end
 		dip = Engine.GroundDip( pos, listener )
 	end
@@ -507,14 +509,14 @@ function Engine.Play( name, pos, vel, opts )
 	if ( level >= 100 and !attach ) then
 		-- Remembered for pbs_why, with where you were.
 		local recent = Engine.recentLoud
-		table.insert( recent, 1, { name = path, pos = Vector( pos ), listener = Vector( listener ), t = SysTime() } )
+		table.insert( recent, 1, { name = path, pos = Vector( pos ), listener = Vector( listener ), level = level, t = SysTime() } )
 		recent[ 9 ] = nil
 	end
 	local handle, result = PBS.module.Play( id, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
 		volume, pitch / 100, level, flags, opts.loop == true, delayed, lowDb, highDb, send, cabinExempt,
 		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip, tailGateDb,
 		!attach and PBS.Map and PBS.Map.GroupOf( opts.ent ) or 0,
-		opts.start or 0, opts.once == true, roomSend )   -- partway into its file; never looping (cl_files.lua)
+		opts.start or 0, opts.once == true, roomSend, directHighDb )   -- partway into its file; never looping (cl_files.lua)
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle, nil, made
 end

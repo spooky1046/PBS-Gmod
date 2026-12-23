@@ -118,6 +118,7 @@ namespace pbs
         float appliedSend = -1.0f;    // reverb send at the end of the last block
         int reverbSpot = -2;          // reverb spot it feeds (-1: the shared reverb, -2: not chosen yet)
         Shelf toneLow, toneHigh;      // the sound's own tone (impacts), on the mono input
+        Shelf toneDirect;             // a gun that points away: only what comes straight from it
         Shelf tilt[ 2 ];              // above/below emphasis, per ear
         Shelf medium;                 // water and closed vehicles
         float mediumDb = 0.0f, mediumHighDb = 0.0f, mediumLogHz = 0.0f;   // ... what is applied, eased (mediumLogHz 0: not started)
@@ -234,7 +235,7 @@ namespace pbs
         bool Finite( const PlayParams& p )
         {
             return Finite( p.position ) && Finite( p.velocity ) && Finite( p.attachOffset ) && Finite( p.volume ) && Finite( p.pitch ) &&
-                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.roomSend ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb ) && Finite( p.startSeconds );
+                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.roomSend ) && Finite( p.directHighDb ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb ) && Finite( p.startSeconds );
         }
         bool Finite( const ListenerState& l ) { return Finite( l.position ) && Finite( l.forward ) && Finite( l.up ) && Finite( l.velocity ); }
         bool Finite( const Body& b ) { return Finite( b.bottom ) && Finite( b.top ) && Finite( b.radius ); }
@@ -733,14 +734,15 @@ namespace pbs
                 }
             }
             // The new one behind something: half of it, about what a way round or the rooms' reverb
-            // leaves (its real one is only worked out once it plays).
+            // leaves (its real one is only worked out once it plays). A gun that points away counts as
+            // one that doesn't: its echo is as loud.
             float reaches = 1.0f;
             if ( m_occlusion && params.level > 0 && m_occlusion->HasWorld() )
             {
                 const DirectPath path = m_occlusion->Estimate( m_gameListener.position, params.position, params.group, params.level );
                 reaches = path.occlusion + ( 1.0f - path.occlusion ) * std::max( 0.5f, std::min( 1.0f, path.transmission[ 1 ] ) );
             }
-            const float mine = Loudness( info.volume, info.level, info.loops, info.position, reaches );
+            const float mine = Loudness( info.volume * std::max( 1.0f, params.roomSend ), info.level, info.loops, info.position, reaches );
             if ( victim < 0 || lowest >= mine )
             {
                 m_rejected++;
@@ -1264,6 +1266,7 @@ namespace pbs
                 v.reverbSpot = -2;
                 v.toneLow.Reset();
                 v.toneHigh.Reset();
+                v.toneDirect.Reset();
                 v.tilt[ 0 ].Reset();
                 v.tilt[ 1 ].Reset();
                 v.appliedEar[ 0 ] = v.appliedEar[ 1 ] = -1.0f;
@@ -2717,6 +2720,8 @@ namespace pbs
             iplDirectEffectApply( v.direct, &direct, &silence, &scratch );
             v.primeDirect = false;
         }
+        // (All that goes to the rooms and the echo is taken from the input by now.)
+        if ( v.params.directHighDb != 0.0f ) v.toneDirect.Process( v.in.data[ 0 ], block, Shelf::Coefficient( kHighShelfHz, m_config.sampleRate ), v.params.directHighDb, true );
         iplDirectEffectApply( v.direct, &direct, &v.in, &v.directOut );
         if ( !AllFinite( v.directOut.data[ 0 ], block ) )
         {
