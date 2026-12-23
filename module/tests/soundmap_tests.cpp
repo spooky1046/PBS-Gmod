@@ -2901,6 +2901,7 @@ namespace
 #include "object_tests.h"          // beta10 (cars, props and contraptions)
 #include "answer_tests.h"
 #include "review_tests.h"
+#include "far_tests.h"             // beta15 (how loud far sounds are, and what the room takes of them)
 
 void AskForFullSpeed();   // full_speed.cpp
 
@@ -3053,6 +3054,13 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "farther": only how loud far sounds are and what the room takes of them.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "farther" )
+    {
+        fartests::RunFarTests();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "engine": only the engine test (quicker while working on it).
     if ( argc > 1 && std::string( argv[ 1 ] ) == "engine" )
     {
@@ -3123,6 +3131,10 @@ int main( int argc, char** argv )
         { "TestWallsInEngine", [] { walltests::TestWallsInEngine(); } },
         { "Review", [] { reviewtests::All(); } },
         { "Answers", [] { answertests::All(); } },
+        { "FarGuns", [] { fartests::TestFarGuns(); fartests::TestShare(); } },
+        { "InTheOpen", [] { fartests::TestInTheOpen(); } },
+        { "HallTakesItsShare", [] { fartests::TestHallTakesItsShare(); } },
+        { "WalkOut", [] { fartests::TestWalkOut(); } },
         { "TestDeafness", [] { TestDeafness(); } },
         { "TestTown", [] { TestTown(); } },
     };

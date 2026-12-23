@@ -438,6 +438,7 @@ LUA_FUNCTION( SetSettings )
     s.otherRooms = std::clamp( FieldNumber( LUA, 1, "otherRooms", s.otherRooms ), 0.0f, 3.0f );
     s.earlyLevel = std::clamp( FieldNumber( LUA, 1, "earlyLevel", s.earlyLevel ), 0.0f, 4.5f );
     s.wallSound = std::clamp( FieldNumber( LUA, 1, "wallSound", s.wallSound ), 0.0f, 3.0f );
+    s.farRoom = std::clamp( FieldNumber( LUA, 1, "farRoom", s.farRoom ), 0.0f, 1.0f );
     s.tone.lowCutHz = std::clamp( FieldNumber( LUA, 1, "toneLowCut", s.tone.lowCutHz ), 0.0f, 20000.0f );
     s.tone.highCutHz = std::clamp( FieldNumber( LUA, 1, "toneHighCut", s.tone.highCutHz ), 0.0f, 20000.0f );
     s.tone.driveDb = std::clamp( FieldNumber( LUA, 1, "toneDrive", s.tone.driveDb ), 0.0f, 40.0f );
@@ -448,6 +449,7 @@ LUA_FUNCTION( SetSettings )
     s.distance.maxRangeScale = std::clamp( FieldNumber( LUA, 1, "maxRangeScale", s.distance.maxRangeScale ), 0.1f, 10.0f );
     s.distance.fadeStart = std::clamp( FieldNumber( LUA, 1, "fadeStart", s.distance.fadeStart ), 0.05f, 1.0f );
     s.distance.fadeEnd = std::clamp( FieldNumber( LUA, 1, "fadeEnd", s.distance.fadeEnd ), 0.1f, 2.0f );
+    s.distance.full = std::clamp( FieldNumber( LUA, 1, "fullDistance", s.distance.full ), 0.0f, 2.0f );
     if ( g_engine ) g_engine->SetSettings( s );
     return 0;
 }

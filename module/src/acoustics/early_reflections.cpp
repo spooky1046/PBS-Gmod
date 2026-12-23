@@ -478,6 +478,7 @@ namespace pbs
                 const float bassDb = tap.mid > 1e-4f && tap.low > 1e-4f ? std::clamp( 20.0f * std::log10( tap.low / tap.mid ), -12.0f, 12.0f ) : 0.0f;
                 if ( std::fabs( bassDb ) > 0.3f ) tap.bass.Process( out, n, bassCoefficient, bassDb, false );
                 bus.Add( out, before, tap.shares );
+                for ( int i = 0; block.sum && i < n; i++ ) block.sum[ i ] += out[ i ];
             }
             if ( g1 <= 0.0f && target <= 0.0f )
             {

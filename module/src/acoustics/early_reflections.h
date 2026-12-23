@@ -135,6 +135,7 @@ namespace pbs
             const DistanceSettings* distance = nullptr;
             float gain = 0.0f;                          // volume, fades and the reverb's settings
             bool air = true;                            // the air takes treble along the way
+            float* sum = nullptr;                       // the bounces as they are played, all together, are added to this (null: not wanted)
         };
         // Writes the block into the line and plays the bounces into the bus. paths null: none now
         // (those playing fade out). Returns their summed energy at volume 1, middle tones.

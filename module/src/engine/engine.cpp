@@ -165,6 +165,11 @@ namespace pbs
         EarlyVoice early;             // its first bounces off the walls (beta10)
         bool earlyUsed = false;       // ... have run for this sound
         int earlyTail = 0;            // blocks since the sound itself ended (it stays until they are out)
+        // What its room takes over of it (distance.h, ShareWithRoom), all eased over 0.3 s.
+        float farShare = 0.0f;        // of its own energy, the part the room gets (0..1)
+        float farDry = 1.0f;          // what the sound itself keeps (amplitude)
+        float farBounce = 1.0f;       // and its first bounces
+        float farGive = -1.0f;        // from the bounces as they play to what the room gets of them, at the end of the last block (< 0: not started)
     };
 
     // A room's reverb (PBS 2): rings for one room of the sound map. Your own room is heard all
@@ -969,7 +974,7 @@ namespace pbs
         if ( !m_initialised ) return;
         // Round 14: a setting that isn't finite (a cvar set to "nan" reads as NaN) keeps its last
         // value; it reached every voice's gain and the reverbs, and the output stayed silenced.
-        static_assert( sizeof( EngineSettings ) == 92 && sizeof( DistanceSettings ) == 28, "a new setting: keep it finite here too" );
+        static_assert( sizeof( EngineSettings ) == 100 && sizeof( DistanceSettings ) == 32, "a new setting: keep it finite here too" );
         EngineSettings settings = requested;
         const EngineSettings& last = m_gameSettings;
         auto keep = []( float& f, float previous ) { if ( !std::isfinite( f ) ) f = previous; };
@@ -980,6 +985,7 @@ namespace pbs
         keep( settings.distance.maxRangeScale, last.distance.maxRangeScale );
         keep( settings.distance.fadeStart, last.distance.fadeStart );
         keep( settings.distance.fadeEnd, last.distance.fadeEnd );
+        keep( settings.distance.full, last.distance.full );
         keep( settings.masterGain, last.masterGain );
         keep( settings.calibrationGain, last.calibrationGain );
         keep( settings.dopplerAmount, last.dopplerAmount );
@@ -992,6 +998,7 @@ namespace pbs
         keep( settings.otherRooms, last.otherRooms );
         keep( settings.earlyLevel, last.earlyLevel );
         keep( settings.wallSound, last.wallSound );
+        keep( settings.farRoom, last.farRoom );
         keep( settings.tone.lowCutHz, last.tone.lowCutHz );
         keep( settings.tone.highCutHz, last.tone.highCutHz );
         keep( settings.tone.driveDb, last.tone.driveDb );
@@ -1292,6 +1299,9 @@ namespace pbs
                 v.early.Start();
                 v.earlyUsed = false;
                 v.earlyTail = 0;
+                v.farShare = 0.0f;
+                v.farDry = v.farBounce = 1.0f;
+                v.farGive = -1.0f;
                 v.delaySamples = 0;
                 if ( c.play.speedOfSoundDelay )
                 {
@@ -1764,6 +1774,12 @@ namespace pbs
             v->nearSend.Start( 0.0f );
             for ( float& a : v->wallSend ) if ( !std::isfinite( a ) ) a = 0.0f;
             for ( auto& kind : v->wallAmp ) for ( float& a : kind ) if ( !std::isfinite( a ) ) a = 0.0f;
+            if ( !std::isfinite( v->farShare + v->farDry + v->farBounce + v->farGive ) )
+            {
+                v->farShare = 0.0f;
+                v->farDry = v->farBounce = 1.0f;
+                v->farGive = -1.0f;
+            }
         }
         m_ringShelfState[ 0 ] = m_ringShelfState[ 1 ] = 0.0f;
         for ( float& w : m_windState ) w = 0.0f;
@@ -2107,6 +2123,77 @@ namespace pbs
             }
         }
 
+        // The hall takes its share (beta15; distance.h, ShareWithRoom): a far sound hands part of itself to
+        // the ringing of the room it is in. Only as much as you get back of it: all of it in the same room,
+        // hardly any outside its open door; and behind a wall there is little to hand over, so a gun there
+        // doesn't get louder. Counted from the gain without `full` (GameDistanceGain). Nothing for sounds
+        // without direction or reverb, or without a sound map.
+        float farSend = 1.0f;   // on its sends to the rooms (amplitude)
+        const bool apart = hasProp && v.prop.sourceRegion != v.prop.listenerRegion;
+        {
+            float share = 0.0f, dry = 1.0f, bounce = 1.0f;                       // where they ease to
+            float ringing = 0.0f, heard = 1.0f, arrives = 0.0f, plain = 0.0f;
+            if ( roomSends && hasProp && v.prop.sourceRegion >= 0 && distanceGain > 1e-5f && !( flags & ( SOUND_DRYMIX | SOUND_OMNI ) ) && ( m_settings.farRoom > 0.0f || v.farShare > 0.0f ) )
+            {
+                const RegionAcoustic& room = m_regions[ v.prop.sourceRegion ];
+                const float k = m_roomLevel * std::max( 0.0f, v.params.reverbSend ) * ( m_listenerInWater ? 0.15f : 1.0f );
+                const float fade = DistanceFade( metres, v.params.level, m_settings.distance );
+                plain = GameDistanceGain( metres, v.params.level, m_settings.distance );
+                ringing = k * k * room.reverberant[ 1 ] * fade * fade;   // as you would hear it in there
+                if ( apart )
+                {
+                    // What you do hear of it, all round you and from the opening, against that.
+                    const float travel = v.prop.wayCount > 0 ? std::max( metres, UnitsToMetres( v.prop.ways[ 0 ].length ) ) : metres;
+                    const float late = DistanceFade( travel, v.params.level, m_settings.distance ) / std::max( 1e-6f, fade );
+                    const bool inside = m_blockRegion >= 0 && v.prop.listenerRegion >= 0;
+                    heard = inside ? std::max( 0.0f, v.prop.reverberant[ 1 ] ) : 0.0f;
+                    const int next = v.prop.neighborRegion;
+                    if ( !v.prop.answers && next >= 0 && next < m_regionCount && ( !inside || m_regions[ next ].bus != m_regions[ v.prop.listenerRegion ].bus ) )
+                    {
+                        const Vec3 to = v.prop.entryCenter - m_listener.position;
+                        const float away = UnitsToMetres( std::sqrt( Dot( to, to ) ) ), area = std::max( 0.05f, v.prop.entryArea );
+                        const float boost = kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
+                        heard += std::max( 0.0f, v.prop.neighborReverberant[ 1 ] * v.prop.entryPasses[ 1 ] ) * boost * boost * area / ( 12.566371f * std::max( away * away, area / 6.2831853f ) );
+                    }
+                    heard *= late * late / std::max( 1e-6f, room.reverberant[ 1 ] );
+                }
+                // What arrives of the sound itself against the open air (the arrivals further down, their
+                // middle band): in sight, through the walls, and round the corner or by the openings.
+                const float occl = v.usePath ? std::clamp( v.pathApplied.occlusion, 0.0f, 1.0f ) : 1.0f;
+                const float seen = occl + ( 1.0f - occl ) * std::clamp( v.pathApplied.transmission[ 1 ], 0.0f, 1.0f );
+                arrives = seen * seen;
+                if ( !apart ) arrives += ( 1.0f - occl ) * ( 1.0f - occl ) * blocked[ 1 ] * blocked[ 1 ] * bendShare;
+                else
+                {
+                    float ways = v.wayAmp[ 1 ] * v.wayAmp[ 1 ];   // (the last block's)
+                    for ( int w = 0; v.appliedGain < 0.0f && w < v.prop.wayCount && w < 3; w++ )
+                    {
+                        const soundmap::Way& way = v.prop.ways[ w ];
+                        const float g = WayGain( metres, UnitsToMetres( way.length ), UnitsToMetres( way.spread > 0.0f ? way.spread : way.length ), v.params.level, m_settings.distance )
+                            * std::min( 1.0f, kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms ) * std::pow( 10.0f, -way.loss[ 1 ] / 20.0f ) );
+                        ways += g * g;
+                    }
+                    arrives += ways / ( distanceGain * distanceGain );
+                }
+                arrives = std::min( 1.0f, arrives );
+                const RoomShare taken = ShareWithRoom( metres, plain, fade, k * k * room.reverberant[ 1 ], room.reverbTime[ 1 ] * room.ring, m_settings.farRoom );
+                share = taken.sound;
+                bounce = taken.bounces;
+                // (With `full` on the sound may be under that already: then it keeps what it has.)
+                dry = std::min( 1.0f, plain / distanceGain * std::sqrt( std::max( 0.0f, 1.0f - std::min( 1.0f, heard ) * share ) ) );
+            }
+            const float ease = v.appliedGain < 0.0f ? 1.0f : 1.0f - std::exp( -float( block ) / ( 0.3f * float( m_config.sampleRate ) ) );
+            const auto toward = [ ease ]( float& now, float target ) { now = std::fabs( target - now ) < 1e-4f ? target : now + ( target - now ) * ease; };
+            toward( v.farShare, share );
+            toward( v.farDry, dry );
+            toward( v.farBounce, bounce );
+            // As energy on top of what it rings with now, so a step into another room can't turn it up by
+            // more than the sound itself gives. Where you hear more of the ringing than its own room has (a
+            // sound out in the yard, you in the garage it makes ring), it is shared out over that.
+            if ( v.farShare > 0.0f && ringing > 1e-12f )
+                farSend = std::sqrt( 1.0f + arrives * plain * plain * v.farShare / ( std::max( 1.0f, heard ) * ringing ) );
+        }
+
         // PBS 2: the room reverbs. The sound fills its room with reverberant energy, and each
         // opening passes some of it on (soundmap/propagation.h): what reaches your room rings all
         // round you; the room it comes in from rings too, heard from that opening. Out of hearing
@@ -2209,15 +2296,16 @@ namespace pbs
                         const float through = heard ? v.prop.sourceRoomReverberant[ b ] * wall.leak[ b ] * room[ 1 ] / 50.265482f : 0.0f;
                         v.wallSend[ b ] += ( std::max( 0.0f, m_settings.wallSound ) * std::sqrt( std::max( 0.0f, through ) ) - v.wallSend[ b ] ) * ease;
                         const float thump = v.wallAmp[ 1 ][ b ] * v.wallAmp[ 1 ][ b ] * room[ 1 ];
-                        own[ b ] = std::sqrt( std::max( 0.0f, straight ) + thump + v.wallSend[ b ] * v.wallSend[ b ] ) * base;
+                        own[ b ] = std::sqrt( std::max( 0.0f, straight ) * farSend * farSend + thump + v.wallSend[ b ] * v.wallSend[ b ] ) * base;
                     }
                 }
                 else v.wallSend[ 0 ] = v.wallSend[ 1 ] = v.wallSend[ 2 ] = 0.0f;
                 sendTo( RoomBusFor( ownBus, 0.0f ), own, v.ownSend );
-                reverbHeard = std::sqrt( std::max( 0.0f, ownEnergy ) + v.wallSend[ 1 ] * v.wallSend[ 1 ] ) * sendGain * m_roomLevel;
+                reverbHeard = std::sqrt( std::max( 0.0f, ownEnergy ) * farSend * farSend + v.wallSend[ 1 ] * v.wallSend[ 1 ] ) * sendGain * m_roomLevel;
             }
             // (A room that answers a sound in yours does so as loud as it is, without the +3 dB.)
-            for ( float& a : near3 ) a *= base * ( v.prop.answers ? 1.0f : kOtherRoomsBase ) * std::max( 0.0f, m_settings.otherRooms );
+            // Nor does it take the sound's share for the room it is in (farSend).
+            for ( float& a : near3 ) a *= base * ( v.prop.answers ? 1.0f : kOtherRoomsBase * farSend ) * std::max( 0.0f, m_settings.otherRooms );
             const float nearAmp = std::sqrt( ( near3[ 0 ] * near3[ 0 ] + near3[ 1 ] * near3[ 1 ] + near3[ 2 ] * near3[ 2 ] ) / 3.0f );
             RoomBus* nearBus = nearRegion >= 0 && ( nearAmp > 1e-5f || v.nearSend.gain > 1e-5f ) ? RoomBusFor( nearRegion, nearAmp ) : nullptr;
             if ( nearBus ) sendTo( nearBus, near3, v.nearSend );
@@ -2262,10 +2350,29 @@ namespace pbs
             b.level = v.params.level;
             b.distance = &m_settings.distance;
             const float send = std::max( 0.0f, v.params.reverbSend ) * mediumGain * ( m_listenerInWater ? 0.15f : 1.0f ) * m_settings.earlyLevel * m_roomLevel;
-            b.gain = v.volume * v.fadeGain * send;
+            // Far off they go with the room (ShareWithRoom): what they lose rings on in yours instead. Taken
+            // from the bounces as they play, not from the sound as it is now: a shot is over by then.
+            RoomBus* takes = v.farBounce < 1.0f && m_roomLevel > 1e-3f ? RoomBusFor( v.ownBus, 0.0f ) : nullptr;
+            const float kept = takes ? v.farBounce : 1.0f;
+            b.gain = v.volume * v.fadeGain * send * kept;
             b.air = m_settings.airAbsorption;
-            earlyHeard = std::sqrt( v.early.Process( b, have ? &paths : nullptr, m_earlyBus ) ) * send;
+            if ( takes )
+            {
+                std::fill( m_sendTone.begin(), m_sendTone.end(), 0.0f );
+                b.sum = m_sendTone.data();
+            }
+            earlyHeard = std::sqrt( v.early.Process( b, have ? &paths : nullptr, m_earlyBus ) ) * send;   // both parts
             v.earlyUsed = true;
+            // (The reverb plays a sound as loud as it is sent, times the room level, which `send` has in it.)
+            const float give = takes ? std::sqrt( std::max( 0.0f, 1.0f - kept * kept ) ) / ( kept * m_roomLevel ) : 0.0f;
+            if ( takes && earlyHeard > 1e-5f )
+            {
+                const float from = v.farGive < 0.0f ? give : v.farGive, more = ( give - from ) / float( block );
+                float* to = takes->send.data();
+                for ( int i = 0; i < block; i++ ) to[ i ] += m_sendTone[ size_t( i ) ] * ( from + more * float( i + 1 ) );
+                takes->fed = true;
+            }
+            v.farGive = give;
         }
 
         // Pathing: the blocked part of the sound (1 - occlusion) also arrives around the obstacle,
@@ -2407,6 +2514,10 @@ namespace pbs
             }
         }
         const int wayEnd = na;
+        // Less what its room takes of it (farDry above): the sound itself, whichever way it comes. What the
+        // walls give off (next) is the room's ringing already.
+        const float farKeeps = v.farDry * v.farDry;
+        for ( int i = 0; farKeeps < 1.0f && i < wayEnd; i++ ) for ( float& e : arr[ i ].e ) e *= farKeeps;
         // The walls between (plan P3, acoustics/wall_sound.h), eased like the ways. The next room's
         // ringing, heard from the wall it drives: at the level its reverb has in there, less what the
         // wall takes. And for a step or an impact on the floor between, the thump it puts into it,
@@ -2465,7 +2576,7 @@ namespace pbs
                 a.dry = false;
                 for ( int b = 0; b < 3; b++ )
                     a.e[ b ] = std::max( 0.0f, v.prop.neighborReverberant[ b ] * v.prop.entryPasses[ b ] ) * fade * fade * boost * boost * v.params.reverbSend * v.params.reverbSend
-                        * m_roomLevel * m_roomLevel * area / ( 12.566371f * d2 );
+                        * m_roomLevel * m_roomLevel * area / ( 12.566371f * d2 ) * farSend * farSend;
             }
         }
 
@@ -2543,7 +2654,7 @@ namespace pbs
         float amp[ 3 ];
         for ( int b = 0; b < 3; b++ )
         {
-            float e = v.wayAmp[ b ] * v.wayAmp[ b ];
+            float e = v.wayAmp[ b ] * v.wayAmp[ b ] * farKeeps;
             for ( int i = 0; i < na; i++ )
                 if ( arr[ i ].dry && ( i < wayFirst || i >= wayEnd ) ) e += arr[ i ].e[ b ];
             amp[ b ] = std::sqrt( e );

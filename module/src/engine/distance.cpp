@@ -18,12 +18,15 @@ namespace pbs
 
     namespace
     {
-        // The fall-off alone, without the fade at the edge of the audible range.
-        float FallOff( float metres, int soundLevel, const DistanceSettings& settings )
+        // The fall-off alone, without the fade at the edge of the audible range. asGame: without `full`.
+        float FallOff( float metres, int soundLevel, const DistanceSettings& settings, bool asGame = false )
         {
             const float d = std::max( 0.0f, metres ) / std::max( 0.01f, settings.distanceScale );
             const float d0 = settings.referenceMetres * std::pow( 10.0f, float( soundLevel - 75 ) * settings.levelCompression / 20.0f );
-            return d <= d0 ? 1.0f : std::pow( d0 / d, settings.rolloff );
+            const float gain = d <= d0 ? 1.0f : std::pow( d0 / d, settings.rolloff );
+            const float q = asGame ? 0.0f : 0.5f * std::max( 0.0f, settings.full ) * std::clamp( float( soundLevel - 100 ) / 30.0f, 0.0f, 1.0f );
+            if ( !( q > 0.0f ) || d <= settings.referenceMetres ) return gain;
+            return std::min( gain, std::pow( settings.referenceMetres / d, q ) );
         }
     }
 
@@ -31,6 +34,26 @@ namespace pbs
     {
         if ( soundLevel <= 0 ) return 1.0f;
         return FallOff( metres, soundLevel, settings ) * DistanceFade( metres, soundLevel, settings );
+    }
+
+    float GameDistanceGain( float metres, int soundLevel, const DistanceSettings& settings )
+    {
+        if ( soundLevel <= 0 ) return 1.0f;
+        return FallOff( metres, soundLevel, settings, true ) * DistanceFade( metres, soundLevel, settings );
+    }
+
+    RoomShare ShareWithRoom( float metres, float gain, float fade, float ringing, float ringTime, float strength )
+    {
+        RoomShare out;
+        const float q = std::clamp( strength, 0.0f, 1.0f );
+        if ( !( q > 0.0f ) || !( gain > 1e-6f ) || !( ringing > 0.0f ) ) return out;   // (nor for a NaN)
+        const float r = std::max( 1.0f, metres );
+        const float now = ringing * fade * fade / ( gain * gain );
+        const float want = ringing * std::exp( -0.04f * r / std::max( 0.05f, ringTime ) ) * std::pow( r, 2.0f * q );
+        const float after = std::max( now, std::min( want, kMostRoom ) );
+        out.sound = std::clamp( 1.0f - ( 1.0f + now ) / ( 1.0f + after ), 0.0f, 1.0f );
+        out.bounces = std::max( 0.001f, std::pow( std::max( 1.0f, gain * r ), -q ) );
+        return out;
     }
 
     float WayGain( float straight, float length, float spread, int soundLevel, const DistanceSettings& settings )

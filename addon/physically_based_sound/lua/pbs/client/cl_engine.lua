@@ -38,6 +38,9 @@ local cv = {
 	earlyLevel = CreateClientConVar( "pbs_early_level", "1", true, false, "How loud the first bounces off the walls are (1 = as the walls reflect them).", 0, 3 ),
 	-- beta13: walls and floors give off the sound of the room behind them (module/src/acoustics/wall_sound.h).
 	walls = CreateClientConVar( "pbs_wall_sound", "1", true, false, "Walls and floors carry sound (needs a sound map): noise next door is heard from the wall, steps and drops upstairs thump through the ceiling. 0 = off, 1 = as worked out, up to 3.", 0, 3 ),
+	-- beta15: how far away a gun sounds, and the room round far sounds (module/src/engine/distance.h).
+	fullDistance = CreateClientConVar( "pbs_distance_full", "1", true, false, "Guns, explosions and other very loud sounds get quieter with distance: 0 = hardly, like the normal game, 1 = half as much as in reality, 2 = as much as in reality (from 6 m on).", 0, 2 ),
+	farRoom = CreateClientConVar( "pbs_far_room", "0.5", true, false, "Far sounds in a room that rings: how much you hear the room instead of the sound itself (needs a sound map). 0 = off, 0.5 = half as much as in reality, 1 = as in reality.", 0, 1 ),
 }
 PBS.cvars = cv
 
@@ -96,11 +99,14 @@ local function PushSettings()
 		-- as loud as the wall gives them back.
 		earlyLevel = cv.early:GetInt() > 0 and cv.earlyLevel:GetFloat() / PBS.REVERB_TRIM or 0,
 		wallSound = cv.walls:GetFloat(),
+		fullDistance = cv.fullDistance:GetFloat(),
+		farRoom = cv.farRoom:GetFloat(),
 	} )
 end
 
 for _, name in ipairs( { "pbs_doppler", "pbs_hrtf", "pbs_air_absorption", "pbs_reference_m", "pbs_level_compression", "pbs_rolloff", "pbs_distance_scale", "pbs_calibration_db",
-	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms", "pbs_early", "pbs_early_level", "pbs_wall_sound" } ) do
+	"pbs_emphasis_side", "pbs_emphasis_height", "pbs_body_block", "pbs_other_rooms", "pbs_early", "pbs_early_level", "pbs_wall_sound",
+	"pbs_distance_full", "pbs_far_room" } ) do
 	cvars.AddChangeCallback( name, PushSettings, "pbs_settings" )
 end
 

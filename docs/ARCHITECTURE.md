@@ -152,7 +152,13 @@ Rule: **worker threads never call Lua.** Lua polls status functions from the gam
   through a shut door also rings dull. In your own room the two ears share the bass
   (`EarsAlike` in `filters.h`), as they do in a real one.
 - `limiter.h/.cpp`: look-ahead master limiter, ceiling -1 dBFS.
-- `distance.h/.cpp`: the distance curve fitted to vanilla.
+- `distance.h/.cpp`: the distance curve fitted to vanilla. Beta15 adds two things. **Loud sounds**
+  (`pbs_distance_full`) fall off by 3 dB per doubling from 6 m on, as they hardly fall off in the normal
+  game; it sits inside the curve, so all that is heard of a sound itself (straight, round corners, through
+  openings, its first bounces) has it. **The hall takes its share** (`pbs_far_room`, `ShareWithRoom`): a far
+  sound in a room that rings hands part of its energy to the room's reverb, so all together stays as loud.
+  `RenderVoice` works that out per sound and block: only as much as you hear of that room's ringing, only
+  from what really arrives, and from the gain without the first thing (`GameDistanceGain`).
 - `coords.h`: the **only** place that converts Source units and axes to Steam Audio's.
 - `loopback.h/.cpp`: records the game's output to match loudness and measure in tests.
 - `sound_bank.h/.cpp`, `miniaudio_impl.cpp`, `filters.h`, `types.h`, `spsc_queue.h`.

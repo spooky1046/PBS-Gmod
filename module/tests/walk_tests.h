@@ -86,6 +86,11 @@ namespace walks
         if ( !s.Bake( *m, { { 200, 200, 64 } } ) ) { Check( false, "the two rooms bake" ); return; }
         rig.Use( s, m );
         const Vec3 source{ 100, 200, 64 };
+        // The dry sound alone is looked at here, so its room takes nothing of it: out of the room it would
+        // get that back while all together falls (far_tests.h walks here with that on).
+        EngineSettings es;
+        es.farRoom = 0.0f;
+        rig.engine.SetSettings( es );
         for ( int level : { 75, 140 } )
         {
             const auto through = Walk( rig, { { 300, 200, 64 }, { 620, 200, 64 } }, source, level );

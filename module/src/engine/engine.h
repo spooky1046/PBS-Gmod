@@ -123,6 +123,9 @@ namespace pbs
         // Walls and floors that carry sound (acoustics/wall_sound.h; worked out only with the occlusion's
         // `walls` on): 1 as worked out, 0 off.
         float wallSound = 1.0f;
+        // How much of a far sound the room it is in takes over (distance.h, ShareWithRoom): 0 none, 0.5 half
+        // as much as in reality (in dB), 1 all of it.
+        float farRoom = 0.5f;
         // Over everything PBS plays: what the game's player filter does to the rest (cl_engine.lua).
         Tone tone;
     };

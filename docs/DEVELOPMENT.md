@@ -102,6 +102,7 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `round <bsp> [voxel]` | A real map: how often a way round what stands in the open is found (from each end, and as you walk), and what a search costs. |
 | `answers` | Only the rooms next to yours that answer a sound in yours (beta15). |
 | `answers <bsp> [voxel]` | A real map: how often and how loud a room answers, and what finding out costs. |
+| `farther` | Only how loud far sounds are and what the room takes of them (beta15). |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |
@@ -281,6 +282,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_rolloff` | client | auto | How fast sounds fade beyond the full-volume zone, 1 = -6 dB per doubling (auto = fitted to vanilla). | `cl_engine.lua` |
 | `pbs_calibration_db` | client | auto | Loudness trim in dB that matches PBS to vanilla (auto = measured value). | `cl_engine.lua` |
 | `pbs_distance_scale` | client | 1 | Make everything carry further (>1) or less far (<1). | `cl_engine.lua` |
+| `pbs_distance_full` | client | 1 | Very loud sounds (from level 100, all of it from 130) get quieter with distance: 0 = hardly, like the normal game, 1 = 3 dB per doubling from 6 m on, 2 = 6 dB. | `cl_engine.lua` |
 | `pbs_ab` | client | 0 | A/B: 0 = PBS, 1 = vanilla (for comparing). | `cl_engine.lua` |
 | `pbs_emphasis_side` | client | 0 | Stronger left/right: a sound to the side gets quieter in the far ear (0 = natural, 1 = up to 9 dB). | `cl_engine.lua` |
 | `pbs_compat_glide` | client | 1 | Glide's vehicle engines play through PBS: 3D, muffled by walls, with the room's reverb. 0 = Glide plays them itself. | `cl_glide.lua` |
@@ -291,6 +293,7 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_vehicle_muffle` | client | 0.7 | Inside a closed vehicle, how much sound from outside is muffled (0 = none, 1 = strongest). | `cl_engine.lua` |
 | `pbs_ear_ringing` | client | 1 | Ear ringing after explosions, in PBS instead of the game's (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_reverb_loud` | client | 0.6 | Reverb of very loud sounds (explosions, gunshots), relative to the rest: 1 = the same, less = drier. | `cl_engine.lua` |
+| `pbs_far_room` | client | 0.5 | Far sounds in a room that rings hand part of themselves to the room; together they stay as loud (needs a sound map). 0 = off, 1 = as in reality. | `cl_engine.lua` |
 | `pbs_reverb_recorded` | client | 1 | Less PBS reverb on sounds that already have echo recorded into them, so the two don't stack. | `cl_engine.lua` |
 | `pbs_emphasis_height` | client | 0 | Stronger above/below: sounds above brighter, below duller (0 = natural, 1 = up to 6 dB). | `cl_engine.lua` |
 | `pbs_blast_bass` | client | 6 | Extra bass on explosions, in dB. | `cl_engine.lua` |
