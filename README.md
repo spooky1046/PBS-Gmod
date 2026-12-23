@@ -3,7 +3,7 @@
 Physically raycasted sound for GMod. PBS replaces the game's 3D world sound with sound that
 behaves like the real thing, built for headphones.
 
-**Status: 2.0.0-beta13 (December 2026), a private beta. Its new parts have not been tried in the game yet (`docs/BETA13_NOTES.md`); beta8 is the last version that was.**
+**Status: 2.0.0-beta14 (December 2026), a private beta. It passes its tests offline and in the game; nobody has listened to its new parts yet (`docs/BETA14_NOTES.md`, `docs/STATUS.md`).**
 
 ## What you hear
 
@@ -60,7 +60,7 @@ host can send their bakes to friends who join (off by default on both sides).
 | `pbs_trace 1` / `0` | Log sounds that seem to skip PBS, to report them. |
 | `pbs_help` | Every setting with its description. |
 
-Settings and bakes are saved in `garrysmod/data/pbs/`.
+Bakes are saved in `garrysmod/data/pbs/`, settings with the game's own.
 
 ## Build from source
 

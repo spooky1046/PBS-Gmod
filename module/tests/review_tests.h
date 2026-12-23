@@ -679,6 +679,59 @@ namespace reviewtests
         }
     }
 
+    // Streets and courtyards ring as rays say: their walls send sound to and fro, the open sky takes it.
+    // (60,000 rays through a box without a lid, walls and ground taking 5 %, a third scattered; the energy
+    // 1.5 m above the ground in each stretch of time, a direct sound 1 m away being 0 dB.)
+    void TestInTheStreet()
+    {
+        std::puts( "a street and a courtyard against rays" );
+        struct { const char* what; Vec3 size; double rays[ 3 ]; } places[] = {
+            { "a street, 12 x 60 x 9 m", { 472, 2362, 354 }, { -17.8, -20.5, -25.0 } }, { "a courtyard, 20 x 20 x 10 m", { 787, 787, 394 }, { -14.9, -17.8, -22.2 } } };
+        for ( const auto& place : places )
+        {
+            Scene s( 0.05f );
+            const Vec3 z = place.size;
+            s.Add( { -16, -16, -16 }, { z.x + 16, z.y + 16, 0 } );
+            s.Add( { -16, -16, 0 }, { 0, z.y + 16, z.z } );
+            s.Add( { z.x, -16, 0 }, { z.x + 16, z.y + 16, z.z } );
+            s.Add( { 0, -16, 0 }, { z.x, 0, z.z } );
+            s.Add( { 0, z.y, 0 }, { z.x, z.y + 16, z.z } );
+            s.Add( { -16, -16, z.z }, { z.x + 16, z.y + 16, z.z + 16 }, 1 );
+            const Vec3 at{ z.x * 0.4f, z.y * 0.45f, 60 }, you{ z.x * 0.6f, z.y * 0.5f, 64 };
+            auto m = std::make_shared<SoundMap>();
+            EngineRig rig;
+            const int region = s.Bake( *m, { you } ) ? m->RegionAt( you ) : -1;
+            if ( region < 0 || !m->regions[ size_t( region ) ].outdoor || !rig.Start() ) { Check( false, Fmt( "%s bakes as a place outdoors and the engine starts", place.what ) ); return; }
+            const Region& r = m->regions[ size_t( region ) ];
+            const Propagator p( *m );
+            const double rings = r.reverbTime[ 1 ] * OutdoorRing( r ), k = 13.8155 / rings, whole = p.Compute( you, at ).reverberant[ 1 ];
+            const double from[ 4 ] = { 0.03, 0.1, 0.2, 0.3 };
+            double off[ 3 ];
+            for ( int i = 0; i < 3; i++ ) off[ i ] = 10.0 * std::log10( whole * ( std::exp( -k * from[ i ] ) - std::exp( -k * from[ i + 1 ] ) ) ) - place.rays[ i ];
+            Check( std::fabs( off[ 0 ] ) < 4.0 && std::fabs( off[ 1 ] ) < 2.0 && std::fabs( off[ 2 ] ) < 3.5, Fmt( "%s: rings %.2f s, %+.1f / %+.1f / %+.1f dB off the rays after 30, 100 and 200 ms", place.what, rings, off[ 0 ], off[ 1 ], off[ 2 ] ) );
+            // ... and the engine's reverb does so.
+            rig.Use( s, m );
+            ListenerState l;
+            l.position = you;
+            rig.engine.SetListener( l );
+            for ( int i = 0; i < 20; i++ ) { rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) ); }
+            auto noise = MakeNoise( rig.engine.SampleRate() );
+            noise.frames = rig.engine.SampleRate() / 20;
+            noise.samples.resize( size_t( noise.frames * noise.channels ) );
+            PlayParams shot;
+            shot.sound = rig.engine.Sounds().AddMade( "burst", std::move( noise ) );
+            shot.position = at;
+            shot.level = 140;
+            rig.engine.Play( shot );
+            rig.Render( 0.3f );
+            const double early = rig.engine.RoomRingDbForTest( region );
+            rig.Render( 0.3f );
+            const double fell = early - rig.engine.RoomRingDbForTest( region );
+            Check( std::fabs( fell * rings / 18.0 - 1.0 ) < 0.2, Fmt( "%s: its reverb falls by %.1f dB in 0.3 s (%.1f)", place.what, fell, 18.0 / rings ) );
+            rig.engine.Shutdown();
+        }
+    }
+
     // A sound in the open just outside a building's opening goes in by the opening itself, not only by
     // what rings out there (nothing does). Friends, NPCs and grenades sound at their feet, on ground that
     // lies anywhere in the bake's cubes; and the closer, the more goes in, up to a half in the opening.
@@ -691,7 +744,7 @@ namespace reviewtests
         {
             Scene s( 0.05f );
             SkyYard( s, 1600, 1200 );
-            s.Add( { -200, -200, -40.0f - 3.0f * float( k ) }, { 200, 200, -16 } );   // (moves the cubes)
+            s.Add( { -200, -200, -67.0f - 3.0f * float( k ) }, { 200, 200, -16 } );   // (its underside is the lowest of all, where the cubes begin)
             // 12 x 8 x 3 m inside, its front (x = 0) open 200 wide and 118 high.
             s.Add( { 0, -173, 118 }, { 488, 173, 134 } );
             s.Add( { 472, -173, 0 }, { 488, 173, 118 } );
@@ -774,12 +827,15 @@ namespace reviewtests
                 ListenerState l;
                 l.position = at;
                 rig.engine.SetListener( l );
-                for ( int i = 0; i < 20; i++ ) { rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) ); }
+                for ( int i = 0; i < 20 || ( i < 400 && rig.engine.GetOcclusion()->ListenerRegion() != m->RegionAt( at ) ); i++ ) { rig.Render( 0.02f ); std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) ); }
                 PlayParams p;
                 p.sound = burst;
                 p.position = shot;
                 p.level = 140;
-                rig.engine.Play( p );
+                const VoiceHandle h = rig.engine.Play( p );
+                // (These seconds pass in no time: the worker's answer has to be here before they do.)
+                Propagation way;
+                for ( int i = 0; i < 400 && !rig.engine.GetOcclusion()->PropagationFor( ( h & 0xFFFF ) - 1, uint16_t( h >> 16 ), way ); i++ ) std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
                 rig.Render( 0.2f );
                 heard = TotalDb( rig.Render( 0.2f ) );
                 rig.Render( 1.0f );
@@ -980,6 +1036,7 @@ namespace reviewtests
         TestTheTonePassesOn();
         TestTwoEars();
         TestWhenTheRingStarts();
+        TestInTheStreet();
         TestInFrontOfAGarage();
         TestFirstShotInARoom();
         TestIntoAnotherRoom();

@@ -71,8 +71,9 @@ known. Anything else is new.
 ## 4. Offline tests
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
-returns 0 only when nothing failed. In December 2026 (after beta13): `pbs_tests` 222 checks,
-`pbs_soundmap_tests` 416 checks.
+returns 0 only when nothing failed. In December 2026 (beta14): `pbs_tests` 222 checks,
+`pbs_soundmap_tests` 432 checks. One after the other they take about six minutes;
+`powershell -File tools/run-tests.ps1` runs them side by side in under a minute.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go
@@ -85,7 +86,9 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 
 | Mode | What it does |
 |---|---|
-| (none) | Every sound map check. |
+| (none) | Every sound map check, and how long each test took. |
+| `part <k> <n>` | Every n-th test from the k-th on (0 first), so that n copies share the work, but those with a tight time limit. `tools/run-tests.ps1` does this. |
+| `alone` | The tests with a tight time limit (now: what 64 bouncing sounds cost). They want the PC to themselves. |
 | `bake` | Only the bake tests: scenes, doors, big doors, skybox, ladder, file checks. |
 | `rooms` | Only the round 12 room tests: roof cover, wide openings, areaportals, vents, layers, seeds. |
 | `corners` | Only the corner search tests (round 11). |

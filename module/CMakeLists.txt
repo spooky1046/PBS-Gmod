@@ -130,7 +130,7 @@ add_custom_command(TARGET pbs_baker POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_baker>)
 
 # Sound map bake tests (PBS 2).
-add_executable(pbs_soundmap_tests tests/soundmap_tests.cpp)
+add_executable(pbs_soundmap_tests tests/soundmap_tests.cpp tests/full_speed.cpp)
 target_link_libraries(pbs_soundmap_tests PRIVATE pbs_engine ${PHONON_LIB})
 target_compile_options(pbs_soundmap_tests PRIVATE /W4 /permissive- /utf-8)
 # The addon's Lua (round 14): the estimate constants cl_soundmap.lua shares with bake_process.h.
@@ -139,7 +139,7 @@ add_custom_command(TARGET pbs_soundmap_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PHONON_DLL} $<TARGET_FILE_DIR:pbs_soundmap_tests>)
 
 # Offline tests (plan A19).
-add_executable(pbs_tests tests/offline_tests.cpp)
+add_executable(pbs_tests tests/offline_tests.cpp tests/full_speed.cpp)
 target_link_libraries(pbs_tests PRIVATE pbs_engine ${PHONON_LIB})
 target_compile_options(pbs_tests PRIVATE /W4 /permissive- /utf-8)
 add_custom_command(TARGET pbs_tests POST_BUILD

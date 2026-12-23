@@ -1,7 +1,8 @@
 # beta14 plan: how sound behaves (distance, rooms, walls, corners)
 
 Part of the approved overhaul ([ROUND15_PLAN.md](ROUND15_PLAN.md), P4 and P5). The parts under
-"Needs your yes" change how the game sounds, so they wait for an answer. Nothing there is built yet.
+"Needs your yes" change how the game sounds. Since 2026-12-23 they are being built for the version after
+beta14 with the recommended answers: the owner said to go on and was told which answers that means.
 
 **[V]** = verified: read in the code and recalculated, measured, or tested. **[C]** = calculated from
 PBS's own formulas by a reviewer, not measured. **[H]** = a guess to settle by ear.
@@ -17,9 +18,8 @@ The figures are in decibels (dB): 3 less is just noticeable, 10 less sounds abou
 | Big halls ring as loud as they should | The rooms' loudness left the air out | Loudness and ring time now agree within 0.2 dB in three rooms [V] |
 | Hard rooms sound less metallic and pitched | The reverb was built from 8 echoes that were too short for a long tail. Now 16, longer in rooms that ring long | How uneven the tail's tones are, over seven rooms from a tiled bathroom to a hangar: 6.8 to 11.6 dB before, 6.4 to 7.6 now; a perfect one has 5.6 [V]. How much you hear of it [H] |
 | Reverb from a room behind a shut door is dull and boomy, as it should be | It was sent with one loudness for bass, middle and treble | Measured in a test: 8 dB more bass and 7 dB less treble than a sound in your own room, 10.6 and 9.2 wanted [V] |
-| A room answers right after its first echoes | In small rooms the reverb started some 30 ms late, with a hole before it (made worse by this beta's own longer echoes) | Its energy 10 to 20 ms after the sound: within 1.3 dB of an even fade in three small rooms, 1.2 to 1.5 dB under it in beta13 [V] |
 | A shot in front of an open garage makes the garage ring | Only what bounced about outside first was sent in, not the sound going straight in | A test: 14 dB under the same shot inside, as calculated; 31 dB under it round the corner. Also when the sound is on the ground, and more the closer it comes [V] |
-| Streets and courtyards sound less like a hall | All of the ringing was put into its later part | 3 to 5 dB too loud before [C]; now within half a dB of an even fade in a street [V] |
+| Streets and yards boom less right after the bang and fade out more slowly | All of the ringing was put into its later part, and it was made to end too soon | Against sound rays followed through a street and a courtyard: within 1.5 dB up to 0.2 s after the sound, 2 to 3 dB too quiet after that; 3 to 5 dB too loud at first and 4 to 6 too quiet later before [C] |
 | You sneak into a room and shoot: it rings fully at once | The room's reverb still came from the doorway where you last heard it | A test: as loud as for someone who was always in there; 16 dB too weak before [C] |
 | Carpet sends the bass of a sound back and swallows the rest | Its echo was turned down by one amount for every tone | 4 dB more bass in the first echo off a carpet [V] |
 | Offices, schools and shops with a hung ceiling sound dead instead of like a bathroom | Ceiling tiles counted as bathroom tiles. A 10 x 8 m classroom rang 1.1 to 2.2 s, a real one about 0.5 [C] | How long such a room rings changes with the next bake of a map; its first echoes at once |
@@ -42,18 +42,19 @@ Today a concrete wall takes 18 / 27 / 30 dB (bass / middle / treble) [V]. A real
 |---|---|---|
 | Door open | +2 | +2, the doorway decides |
 | Door shut, concrete wall | -18 | -28 |
-| Door shut, thin wood wall | -8 | -24 |
+| Door shut, thin wood wall | -10 | -25 |
 | Upstairs, 30 cm of concrete between, no open way | -31 | -58 (gone) |
 
 - Footsteps upstairs stay audible, as a thump through the floor with some click in it: their bass goes
   from about -8 to -13. That has to come in the same version, or you would hear nobody upstairs any
   more. Only steps and drops thump: a voice or a zombie's moan upstairs reaches you by the stairs or
   not at all.
-- The loudest guns (level 140, most of them) keep exactly today's leak. Quieter shots lose a few dB
-  more than today, a truck nearly as much as a voice. Nothing gets louder than today through any wall.
+- The loudest guns (level 140, most of them) keep exactly today's leak. Quieter shots lose more than
+  today: 6 dB behind 20 cm of concrete at level 125, 12 at 110; a truck 17, a voice 27. Nothing gets
+  louder than today through any wall.
 - It only works with a sound map and with "Walls and floors carry sound" switched on: without them
   nothing could play the thump, and upstairs would go silent. There walls stay as they are today.
-- A voice in voice chat behind a shut door in a thin wooden house gets 13 dB quieter, too.
+- A voice in voice chat behind a shut door in a thin wooden house gets about 15 dB quieter, too.
 
 All of it is [C].
 
@@ -165,9 +166,9 @@ clamp( ( skyFraction - 0.1 ) / 0.3, 0, 1 ) of its region.
   carpet and plastic, no limit for the rest. Foliage, fence, flesh, water and sky stay as today.
 - s = clamp( ( L - 75 ) / 65, 0, 1 ). Loss = old + ( 1 - s ) x max( 0, new - old ), per band, over the whole
   line. So level 140 keeps exactly today's loss, and nothing ever gets louder than today (new alone is
-  less than old through thick glass, tiles, metal and plastic, by up to 12 dB).
+  less than old through thick glass, tiles, metal and plastic, by up to 18 dB).
 - The same loss for the wall's own ringing and what it leaks into your room, or a voice behind a thin
-  wooden wall stays at -11 dB: `Walls::Look` keeps old and new per ray, `Hear` mixes them by the sound's
+  wooden wall only goes from -10 to -11 dB: `Walls::Look` keeps old and new per ray, `Hear` mixes them by the sound's
   level. `SetSource` and `HearThrough` get the level too (voice chat 75, a blast 140).
 - Only with a sound map loaded and wall sound on; the Light preset has to keep `pbs_wall_sound 1` then
   (about 0.1 ms, on a worker thread). Otherwise the loss is old.

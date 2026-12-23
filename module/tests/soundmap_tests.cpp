@@ -2901,8 +2901,11 @@ namespace
 #include "object_tests.h"          // beta10 (cars, props and contraptions)
 #include "review_tests.h"
 
+void AskForFullSpeed();   // full_speed.cpp
+
 int main( int argc, char** argv )
 {
+    AskForFullSpeed();
     if ( argc > 2 && std::string( argv[ 1 ] ) == "format" ) return bakeprocess::FormatMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "frametime" ) return bakeprocess::FrameTimeMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 4 );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "handover" ) return handover::HandoverMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 16.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 2000 );
@@ -3050,63 +3053,80 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
-    TestTwoRooms();
-    TestCorridors();
-    TestHallAndReverb();
-    TestOutdoors();
-    TestHouse();
-    TestCornerLoudness();
-    TestCornerSearch();
-    TestDoorway();
-    TestHallwaySpace();
-    TestBakeScenes();
-    TestDoorLinking();
-    TestDoorGiveAway();
-    TestDoorsInOneRoom();
-    TestDoorRow();
-    TestClosedDoorways();
-    TestThinWalls();
-    TestPackedLumps();
-    TestTeleports();
-    TestBigDoors();
-    TestSkybox();
-    TestBakeLadder();
-    TestRooms12();
-    TestRegionAtNearest();
-    TestBakeFileChecks();
-    bakeprocess::TestFileFormat();
-    bakeprocess::TestRecomputeAcoustics();
-    bakeprocess::TestBakerProcess();
-    bakeprocess::TestEstimate();
-    r12acoustics::TestRayReverb();
-    r12acoustics::TestDuctWays();
-    ultra::TestUltraField();
-    ultra::TestBigMapZones();
-    ultra::TestUltraSeams();
-    ultra::TestUltraFile();
-    ultra::TestUltraSizes();
-    ultra::TestUltraZoneMask();
-    ultra::TestUltraGround();
-    ultra::TestUltraVent();
-    ultra::TestUltraTerrain();
-    ultra::TestUltraWideBounds();
-    ultra::TestUltraEstimateRates();
-    handover::TestHandover();
-    TestRoomReverb();
-    TestEngine();
-    TestDirections();
-    walks::TestDoorwayWalk();
-    walks::TestGiveWay();
-    objecttests::TestObjects();
-    earlytests::TestSurfaces();
-    earlytests::TestEarlyInEngine();
-    walltests::TestLook();
-    walltests::TestLookFurther();
-    walltests::TestOnTheFloor();
-    walltests::TestWallsInEngine();
-    reviewtests::All();
-    TestDeafness();
-    TestTown();
+    // Everything; "part <k> <of>" runs every of-th test from the k-th on (0 first), so that several
+    // copies of this program share the work. No test needs another one to have run, but those that hold
+    // a time to a tight limit want the PC to themselves: the parts leave them out, "alone" runs them.
+    struct Test { const char* name; void ( *run )(); bool alone = false; };
+    static const Test kTests[] = {
+        { "TestTwoRooms", [] { TestTwoRooms(); } },
+        { "TestCorridors", [] { TestCorridors(); } },
+        { "TestHallAndReverb", [] { TestHallAndReverb(); } },
+        { "TestOutdoors", [] { TestOutdoors(); } },
+        { "TestHouse", [] { TestHouse(); } },
+        { "TestCornerLoudness", [] { TestCornerLoudness(); } },
+        { "TestCornerSearch", [] { TestCornerSearch(); } },
+        { "TestDoorway", [] { TestDoorway(); } },
+        { "TestHallwaySpace", [] { TestHallwaySpace(); } },
+        { "TestBakeScenes", [] { TestBakeScenes(); } },
+        { "TestDoorLinking", [] { TestDoorLinking(); } },
+        { "TestDoorGiveAway", [] { TestDoorGiveAway(); } },
+        { "TestDoorsInOneRoom", [] { TestDoorsInOneRoom(); } },
+        { "TestDoorRow", [] { TestDoorRow(); } },
+        { "TestClosedDoorways", [] { TestClosedDoorways(); } },
+        { "TestThinWalls", [] { TestThinWalls(); } },
+        { "TestPackedLumps", [] { TestPackedLumps(); } },
+        { "TestTeleports", [] { TestTeleports(); } },
+        { "TestBigDoors", [] { TestBigDoors(); } },
+        { "TestSkybox", [] { TestSkybox(); } },
+        { "TestBakeLadder", [] { TestBakeLadder(); } },
+        { "TestRooms12", [] { TestRooms12(); } },
+        { "TestRegionAtNearest", [] { TestRegionAtNearest(); } },
+        { "TestBakeFileChecks", [] { TestBakeFileChecks(); } },
+        { "TestFileFormat", [] { bakeprocess::TestFileFormat(); } },
+        { "TestRecomputeAcoustics", [] { bakeprocess::TestRecomputeAcoustics(); } },
+        { "TestBakerProcess", [] { bakeprocess::TestBakerProcess(); } },
+        { "TestEstimate", [] { bakeprocess::TestEstimate(); } },
+        { "TestRayReverb", [] { r12acoustics::TestRayReverb(); } },
+        { "TestDuctWays", [] { r12acoustics::TestDuctWays(); } },
+        { "TestUltraField", [] { ultra::TestUltraField(); } },
+        { "TestBigMapZones", [] { ultra::TestBigMapZones(); } },
+        { "TestUltraSeams", [] { ultra::TestUltraSeams(); } },
+        { "TestUltraFile", [] { ultra::TestUltraFile(); } },
+        { "TestUltraSizes", [] { ultra::TestUltraSizes(); } },
+        { "TestUltraZoneMask", [] { ultra::TestUltraZoneMask(); } },
+        { "TestUltraGround", [] { ultra::TestUltraGround(); } },
+        { "TestUltraVent", [] { ultra::TestUltraVent(); } },
+        { "TestUltraTerrain", [] { ultra::TestUltraTerrain(); } },
+        { "TestUltraWideBounds", [] { ultra::TestUltraWideBounds(); } },
+        { "TestUltraEstimateRates", [] { ultra::TestUltraEstimateRates(); } },
+        { "TestHandover", [] { handover::TestHandover(); } },
+        { "TestRoomReverb", [] { TestRoomReverb(); } },
+        { "TestEngine", [] { TestEngine(); } },
+        { "TestDirections", [] { TestDirections(); } },
+        { "TestDoorwayWalk", [] { walks::TestDoorwayWalk(); } },
+        { "TestGiveWay", [] { walks::TestGiveWay(); } },
+        { "TestObjects", [] { objecttests::TestObjects(); } },
+        { "TestSurfaces", [] { earlytests::TestSurfaces(); } },
+        { "TestEarlyInEngine", [] { earlytests::TestEarlyInEngine(); }, true },
+        { "TestLook", [] { walltests::TestLook(); } },
+        { "TestLookFurther", [] { walltests::TestLookFurther(); } },
+        { "TestOnTheFloor", [] { walltests::TestOnTheFloor(); } },
+        { "TestWallsInEngine", [] { walltests::TestWallsInEngine(); } },
+        { "All", [] { reviewtests::All(); } },
+        { "TestDeafness", [] { TestDeafness(); } },
+        { "TestTown", [] { TestTown(); } },
+    };
+    const bool part = argc > 3 && std::string( argv[ 1 ] ) == "part";
+    const bool alone = argc > 1 && std::string( argv[ 1 ] ) == "alone";
+    const int of = part ? std::max( 1, std::atoi( argv[ 3 ] ) ) : 1;
+    const int first = part ? std::clamp( std::atoi( argv[ 2 ] ), 0, of - 1 ) : 0;
+    for ( int i = first; i < int( std::size( kTests ) ); i += of )
+    {
+        if ( ( part && kTests[ i ].alone ) || ( alone && !kTests[ i ].alone ) ) continue;
+        const auto start = std::chrono::steady_clock::now();
+        kTests[ i ].run();
+        std::printf( "  (%s: %.1f s)\n", kTests[ i ].name, std::chrono::duration<double>( std::chrono::steady_clock::now() - start ).count() );
+    }
     std::printf( "%d checks, %d failed\n", g_checks, g_failed );
     return g_failed == 0 ? 0 : 1;
 }

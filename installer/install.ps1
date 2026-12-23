@@ -121,7 +121,7 @@ if ($Mode -eq "Uninstall") {
         $p = Join-Path $bin $f
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; Say "Removed lua\bin\$f." }
     }
-    Say "Your PBS settings and saved map data stay in garrysmod\data\pbs; delete that folder too if you want them gone." "DarkGray"
+    Say "Your saved map data stays in garrysmod\data\pbs; delete that folder too if you want it gone. Your PBS settings stay with the game's own." "DarkGray"
     Say "Uninstalled." "Green"
     try { Stop-Transcript | Out-Null } catch {}
     Pause

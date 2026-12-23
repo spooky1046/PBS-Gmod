@@ -1,6 +1,6 @@
 # History
 
-How PBS got to 2.0.0-beta13, and the lessons that shaped it. Dates are 2026. The detailed plans
+How PBS got to 2.0.0-beta14, and the lessons that shaped it. Dates are 2026. The detailed plans
 and results of each step are in `docs/` (see `docs/README.md`); the commit log has the rest.
 
 ## The start: a plan, then milestones M0 to M5 (October 11-12)
@@ -55,7 +55,7 @@ unbaked maps. `docs/PBS2_PLAN.md` designed the sound map: voxelised air, rooms b
 portals, a portal-graph search at runtime, a reverb per room heard from its doorways, Steam Audio
 kept for HRTF.
 
-## 2.0 betas (October 18 to December 22)
+## 2.0 betas (October 18 to December 23)
 
 | Version | Date | What it brought | Key numbers |
 |---|---|---|---|
@@ -72,6 +72,7 @@ kept for HRTF.
 | 2.0.0-beta11 | 12-22 | Replaces beta10, whose first bounces could click loudly (Steam Audio's buffers were not cleared). Doors part the room they stand in whatever other way leads round it, rows of doors link, an honest door count (bake version 12; `docs/BETA11_NOTES.md`). Offline tests only. | 559 offline checks. cinema_theatron links 11 of 11 doors (6 before), gm_cloak 100 of 151 (87); bake times unchanged. |
 | 2.0.0-beta12 | 12-22 | Rest of the baking plan (small cubes round buildings on big maps at every level, the emptiness round a map left out, less memory; bake version 13) and add-ons: sounds played straight from a file, Viewfinder's camcorder and the game's player filters, loops taken over once their file is read (`docs/BETA12_NOTES.md`). The Lua checker now finds unknown names. Offline tests only. | 573 offline checks. gm_boreas Normal 34 to 17-unit cubes, 25 to 31 s; de_school2 Ultra 798 to 622 MB. |
 | 2.0.0-beta13 | 12-22 | Sounds at an entity's feet no longer step through the floor to a listener below (an old bug, found while testing the next part); walls and floors carry sound (plan P3, `docs/BETA13_NOTES.md`). Offline tests only. | 585 offline checks. Steps upstairs heard as if there were no floor: 4442 of 5257 places on three real maps before, 17 now. A look at the walls takes 0.2 to 0.4 ms there. |
+| 2.0.0-beta14 | 12-23 | The first game tests since beta8, and reviewers in rounds over beta13 and each fix since (`docs/BETA14_NOTES.md`). Fixed: sounds on grass were muffled (beta13), bakes that stood still (since beta5), noises on your roof came in through it, loops around comparing with the normal game. New: the reverb built anew, halls whose treble dies with the air, ways round buildings, voice chat and Media Player behind walls, nukes from where they went off. | 222 + 432 checks. In the game (gm_construct, bots): loops, voices, nukes, walls. Unevenness of the reverb's tones over seven rooms 6.8-11.6 dB before, 6.4-7.6 now (a perfect one 5.6). |
 
 ## Lessons worth keeping
 

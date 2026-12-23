@@ -132,6 +132,7 @@ end
 -- "entIndex|name" -> until when an add-on's FadeOut goes on: the game changes the volume of a copy it
 -- doesn't have, and would start it (sv_relay.lua, OnPatchStop).
 local fading = {}
+local fadingKey = setmetatable( {}, { __mode = "k" } )   -- which of them a sound patch has
 local function NoteGameLoop( entIndex, chan, name )
 	if ( entIndex == 0 or chan == CHAN_STATIC ) then return end
 	local loops = Rules.Loops( name )
@@ -236,8 +237,9 @@ end
 -- client code runs its motor and whose server code plays the "off" sound. (Only loops: the rest is
 -- over by itself. Not a sound patch, on either side: in the game it is back at its next change of volume
 -- or pitch, and whoever made it stops it. And not one this client started just now: the server's
--- sound was a moment on its way, so in the game the loop came later.)
-local function EndLocalLoops( entIndex, chan, name )
+-- sound was a moment on its way, so in the game the loop came later. at: when it got here, which may be
+-- a while before PBS can play it.)
+local function EndLocalLoops( entIndex, chan, name, at )
 	if ( ( entIndex or 0 ) <= 0 or !chan or chan == CHAN_AUTO or chan == CHAN_STATIC ) then return end
 	EndGameLoop( entIndex, chan, name )
 	for _, h in ipairs( takeovers ) do
@@ -247,7 +249,7 @@ local function EndLocalLoops( entIndex, chan, name )
 		end
 	end
 	for id, s in pairs( locals ) do
-		if ( s.entIndex == entIndex and s.chan == chan and s.ends == math.huge and !s.patch and Now() - s.started > 0.35 ) then
+		if ( s.entIndex == entIndex and s.chan == chan and s.ends == math.huge and !s.patch and ( at or Now() ) - s.started > 0.1 ) then
 			StopSoundRecord( s, 0.02 )
 			locals[ id ] = nil
 		end
@@ -309,7 +311,7 @@ end
 -- gain: what the engine made of its volume at the start (a gun heard from behind, a heavy crate).
 local function RecordRelayed( e, name, ent, handle, attached, gain )
 	ReplaceRecord( e.inst )
-	EndLocalLoops( e.ent, e.chan, name )
+	EndLocalLoops( e.ent, e.chan, name, e.at )
 	local ends, loops = SoundEnds( name, e.pitch )
 	if ( loops ) then ReportLoop( name ) end
 	relayed[ e.inst ] = { handle = handle, ent = ent, entIndex = e.ent, name = name, pos = e.pos, gain = gain, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, patch = e.patch or nil, started = Now(), attached = attached, level = e.level, heardVol = e.vol, heardPitch = e.pitch, lost = !handle or nil }
@@ -319,7 +321,7 @@ end
 -- PBS can't play it (not decoded, and not loading or no longer worth waiting for): vanilla.
 local function RelayedFallback( e, name, traced )
 	ReplaceRecord( e.inst )
-	EndLocalLoops( e.ent, e.chan, name )
+	EndLocalLoops( e.ent, e.chan, name, e.at )
 	local vanillaName = ReemitVanilla( name, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
 	-- A loop's record stays until the server stops it (beta12: it was forgotten after 10 s, and a
 	-- later stop never reached the sound), and PBS takes it over once its file is read.
@@ -327,7 +329,7 @@ local function RelayedFallback( e, name, traced )
 	-- (A server without the file can't tell that it loops, and wouldn't list it as playing.)
 	if ( Rules.Loops( name ) ) then ReportLoop( name ) end
 	local takeover = lasts and takeLoops:GetBool() and PBS.Engine.Pending( name ) and { e = e, deadline = Now() + TAKEOVER_TIME } or nil
-	relayed[ e.inst ] = { vanilla = true, ent = e.ent > 0 and Entity( e.ent ) or NULL, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, vanillaName = vanillaName, vol = e.vol, pitch = e.pitch, ends = lasts and math.huge or Now() + 10, lifecycle = lasts, started = Now(), takeover = takeover }
+	relayed[ e.inst ] = { vanilla = true, ent = e.ent > 0 and Entity( e.ent ) or NULL, entIndex = e.ent, pos = e.pos, chan = e.chan, name = name, vanillaName = vanillaName, vol = e.vol, pitch = e.pitch, ends = lasts and math.huge or Now() + 10, lifecycle = lasts, patch = e.patch or nil, started = Now(), takeover = takeover }
 	stats.vanillaFallback = stats.vanillaFallback + 1
 	Trace( "fallback", name, e.ent, traced, "vanilla: not decoded yet" )
 end
@@ -358,7 +360,7 @@ local function PlayRelayed( e, name )
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, e.ent, traced )
 		if ( Endless( name ) ) then RecordRelayed( e, name, ent, nil, attached )
-		else EndLocalLoops( e.ent, e.chan, name ) end   -- not heard, but it ends what it would have
+		else EndLocalLoops( e.ent, e.chan, name, e.at ) end   -- not heard, but it ends what it would have
 	elseif ( handle ) then
 		Trace( "relayed", name, e.ent, traced, attached and "attached to you" or nil )
 		RecordRelayed( e, name, ent, handle, attached, gain )
@@ -388,7 +390,7 @@ local function RetryRelayed( entry )
 	if ( why == "busy" ) then
 		relayed[ e.inst ] = nil
 		if ( Endless( name ) ) then RecordRelayed( e, name, ent, nil, attached )
-		else EndLocalLoops( e.ent, e.chan, name ) end
+		else EndLocalLoops( e.ent, e.chan, name, e.at ) end
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, e.ent, entry.traced )
 		return true
@@ -474,7 +476,11 @@ end
 local function ReceiveEvents()
 	if ( !PBS.Engine or !PBS.Engine.Ready() ) then return end
 	local n = net.ReadUInt( 8 )
-	for i = 1, n do HandleEvent( N.ReadEvent() ) end
+	for i = 1, n do
+		local e = N.ReadEvent()
+		e.at = Now()
+		HandleEvent( e )
+	end
 end
 net.Receive( N.EV, ReceiveEvents )
 net.Receive( N.EVR, ReceiveEvents )
@@ -823,6 +829,10 @@ end
 
 function C.OnPatchStop( patch, fade )
 	if ( C.reemitting ) then return end   -- PBS's own (HandOver)
+	-- Told to fade out once more while it does (some add-ons say so every frame): the game's fade takes
+	-- that much longer.
+	local fades = fadingKey[ patch ]
+	if ( fades and ( fade or 0 ) > 0 and ( fading[ fades ] or 0 ) > Now() ) then fading[ fades ] = Now() + fade + 0.2 end
 	for i = #handed, 1, -1 do if ( handed[ i ].patch == patch ) then table.remove( handed, i ) end end
 	for _, h in ipairs( takeovers ) do if ( h.patch == patch ) then h.cancelled = true end end
 	for key, s in pairs( locals ) do
@@ -830,9 +840,8 @@ function C.OnPatchStop( patch, fade )
 			StopSoundRecord( s, fade )
 			locals[ key ] = nil
 			if ( ( fade or 0 ) > 0 ) then
-				local what, until_ = s.entIndex .. "|" .. s.name, Now() + fade + 0.2
-				fading[ what ] = until_
-				timer.Simple( fade + 0.5, function() if ( fading[ what ] == until_ ) then fading[ what ] = nil end end )
+				fadingKey[ patch ] = s.entIndex .. "|" .. s.name
+				fading[ fadingKey[ patch ] ] = Now() + fade + 0.2
 			end
 		end
 	end
@@ -996,4 +1005,5 @@ PBS.Hook( "Think", "pbs_relay_update", function()
 		end
 	end
 	for key, t in pairs( recentLocal ) do if ( now - t > 1 ) then recentLocal[ key ] = nil end end
+	for key, over in pairs( fading ) do if ( now > over ) then fading[ key ] = nil end end
 end )

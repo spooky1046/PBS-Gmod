@@ -277,6 +277,7 @@ namespace pbs
         struct RegionAcoustic
         {
             float reverbTime[ 3 ] = { 0, 0, 0 };
+            float ring = 1.0f;                      // times that it rings (soundmap::OutdoorRing)
             float meanFreePath = 3.0f;
             float reverberant[ 3 ] = { 0, 0, 0 };   // a sound in it: 16 pi / A, its reverberant energy re the direct sound at 1 m
             int bus = 0;                            // the room reverb it rings in: its space's first region (round 11: a hallway's pieces share one)

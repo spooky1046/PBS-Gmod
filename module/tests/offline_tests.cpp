@@ -2469,9 +2469,12 @@ static LONG WINAPI CrashHandler( EXCEPTION_POINTERS* ep )
 
 #include "endings_tests.h"   // round 11, stage 3
 
+void AskForFullSpeed();   // full_speed.cpp
+
 int main( int argc, char** argv )
 {
     SetUnhandledExceptionFilter( CrashHandler );
+    AskForFullSpeed();
     if ( argc > 1 && std::string( argv[ 1 ] ) == "--loopback" ) return LoopbackCheck();
     if ( argc > 1 ) g_outDir = argv[ 1 ];
 

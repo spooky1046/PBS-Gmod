@@ -23,12 +23,7 @@ local prop, bot, stays, stops
 -- Voices come from the player there (as proximity voice addons have it), while the test runs.
 hook.Add( "PlayerCanHearPlayersVoice", "pbs_beta14_test", function( _, talker ) if ( talker == bot and IsValid( bot ) ) then return true, true end end )
 
--- What PBS leaves to the game of these loops' changes of volume, by name (ULib runs this one after PBS's,
--- and only when PBS had no answer).
 local leftToGame = {}
-hook.Add( "EntityEmitSound", "pbs_beta14_left", function( data )
-	if ( !PBS.Capture.reemitting and PBS.Rules.IsChange( data.Flags or 0 ) ) then leftToGame[ data.SoundName ] = ( leftToGame[ data.SoundName ] or 0 ) + 1 end
-end, HOOK_MONITOR_LOW )
 
 local STEPS = {}
 function STEPS.loops( ply )
@@ -66,9 +61,14 @@ function STEPS.body_loop( ply )
 end
 -- A patch faded out: a second and a half later, how many of its changes went to the game.
 function STEPS.fade( ply )
+	-- What PBS leaves to the game of the loops' changes of volume, by name: ULib runs this hook after PBS's,
+	-- and only when PBS had no answer. (Added here and not above: ULib loads after this file.)
 	leftToGame = {}
+	hook.Add( "EntityEmitSound", "pbs_beta14_left", function( data )
+		if ( !PBS.Capture.reemitting and PBS.Rules.IsChange( data.Flags or 0 ) ) then leftToGame[ data.SoundName ] = ( leftToGame[ data.SoundName ] or 0 ) + 1 end
+	end, HOOK_MONITOR_LOW )
 	stays:FadeOut( 1 )
-	timer.Simple( 1.5, function() Reply( ply, "fade", Vector( leftToGame[ LOOPS[ 3 ] ] or 0, HOOK_MONITOR_LOW and 1 or 0, 0 ) ) end )
+	timer.Simple( 1.5, function() hook.Remove( "EntityEmitSound", "pbs_beta14_left" ) Reply( ply, "fade", Vector( leftToGame[ LOOPS[ 3 ] ] or 0, HOOK_MONITOR_LOW and 1 or 0, 0 ) ) end )
 end
 function STEPS.loops_end( ply )
 	if ( stays ) then stays:Stop() end

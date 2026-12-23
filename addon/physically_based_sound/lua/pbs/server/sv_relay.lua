@@ -398,6 +398,12 @@ local function OnEmit( data )
 		return false
 	end
 
+	-- What still fades out there under this name is over now, also for whoever has the game's copy: the stop
+	-- at the end of that fade goes by name, and would end the new sound.
+	for _, inst in ipairs( OnEntity( entIndex ) ) do
+		if ( inst.fadeEnds and ( patch and inst.patch == patch or inst.name == name and inst.chan == ( data.Channel or CHAN_AUTO ) ) ) then StopInstance( inst, 0 ) end
+	end
+
 	if ( nobody ) then
 		ReplaceOnChannel( entIndex, data.Channel or CHAN_AUTO, name, Rules.Loops( name ) or loopingNames[ name ] == true, patch )
 		LeaveToGame( data, entIndex, name, patch )

@@ -149,6 +149,7 @@ namespace pbs
         float wallAmp[ 2 ][ 3 ] = {};      // the same for the walls between: the next room's ringing, and a step's thump
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
         bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
+        bool elsewhere = false;       // ... which hasn't come yet
         int awaitBlocks = 0;
         float wayLowDb = 0.0f, wayHighDb = 0.0f;   // the last block's: they go along with the gain
         Shelf wayLow[ 2 ], wayHigh[ 2 ];   // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
@@ -1123,6 +1124,7 @@ namespace pbs
                     a.reverberant[ b ] = 16.0f * 3.14159265f / std::max( 0.01f, m_propagator->Absorption( int( r ), b ) );
                 }
                 a.meanFreePath = region.meanFreePath;
+                a.ring = soundmap::OutdoorRing( region );
             }
             c.regions = table->data();
             c.regionCount = int( table->size() );
@@ -1271,7 +1273,7 @@ namespace pbs
                 v.prop = c.prop;
                 v.hasProp = c.hasProp;
                 v.awaitPath = m_occlusion && c.hasPath && c.path.occlusion < 0.5f;
-                v.awaitProp = m_occlusion && c.awaitProp;
+                v.awaitProp = v.elsewhere = m_occlusion && c.awaitProp;
                 v.awaitBlocks = 0;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
                 for ( auto& kind : v.wallAmp ) for ( float& a : kind ) a = 0.0f;
@@ -2064,6 +2066,7 @@ namespace pbs
                 {
                     v.prop = latest;
                     v.hasProp = true;
+                    v.elsewhere = false;
                 }
             }
         }
@@ -2131,7 +2134,7 @@ namespace pbs
                 }
                 if ( v.prop.wayCount > 0 ) travel = std::max( travel, UnitsToMetres( v.prop.ways[ 0 ].length ) );
             }
-            else if ( m_blockRegion >= 0 )
+            else if ( m_blockRegion >= 0 && !v.elsewhere )   // (in another room and its way not known yet, on a busy PC: nothing rings until it is)
             {
                 ownEnergy = m_regions[ m_blockRegion ].reverberant[ 1 ];   // not in the map (inside a prop?): as if in your room
             }
@@ -2800,7 +2803,8 @@ namespace pbs
             }
         }
         const RegionAcoustic& r = m_regions[ region ];
-        pick->reverb.Configure( r.reverbTime, r.meanFreePath, uint32_t( region ) );
+        const float rings[ 3 ] = { r.reverbTime[ 0 ] * r.ring, r.reverbTime[ 1 ] * r.ring, r.reverbTime[ 2 ] * r.ring };
+        pick->reverb.Configure( rings, r.meanFreePath, uint32_t( region ) );
         pick->ears.Reset();
         pick->region = region;
         pick->idle = 0;

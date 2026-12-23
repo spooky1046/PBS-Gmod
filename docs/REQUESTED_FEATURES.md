@@ -1,6 +1,6 @@
 # Every feature the owner asked for, and where it stands
 
-This is the ledger of everything the owner requested between 2026-10-11 and 2026-12-21: features,
+This is the ledger of everything the owner requested between 2026-10-11 and 2026-12-22: features,
 fixes, settings, preferences and decisions. It was built from all of the owner's messages in the
 project chat and the answers they gave to the question lists (`docs/QUESTION_PLAN.md`,
 `IMPLEMENTATION_PLAN.md`, `docs/QUESTIONS_ROUND8.md`, `docs/PBS2_PLAN.md`,
@@ -22,7 +22,7 @@ variables; all of them are also in the settings window (F10).
 
 ## Summary
 
-125 requests in sections 1 to 14: 107 Done, 12 Partial, 2 Open, 2 Replaced and
+130 requests in sections 1 to 14: 108 Done, 17 Partial, 1 Open, 2 Replaced and
 2 Dropped. Section 15 lists the owner's working preferences. The open and partial items that
 matter most:
 
@@ -196,9 +196,9 @@ other real-life sound effects were missing.
 | ARC9, M9K, MW Base, ArcCW (weapon bases) | 10-11 | Partial | MW Base reflection layers dropped for PBS players (`pbs_compat_mwbase`), M9K near-miss option, ArcCW via `sound.Play` capture. The owner probably has no ARC9 weapons (the audit found none). |
 | GWater2 | 10-11 | Done | Submersion via GWater2 particles (`pbs_compat_gwater2`). |
 | Glide (vehicles), from "check my add-ons more thoroughly" | 12-21 | Partial | beta10: its engines play through PBS at the engine's place on the car (`cl_glide.lua`, `pbs_compat_glide`). Not tried in the game yet. |
-| Add-on sounds played straight from a file (ROUTINE, Combustible Lemon, Friday the 13th), from "check my add-ons more thoroughly" | 12-21 | Partial | beta12: `cl_files.lua`, `pbs_compat_files`. Not tried in the game yet. |
-| Viewfinder's camcorder works on PBS sounds | 12-21 | Partial | beta12: the gamemode is asked before PBS takes a sound, player filters on PBS's output (`pbs_compat_filters`). Filter tested offline; not tried in the game yet. |
-| Loops go through PBS on their first play | 12-21 | Partial | beta12: `pbs_take_loops`, `cl_relay.lua`. Not tried in the game yet. |
+| Add-on sounds played straight from a file (ROUTINE, Combustible Lemon, Friday the 13th), from "check my add-ons more thoroughly" | 12-21 | Partial | beta12: `cl_files.lua`, `pbs_compat_files`. The `files` in-game test passes (after beta13); the add-ons themselves not tried yet. |
+| Viewfinder's camcorder works on PBS sounds | 12-21 | Partial | beta12: the gamemode is asked before PBS takes a sound, player filters on PBS's output (`pbs_compat_filters`). The `lastword` in-game test passes (after beta13); the camcorder itself not tried yet. |
+| Loops go through PBS on their first play | 12-21 | Done | beta12: `pbs_take_loops`, `cl_relay.lua`. The `loops` and `beta14` in-game tests pass. |
 | Enhanced Proximity Voice Chat, so it works with PBS | 10-11, 10-12 ("A for now") | Partial | Voices made quieter by walls, water and vehicles (`pbs_compat_epvc`); beta14 does the same for every other 3D voice chat (`pbs_voice_walls`) and for Media Player's screens and radios (`pbs_media_walls`). Untested with a friend. |
 | HBOMBS, Nuke Pack 4, Garry's Bombs 5, GWarheads, GMissiles, ActMod | 10-11 | Partial | HBOMBS/GB4/GB5 blasts from their direction (`sh_compat.lua`), GB5 checked in game; beta14: Nuke Pack 4 and GMissiles too, both checked in the game (each sound came from where the bomb went off); GWarheads not triggered by the test harness; ActMod partial (`docs/COMPAT_REPORT.md`). |
 | NPCs or pills using DrGBase | 10-11 | Done | DrGBase checked in game (partials test), Bon/Nosey nextbots pass. |
@@ -238,6 +238,7 @@ other real-life sound effects were missing.
 | Small, frequent test drops | 10-11 | Done | 0.6.0-m6 to 2.0.0-beta8 (`docs/HISTORY.md`). |
 | Put the project on GitHub, set it up so any AI can pick it up, document the plan and every requested feature | 12-21 | Done | This repository: `AGENTS.md`, `README.md`, `docs/`. |
 | An honest page on how good PBS is | 12-21 | Done | `docs/STATUS.md`. |
+| A real big overhaul of sound physics, baking and mod compatibility | 12-21 | Partial | `docs/ROUND15_PLAN.md` (its status is at the top); what is left is in `docs/BETA14_PLAN.md`. |
 | Releases on GitHub | 12-21 | Open | The beta8 zip is rebuilt without the build folder's path in the DLL; it waits on the owner's choice of a private or public repository. |
 
 ## 15. How the owner wants work done
@@ -251,10 +252,13 @@ other real-life sound effects were missing.
 | Tests leave settings, bake rates and bakes as they were | Followed | `AGENTS.md`, `docs/DEVELOPMENT.md` |
 | Read and decompile workshop addons when needed, but never change them ("try not to f smth up") | Followed | `tools/gma.py` and friends; `AGENTS.md` |
 | Use a team of agents when it helps | Followed | Rounds 11-14 ran parallel agents under shared build rules |
+| Reviewer agents in rounds ("like a gauntlet loop") over plans, code and how real the sound is (12-22) | Followed | In rounds for beta14; what they found and how it was fixed is in the commits from 2026-12-22 on |
+| Game tests allowed (12-22); the game may be in the background or minimised, but not while the owner plays | Followed | `tools/run-ingame-test.ps1 -Minimise` |
 
 ## Waiting on the owner
 
-- Listening on beta8: corners, next-room level, vents, room reverb, deafness feel, explosions indoors.
+- Listening on beta14: corners, next-room level, vents, room reverb, deafness feel, explosions indoors.
+- The four questions in `docs/BETA14_PLAN.md`: how much walls, buildings and distance should take.
 - A session with friends: the "no module" friend's `pbs_status`, voice chat during deafness, a
   friend without the DLL, the weakest PC's `pbs_benchmark` file.
 - Whether to keep GWater2 (it crashes gm_boreas on the owner's AMD card, without PBS involved).

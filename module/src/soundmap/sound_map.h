@@ -16,6 +16,8 @@
 
 #include "../engine/types.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -98,6 +100,13 @@ namespace pbs::soundmap
         float crossSection = 0.0f, length = 0.0f;
         bool indoor = false;
     };
+
+    // How many times its reverbTime a place outdoors really rings. The bake shortens Eyring's time by
+    // ( 1 - sky ) squared, sky being the open sky's share of the boundary; that made up for a reverb that
+    // was too loud there. The reverb's level is right now, and rays followed through streets, yards and
+    // squares (smooth walls and rough ones) want ( 1 - sky ) to the half: with the square, a street was 2 to
+    // 4 dB too quiet 0.1 to 0.2 s after a shot and 6 to 13 dB in the next tenth of a second.
+    inline float OutdoorRing( const Region& r ) { return r.outdoor ? std::pow( std::max( 0.25f, 1.0f - r.skyFraction ), -1.5f ) : 1.0f; }
 
     struct Portal
     {

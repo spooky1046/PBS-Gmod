@@ -56,7 +56,7 @@ namespace pbs
         // (Up to beta13 one lowpass at 5 kHz: that gentle a filter takes 2.5 kHz down with the treble, and a
         // hangar whose middle rings 5 s and its treble 1 s got 3.9 s there. One at 8 kHz let 8 to 10 kHz
         // ring half as long again as the air does. Two after each other at 10 kHz follow the air, whose
-        // loss grows with the square of the frequency, within a tenth up to 8 kHz.)
+        // loss grows with the square of the frequency, within 15 % up to 8 kHz.)
         m_lp5Coeff = 1.0f - std::exp( -6.2831853f * 10000.0f / float( sampleRate ) );
         m_earsCoeff = EarsAlike::Coefficient( sampleRate );
         m_length.fill( 0 );

@@ -1,6 +1,6 @@
 # Documentation index
 
-**Current** documents describe PBS as it is now (2.0.0-beta13). **Historical** documents are the
+**Current** documents describe PBS as it is now (2.0.0-beta14). **Historical** documents are the
 plans, question lists and results of earlier rounds, kept because they record what the owner
 decided and why. They may describe code that has changed since; the code wins.
 
@@ -13,7 +13,8 @@ decided and why. They may describe code that has changed since; the code wins.
 | `ARCHITECTURE.md` | How the addon and the module fit together; file-by-file map; how to make common changes. |
 | `DEVELOPMENT.md` | Build, offline tests and their modes, Lua check, in-game test harness, tools, releases, every console variable. |
 | `REQUESTED_FEATURES.md` | Every feature and decision the owner asked for, with status and evidence. |
-| `BETA13_NOTES.md` | What beta13 brings since beta12, what to listen for, and what has not been tried in the game. |
+| `BETA14_NOTES.md` | What beta14 brings since beta13, and what to listen for. |
+| `BETA13_NOTES.md` | What beta13 brought since beta12, and what to listen for. |
 | `BETA12_NOTES.md` | What beta12 brought since beta11, what to listen for, and what has not been tried in the game. |
 | `BETA11_NOTES.md` | What beta11 brought since beta8, what to listen for, and what has not been tried in the game. |
 | `BETA10_NOTES.md` | The same for beta10, replaced the same day because it could click loudly. |

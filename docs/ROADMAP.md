@@ -1,14 +1,13 @@
 # Roadmap
 
-What is open after 2.0.0-beta13 (December 2026) and the plan for what comes next. Each item says
+What is open after 2.0.0-beta14 (December 2026) and the plan for what comes next. Each item says
 what it is, why it matters, where to look and how to tell it is done. Items marked [H] are
 hypotheses that need checking first; the rest were measured or read in the code.
 
-Round 15 (December 2026) is under way: `docs/ROUND15_PLAN.md` is the approved plan. Its steps up to
-beta13 (walls and floors that carry sound, P3) are built and checked offline only. Next is beta14:
-distance you can hear (P4), better reverb (P5), and the rest of the add-ons (C3, C6, C7). What that
-means for how sound behaves is worked out in `docs/BETA14_PLAN.md`; the parts that change the game's
-sound wait for the owner's answers there.
+Round 15 (December 2026) is under way: `docs/ROUND15_PLAN.md` is the approved plan. Built: everything
+up to P3, better reverb (P5), and the add-ons but for GWarheads, ActMod and C6 (a robot test that plays
+through many add-ons). Next is distance you can hear (P4) and walls and corners that really block: `docs/BETA14_PLAN.md`
+has the four questions the owner has to answer first, and in its section 5 the numbers to build it by.
 
 Before starting any of this, read "How a round of work goes" at the end: the owner approves the
 plan first.
@@ -18,11 +17,10 @@ plan first.
 | # | What | Why it matters | Where | Done when |
 |---|---|---|---|---|
 | 1.1 | Sound through a vent into the next room was about 15 dB too quiet: fixed in round 15 (offline scene), to be heard. | Vents were one of the owner's main corner complaints ("a grenade down a curved vent: no sound"). | The duct scenes in `pbs_soundmap_tests rooms`. | The owner hears a vent carry sound. |
-| 1.2 | One 669 ms frame near the end of a bake on gm_mallparking_plus (round 12, `reports/raw/r12_soundmap_mall`). Most likely the finished map being loaded on the game thread, which it was then: since round 13 a worker does that, no frame of the round 14 bakes passed 67 ms, none of the slow ones came at the hand-over, and the hand-over now takes the game thread 1.3 ms at most (offline, gm_umbral and gm_bigmaze). Not yet seen on that map. | A hitch like that is what the owner notices most. | `soundmap/handover.cpp`, `cl_soundmap.lua` (the `pbs_soundmap_done` and load hooks). The `soundmap` in-game test logs the 5 slowest frames. | A bake on gm_mallparking_plus shows no frame over 50 ms in the in-game test. |
+| 1.2 | One 669 ms frame near the end of a bake on gm_mallparking_plus (round 12, `reports/raw/r12_soundmap_mall`). Most likely the finished map being loaded on the game thread, which it was then: since round 13 a worker does that, no frame of the round 14 bakes passed 67 ms, none of the slow ones came at the hand-over, and the hand-over now takes the game thread 1.3 ms at most (offline, gm_umbral and gm_bigmaze). In the game after beta13 (2026-12-22) that map baked with no frame over 85 ms, and those came while the bake waited for the PC's busy slow cores (fixed since). | A hitch like that is what the owner notices most. | `soundmap/handover.cpp`, `cl_soundmap.lua` (the `pbs_soundmap_done` and load hooks). The `soundmap` in-game test logs the 5 slowest frames. | A bake on gm_mallparking_plus shows no frame over 50 ms in the in-game test, now that it no longer waits. |
 | 1.3 | The bake memory estimate: rebuilt in December 2026 from what the baker holds with the map read. offline Accurate is within 10 % on four maps and Ultra between 18 % low and 15 % high (its count of the air in and round buildings is rough); before, small maps showed up to three times too much. | The owner asked for estimates and RAM warnings on every bake; friends have 16 GB. | `BakeRates` in `soundmap/bake_process.h` and its copy in `cl_soundmap.lua` (`TestUltraEstimateRates` keeps them equal); `pbs_soundmap_tests ultra <bsp> memory`. | Checked in the game on gm_construct and one big map. |
 | 1.4 | Some doors don't link to a doorway: on Fazbear's Forgotten mostly cabinets and closets, but about 8 real doors; on gm_boreas Ultra links 109 doors against 113 at Accurate. | An unlinked door doesn't block sound when shut. | `soundmap/door_split.cpp`, `SoundMap::LinkDoors`; `pbs_soundmap_tests ultra <bsp> doors` lists the doors only one level links; `pbs_show_rooms` shows unlinked doors in red. | The real doors link at every quality level. |
-| 1.5 | The `soundmap` in-game test's travel check was rewritten in December 2026: it now compares the sound from the next room with the same one in your own room, and its direction with the opening's. | It read an old effect that is always silent with a sound map. | `lua/pbs/tests/cl_soundmap_test.lua` (the "travel" result). | It has run in the game and its numbers make sense. |
-| 1.6 | Two old compiler warnings (C4456: a local shadowing another) in `engine/engine.cpp` and `tests/bake_process_tests.h`. | Noise that hides new warnings. | The two lines the build prints. | A clean build. |
+| 1.5 | Two old compiler warnings (C4456: a local shadowing another) in `engine/engine.cpp` and `tests/bake_process_tests.h`. | Noise that hides new warnings. | The two lines the build prints. | A clean build. |
 
 ## 2. Needs the owner or friends
 
@@ -30,7 +28,7 @@ plan first.
 |---|---|---|---|
 | 2.1 | Listening on the newest beta: corners, the next room's level, vents, room reverb, the deafness feel, explosions indoors, Bon and Nosey. | Tuning by ear (PBS 2 plan milestone 7) never happened after the big beta4-8 changes. | Ask the owner for a short listening list like `docs/LISTENING_CHECK_M2.md`, with what to compare (F9 for A/B). |
 | 2.2 | The friend who got "no module" when baking. | Friends must be able to use PBS. The bake now shows the real reason. | Ask for the friend's `pbs_status` output and `install_log.txt` (likely the 32-bit client or a missing install [H]). |
-| 2.3 | A real session with friends: voice chat going silent during deafness, a friend without the DLL, bake sharing. | Built and tested alone, never heard by a second player. | Owner plus one or two friends; host types `pbs_players`. |
+| 2.3 | A real session with friends: voice chat behind walls and going silent during deafness, a friend without the DLL, bake sharing. | Built and tested alone, never heard by a second player. | Owner plus one or two friends; host types `pbs_players`. |
 | 2.4 | The weakest friend PC's benchmark (i7-6700K, GTX 1070, 16 GB). | Presets were meant to be calibrated on it. | The friend runs `pbs_benchmark` and sends `garrysmod/data/pbs/benchmark_*.txt`. |
 | 2.5 | GWater2: keep or remove. | It crashes gm_boreas on load on the owner's AMD card, with or without PBS. | The owner's decision. Never remove it for them. |
 | 2.6 | Choose the next round from section 3. | The owner decides direction. | A short question list with recommendations. |
