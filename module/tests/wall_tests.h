@@ -110,6 +110,121 @@ namespace walltests
         Check( baked && hollow > 15 && pillar == 0, Fmt( "a hollow wall counts as two (%d rays), a pillar as none (%d)", hollow, pillar ) );
     }
 
+    // What a look round finds besides plain walls: a room beyond the one you see through a doorway, a
+    // yard under the sky, and a wall clad on both sides.
+    void TestLookFurther()
+    {
+        std::puts( "walls: through a doorway, outdoors, and clad on both sides" );
+        {
+            // You | doorway | the next room | shut off | the third.
+            Scene s( 0.1f );
+            s.Shell( { 0, 0, 0 }, { 1232, 400, 144 } );
+            s.Add( { 400, 260, 0 }, { 416, 400, 144 } );
+            s.Add( { 400, 0, 0 }, { 416, 200, 144 } );
+            s.Add( { 400, 200, 100 }, { 416, 260, 144 } );
+            s.Add( { 816, 0, 0 }, { 832, 400, 144 } );
+            SoundMap m;
+            if ( !s.Bake( m, { { 200, 200, 64 }, { 600, 200, 64 }, { 1000, 200, 64 } } ) ) { Check( false, "three rooms in a row" ); return; }
+            const auto clear = [ & ]( Vec3 a, Vec3 b ) { return s.world->FirstHit( a, b ) >= 0.999f; };
+            const Vec3 you{ 340, 230, 60 };
+            const int mine = SpaceOf( m, you ), next = SpaceOf( m, { 600, 200, 64 } ), third = SpaceOf( m, { 1000, 200, 64 } );
+            std::vector<walls::Ray> rays;
+            walls::Look( *s.world, s.materials, m, you, mine, clear, rays );
+            int seen = 0, wrong = 0;
+            for ( const walls::Ray& r : rays )
+            {
+                if ( r.space == third ) { if ( r.point.x > 800.0f && r.area == 0.0f ) seen++; else wrong++; }
+                else if ( r.space == next && r.area <= 0.0f ) wrong++;
+            }
+            const soundmap::WallSound beyond = walls::Hear( rays, third, you, { 1000, 200, 64 }, clear );
+            Check( mine != next && next != third && seen > 0 && wrong == 0 && beyond.heard && beyond.share[ 1 ] > 0.0f && beyond.leak[ 1 ] == 0.0f,
+                Fmt( "a wall seen through a doorway is heard from there (%d rays) but doesn't fill your room; %d wrong", seen, wrong ) );
+        }
+        {
+            // A hut in a yard with the sky over it.
+            Scene s( 0.1f );
+            s.Add( { -16, -16, -16 }, { 1216, 1216, 0 } );
+            s.Add( { -16, -16, 600 }, { 1216, 1216, 616 }, 1 );
+            s.Add( { -16, -16, 0 }, { 0, 1216, 600 }, 1 );
+            s.Add( { 1200, -16, 0 }, { 1216, 1216, 600 }, 1 );
+            s.Add( { 0, -16, 0 }, { 1200, 0, 600 }, 1 );
+            s.Add( { 0, 1200, 0 }, { 1200, 1216, 600 }, 1 );
+            s.Shell( { 500, 500, 0 }, { 800, 800, 120 } );
+            SoundMap m;
+            if ( !s.Bake( m, { { 200, 600, 64 }, { 650, 650, 64 } } ) ) { Check( false, "a hut in a yard" ); return; }
+            const auto clear = [ & ]( Vec3 a, Vec3 b ) { return s.world->FirstHit( a, b ) >= 0.999f; };
+            const Vec3 outside{ 400, 650, 64 }, inside{ 560, 650, 64 };
+            const int yard = SpaceOf( m, outside ), hut = SpaceOf( m, inside );
+            std::vector<walls::Ray> out, in;
+            walls::Look( *s.world, s.materials, m, outside, yard, clear, out );
+            walls::Look( *s.world, s.materials, m, inside, hut, clear, in );
+            int toHut = 0, toYard = 0, wrong = 0;
+            for ( const walls::Ray& r : out )
+            {
+                if ( r.space == hut && r.normal.x < -0.9f && r.area > 0.0f ) toHut++;
+                else if ( r.space >= 0 ) wrong++;   // the sky and the ground have nothing behind them
+            }
+            for ( const walls::Ray& r : in )
+            {
+                if ( r.space == yard && std::fabs( r.normal.z ) < 0.1f ) toYard++;
+                else if ( r.space == yard && r.normal.z < -0.9f ) toYard++;   // the roof
+                else if ( r.space >= 0 ) wrong++;
+            }
+            const soundmap::WallSound roof = walls::Hear( in, yard, inside, { 600, 650, 138 }, clear );
+            Check( yard >= 0 && hut >= 0 && yard != hut && toHut > 10 && toYard > 60 && wrong == 0 && roof.contact,
+                Fmt( "from the yard the hut by %d rays, from the hut the yard by %d, %d wrong; a step on its roof comes through the ceiling", toHut, toYard, wrong ) );
+        }
+        {
+            // The wall of House, its two sides clad with 2 units of another material.
+            float passes[ 2 ][ 3 ] = {}, bare = 0.0f, expect[ 3 ];
+            int layers[ 2 ] = {};
+            for ( const bool clad : { false, true } )
+            {
+                Scene s( 0.1f );
+                AcousticMaterial board;
+                board.name = "plaster";
+                const float through[ 3 ] = { 0.056f, 0.056f, 0.004f };
+                for ( int b = 0; b < 3; b++ ) { board.absorption[ b ] = 0.1f; board.transmission[ b ] = through[ b ]; }
+                board.referenceMetres = 0.015f;
+                s.materials.push_back( board );
+                s.world->surfaces.push_back( "plaster" );
+                s.world->surfaceMaterial.push_back( 2 );
+                s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+                s.Add( { 402, 0, 0 }, { 414, 400, 144 } );
+                if ( clad )
+                {
+                    s.Add( { 400, 0, 0 }, { 402, 400, 144 }, 2 );
+                    s.Add( { 414, 0, 0 }, { 416, 400, 144 }, 2 );
+                }
+                SoundMap m;
+                if ( !s.Bake( m, { { 200, 200, 64 }, { 600, 200, 64 } } ) ) { Check( false, "a clad wall" ); return; }
+                const auto clear = [ & ]( Vec3 a, Vec3 b ) { return s.world->FirstHit( a, b ) >= 0.999f; };
+                for ( int side = 0; side < 2; side++ )
+                {
+                    const Vec3 you = side ? Vec3{ 516, 200, 64 } : Vec3{ 300, 200, 64 };
+                    std::vector<walls::Ray> rays;
+                    walls::Look( *s.world, s.materials, m, you, SpaceOf( m, you ), clear, rays );
+                    for ( const walls::Ray& r : rays )
+                    {
+                        if ( r.space < 0 || std::fabs( r.normal.x ) < 0.9f ) continue;
+                        if ( !clad ) { bare = r.passes[ 1 ]; continue; }
+                        layers[ side ] = std::max( layers[ side ], r.layers );
+                        for ( int b = 0; b < 3; b++ ) passes[ side ][ b ] = r.passes[ b ];
+                    }
+                }
+                if ( clad )
+                {
+                    const Layer three[ 3 ] = { { 0.0f, 0.125f, 2 }, { 0.125f, 0.875f, 0 }, { 0.875f, 1.0f, 2 } };
+                    LayersTransmission( s.materials, three, 3, UnitsToMetres( 16.0f ), expect );
+                }
+            }
+            float off = 0.0f;
+            for ( int side = 0; side < 2; side++ ) for ( int b = 0; b < 3; b++ ) off = std::max( off, std::fabs( passes[ side ][ b ] / expect[ b ] - 1.0f ) );
+            Check( layers[ 0 ] == 1 && layers[ 1 ] == 1 && off < 0.02f && passes[ 0 ][ 1 ] < bare,
+                Fmt( "a clad wall is one wall from both sides (within %.1f %%), %.1f dB more than bare", off * 100.0f, 20.0f * std::log10( bare / std::max( 1e-9f, passes[ 0 ][ 1 ] ) ) ) );
+        }
+    }
+
     // A sound on a floor or against a wall is on its own side of it, wherever you are.
     void TestOnTheFloor()
     {

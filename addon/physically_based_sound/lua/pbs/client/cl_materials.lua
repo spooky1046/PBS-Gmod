@@ -40,6 +40,7 @@ M.list = {
 	{ name = "sky",      absorption = { 1.00, 1.00, 1.00 }, scattering = 0.00, transmission = { 0.000, 0.000, 0.000 }, reference = 1.00 },  -- PBS: the sky swallows sound
 	{ name = "fence",    absorption = { 0.05, 0.05, 0.05 }, scattering = 0.50, transmission = { 0.640, 0.490, 0.360 }, reference = 1.00, open = true }, -- PBS estimate: chain link, grilles; as the module's own for brushes you can see through
 	{ name = "water",    absorption = { 0.01, 0.01, 0.02 }, scattering = 0.10, transmission = { 0.010, 0.005, 0.001 }, reference = 1.00 },  -- PBS estimate (M6: underwater)
+	{ name = "acoustic", absorption = { 0.50, 0.75, 0.80 }, scattering = 0.30, transmission = { 0.200, 0.080, 0.040 }, reference = 0.015 }, -- typical mineral fibre tiles of a hung ceiling (office, school, shop); what gets through is a PBS estimate
 }
 
 M.index = {}
@@ -64,7 +65,7 @@ M.surfaceprops = {
 	rubber = "plastic", rubbertire = "plastic", plastic = "plastic", plastic_barrel = "plastic", plastic_box = "plastic",
 	flesh = "flesh", alienflesh = "flesh", antlion = "flesh", bloodyflesh = "flesh", watermelon = "flesh",
 	zombieflesh = "flesh", player = "flesh",
-	foliage = "foliage",
+	foliage = "foliage", ceiling_tile = "acoustic",
 	water = "water", wade = "water", slime = "water", ice = "glass",
 }
 
@@ -92,6 +93,10 @@ local NAME_HINTS = {
 	{ "dirt", "gravel" }, { "grass", "gravel" }, { "sand", "gravel" }, { "gravel", "gravel" }, { "mud", "gravel" },
 	{ "snow", "gravel" }, { "water", "water" }, { "foliage", "foliage" },
 }
+
+-- Hung ceilings, whatever type their texture carries (many say tile or plaster, and a room with a
+-- ceiling of bathroom tiles rings five times as long).
+local CEILING_NAMES = { "ceilingtile", "ceiling_tile", "tileceiling", "tile_ceiling" }
 
 local overrides = { materials = {}, surfaceprops = {}, textures = {} }
 
@@ -148,12 +153,15 @@ function M.Resolve( surface )
 	if ( upper == "TOOLS/TOOLSSKYBOX" or upper == "TOOLS/TOOLSSKYBOX2D" or string.find( upper, "^TOOLS/TOOLSSKY" ) ) then return "sky", "tool" end
 	if ( string.find( upper, "^TOOLS/" ) ) then return "generic", "tool" end
 
+	local lower = string.lower( surface )
+	for _, h in ipairs( CEILING_NAMES ) do
+		if ( string.find( lower, h, 1, true ) ) then return "acoustic", "name" end
+	end
 	local mat = Material( surface )
 	if ( mat and !mat:IsError() ) then
 		local name = FromSurfaceProp( mat:GetString( "$surfaceprop" ) )
 		if ( name ) then return name, "surfaceprop" end
 	end
-	local lower = string.lower( surface )
 	for _, h in ipairs( NAME_HINTS ) do
 		if ( string.find( lower, h[ 1 ], 1, true ) ) then return h[ 2 ], "name" end
 	end

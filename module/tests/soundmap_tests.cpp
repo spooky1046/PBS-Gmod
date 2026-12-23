@@ -3028,6 +3028,7 @@ int main( int argc, char** argv )
     if ( argc > 1 && std::string( argv[ 1 ] ) == "walls" )
     {
         walltests::TestLook();
+        walltests::TestLookFurther();
         walltests::TestOnTheFloor();
         walltests::TestWallsInEngine();
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
@@ -3100,6 +3101,7 @@ int main( int argc, char** argv )
     earlytests::TestSurfaces();
     earlytests::TestEarlyInEngine();
     walltests::TestLook();
+    walltests::TestLookFurther();
     walltests::TestOnTheFloor();
     walltests::TestWallsInEngine();
     reviewtests::All();

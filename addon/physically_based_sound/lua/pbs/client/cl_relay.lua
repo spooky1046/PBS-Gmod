@@ -120,18 +120,41 @@ local handed = {}
 -- The server's loops this client heard when it left PBS; and those its own code stopped (id -> entity,
 -- name, channel): the server doesn't know of that stop and would start them again on the way.
 local away, stoppedHere = {}, {}
--- Loops the game plays itself, by entity and channel: a sound there ends them, as in Source, but the
--- game never hears of one PBS takes (ReplaceOnChannel).
+-- Loops the game plays itself, by entity and channel (on CHAN_AUTO by name: there only the same loop
+-- ends it): a sound there ends them, as in Source, but the game never hears of one PBS takes
+-- (ReplaceOnChannel).
 local gameLoops = {}
 local StopGameCopy
+local function LoopKey( entIndex, chan, name )
+	return entIndex .. "|" .. chan .. ( chan == CHAN_AUTO and "|" .. name or "" )
+end
 local function NoteGameLoop( entIndex, chan, name )
-	if ( entIndex == 0 or chan == CHAN_AUTO or chan == CHAN_STATIC ) then return end
-	gameLoops[ entIndex .. "|" .. chan ] = Rules.Loops( name ) and name or nil
+	if ( entIndex == 0 or chan == CHAN_STATIC ) then return end
+	local loops = Rules.Loops( name )
+	if ( chan == CHAN_AUTO and !loops ) then return end
+	gameLoops[ LoopKey( entIndex, chan, name ) ] = loops and name or nil
+end
+local function EndGameLoop( entIndex, chan, name )
+	if ( entIndex == 0 or chan == CHAN_STATIC ) then return end
+	local key = LoopKey( entIndex, chan, name )
+	local loop = gameLoops[ key ]
+	if ( !loop ) then return end
+	gameLoops[ key ] = nil
+	StopGameCopy( loop, Entity( entIndex ), entIndex, chan )
 end
 local function StoppedHere( id, entIndex, name, chan )
 	stoppedHere[ id ] = { entIndex = entIndex, name = name, chan = chan }
 end
 function Relay.HandOver()
+	-- Loops that still waited for PBS (their file being read, every voice taken) wait on.
+	local now, real = Now(), SysTime()
+	for _, h in ipairs( takeovers ) do
+		if ( !h.cancelled ) then
+			h.since, h.nextTry, h.compared = real - ( now - h.since ), nil, PBS.Engine.Ready()
+			handed[ #handed + 1 ] = h
+		end
+	end
+	takeovers = {}
 	away = {}
 	for id, s in pairs( relayed ) do
 		if ( s.lifecycle and !s.holding ) then away[ id ] = { entIndex = s.entIndex, name = s.name, chan = s.chan } end
@@ -205,6 +228,26 @@ function StopGameCopy( name, ent, entIndex, chan, pos )
 	C.reemitting = false
 end
 
+-- A sound from the server ends this client's own loop on that channel, as in Source: a machine whose
+-- client code runs its motor and whose server code plays the "off" sound. (Only loops: the rest is
+-- over by itself.)
+local function EndLocalLoops( entIndex, chan, name )
+	if ( ( entIndex or 0 ) <= 0 or !chan or chan == CHAN_AUTO or chan == CHAN_STATIC ) then return end
+	EndGameLoop( entIndex, chan, name )
+	for _, h in ipairs( takeovers ) do
+		if ( !h.cancelled and h.entIndex == entIndex and h.chan == chan ) then
+			h.cancelled = true
+			StopGameCopy( h.name, h.ent, h.entIndex, h.chan, h.eventPos )
+		end
+	end
+	for id, s in pairs( locals ) do
+		if ( s.entIndex == entIndex and s.chan == chan and s.ends == math.huge ) then
+			StopSoundRecord( s, 0.02 )
+			locals[ id ] = nil
+		end
+	end
+end
+
 --
 -- Relayed sounds.
 --
@@ -260,6 +303,7 @@ end
 -- gain: what the engine made of its volume at the start (a gun heard from behind, a heavy crate).
 local function RecordRelayed( e, name, ent, handle, attached, gain )
 	ReplaceRecord( e.inst )
+	EndLocalLoops( e.ent, e.chan, name )
 	local ends, loops = SoundEnds( name, e.pitch )
 	if ( loops ) then ReportLoop( name ) end
 	relayed[ e.inst ] = { handle = handle, ent = ent, entIndex = e.ent, name = name, pos = e.pos, gain = gain, chan = e.chan, vol = e.vol, pitch = e.pitch, ends = ends, lifecycle = e.patch or loops, started = Now(), attached = attached, level = e.level, heardVol = e.vol, heardPitch = e.pitch, lost = !handle or nil }
@@ -269,6 +313,7 @@ end
 -- PBS can't play it (not decoded, and not loading or no longer worth waiting for): vanilla.
 local function RelayedFallback( e, name, traced )
 	ReplaceRecord( e.inst )
+	EndLocalLoops( e.ent, e.chan, name )
 	local vanillaName = ReemitVanilla( name, e.pos, e.ent, e.chan, e.vol, e.level, e.flags, e.pitch )
 	-- A loop's record stays until the server stops it (beta12: it was forgotten after 10 s, and a
 	-- later stop never reached the sound), and PBS takes it over once its file is read.
@@ -464,10 +509,16 @@ end )
 -- it loops (in-game check 2026-11-02); world sounds never replace each other; a patch replaces
 -- itself.
 local function ReplaceOnChannel( entIndex, chan, name, patch )
-	local loop = entIndex != 0 and gameLoops[ entIndex .. "|" .. chan ]
-	if ( loop ) then
-		gameLoops[ entIndex .. "|" .. chan ] = nil
-		StopGameCopy( loop, Entity( entIndex ), entIndex, chan )
+	EndGameLoop( entIndex, chan, name )
+	-- (One the server started too; it doesn't know, so it must not come back after Compare.)
+	if ( entIndex > 0 and chan != CHAN_AUTO and chan != CHAN_STATIC ) then
+		for id, s in pairs( relayed ) do
+			if ( s.entIndex == entIndex and s.chan == chan and s.lifecycle and s.ends == math.huge and !s.holding ) then
+				StopSoundRecord( s, 0.02 )
+				relayed[ id ] = nil
+				StoppedHere( id, entIndex, s.name, chan )
+			end
+		end
 	end
 	-- (A loop the game plays for now: the game may never hear of the sound that replaces it, so its
 	-- copy is stopped here, or it would play on underneath.)
@@ -516,7 +567,8 @@ local function RetryLocal( h )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", h.name, h.entIndex, h.data )
-		if ( Endless( h.name ) ) then RecordLocal( h, nil ) end
+		if ( Endless( h.name ) ) then RecordLocal( h, nil )
+		else ReplaceOnChannel( h.entIndex, h.chan, h.name, h.patch ) end   -- not heard, but it ends what it would have
 		return true
 	elseif ( handle ) then
 		Trace( "local", h.name, h.entIndex, h.data, h.fixed and "attached to you" or nil )
@@ -550,11 +602,13 @@ end
 
 -- Once PBS has its file it goes on from where the game is. Returns true when settled.
 local function TakeOverLocal( h, now )
-	if ( h.cancelled or now > h.deadline ) then return true end
+	if ( h.cancelled ) then return true end
+	if ( now > h.deadline ) then NoteGameLoop( h.entIndex, h.chan, h.name ) return true end   -- the game's for good
 	if ( now < ( h.nextTry or 0 ) ) then return false end
 	local info, patch = PBS.Engine.Info( h.name ), h.patch
 	if ( !info and PBS.Engine.Pending( h.name ) ) then return false end
-	if ( !info or ( patch and !patch:IsPlaying() ) or ( h.entIndex != 0 and !IsValid( h.ent ) ) ) then return true end
+	if ( !info ) then NoteGameLoop( h.entIndex, h.chan, h.name ) return true end
+	if ( ( patch and !patch:IsPlaying() ) or ( h.entIndex != 0 and !IsValid( h.ent ) ) ) then return true end
 	if ( patch ) then h.volume, h.pitch = patch:GetVolume(), patch:GetPitch() end   -- it may have faded in meanwhile
 	h.start = ( now - h.since ) * math.max( 1, h.pitch or 100 ) / 100
 	if ( !info.loops and h.start > info.seconds - 0.1 ) then return true end
@@ -592,6 +646,14 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 		else
 			ReplaceHanded( entIndex, chan, name, patch )
 			NoteGameLoop( entIndex, chan, name )
+			-- A loop an add-on starts while you compare goes to PBS with the others.
+			local known = !ctx or !Rules.Loops( name ) or Rules.Classify( data ) != "take" or ( PBS.Compat and PBS.Compat.DropForPBS( data ) )
+			for _, h in ipairs( handed ) do if ( patch and h.patch == patch ) then known = true end end
+			if ( !known ) then
+				local at = Rules.Position( data )
+				handed[ #handed + 1 ] = { kind = "local", name = name, ent = data.Entity, entIndex = entIndex, origName = data.OriginalSoundName, chan = chan, volume = data.Volume, pitch = data.Pitch, level = data.SoundLevel,
+					flags = 0, patch = patch, eventPos = at, pos = at, ownDoppler = PBS.Compat and PBS.Compat.OwnDoppler( data.Entity, patch ), since = SysTime(), compared = true }
+			end
 		end
 		return
 	end
@@ -615,7 +677,11 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	if ( Rules.IsChange( flags ) and !patch ) then
 		local any = false
 		for _, s in pairs( locals ) do
-			if ( s.entIndex == entIndex and s.name == name ) then s.vol, s.pitch = data.Volume, data.Pitch any = true end
+			if ( s.entIndex == entIndex and s.name == name ) then
+				if ( s.ends != math.huge ) then s.ends = Now() + math.max( 0, s.ends - Now() ) * math.max( 1, s.pitch or 100 ) / math.max( 1, data.Pitch or 100 ) end   -- bent down it lasts longer
+				s.vol, s.pitch = data.Volume, data.Pitch
+				any = true
+			end
 		end
 		for _, h in ipairs( takeovers ) do
 			if ( h.entIndex == entIndex and h.name == name ) then h.volume, h.pitch = data.Volume, data.Pitch end   -- the game's until then
@@ -676,7 +742,8 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 	if ( why == "busy" ) then
 		stats.busyDrops = stats.busyDrops + 1
 		Trace( "busy", name, entIndex, data )
-		if ( Endless( name ) ) then RecordLocal( h, nil ) end
+		if ( Endless( name ) ) then RecordLocal( h, nil )
+		else ReplaceOnChannel( entIndex, h.chan, name, patch ) end   -- not heard, but it ends what it would have
 		return false
 	end
 	if ( handle ) then
@@ -697,6 +764,8 @@ C.AddHook( "EntityEmitSound", "pbs_capture_client", function( data )
 			h.since = Now()
 			h.deadline = h.since + TAKEOVER_TIME
 			takeovers[ #takeovers + 1 ] = h
+		else
+			NoteGameLoop( entIndex, h.chan, name )
 		end
 		return
 	end

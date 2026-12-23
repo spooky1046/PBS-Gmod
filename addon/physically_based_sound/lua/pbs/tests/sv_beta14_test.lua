@@ -17,7 +17,7 @@ local function Write( rec )
 end
 local function Reply( ply, what, pos ) net.Start( "pbs_beta14" ) net.WriteString( what ) net.WriteVector( pos or vector_origin ) net.Send( ply ) end
 
-local LOOPS = {}   -- four that loop, picked by the client
+local LOOPS = {}   -- four that loop, picked by the client, and one that starts while it compares
 local prop, bot, stays, stops
 
 -- Voices come from the player there (as proximity voice addons have it), while the test runs.
@@ -45,11 +45,17 @@ function STEPS.while_comparing( ply )
 	prop:StopSound( LOOPS[ 2 ] )
 	stops:Stop()
 	stays:ChangeVolume( 0.3, 0 )
+	prop:EmitSound( LOOPS[ 5 ], 75, 100, 0.8, CHAN_AUTO )
 	Reply( ply, "while_comparing" )
+end
+function STEPS.which( ply ) Reply( ply, "which", Vector( IsValid( prop ) and prop:EntIndex() or 0, 0, 0 ) ) end
+function STEPS.motor_off( ply )
+	prop:EmitSound( "buttons/button9.wav", 75, 100, 0.5, CHAN_BODY )
+	Reply( ply, "motor_off" )
 end
 function STEPS.loops_end( ply )
 	if ( stays ) then stays:Stop() end
-	if ( IsValid( prop ) ) then prop:StopSound( LOOPS[ 1 ] ) prop:Remove() end
+	if ( IsValid( prop ) ) then prop:StopSound( LOOPS[ 1 ] ) prop:StopSound( LOOPS[ 5 ] ) prop:Remove() end
 	Reply( ply, "loops_end" )
 end
 function STEPS.bot( ply )
@@ -105,7 +111,7 @@ end
 net.Receive( "pbs_beta14", function( _, ply )
 	local step = net.ReadString()
 	ply:GodEnable()
-	if ( step == "loops" ) then for i = 1, 4 do LOOPS[ i ] = net.ReadString() end end
+	if ( step == "loops" ) then for i = 1, 5 do LOOPS[ i ] = net.ReadString() end end
 	if ( STEPS[ step ] ) then
 		local ok, err = pcall( STEPS[ step ], ply )
 		if ( !ok ) then Write( { kind = "error", step = step, error = tostring( err ) } ) Reply( ply, step ) end

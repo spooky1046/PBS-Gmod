@@ -13,6 +13,7 @@ local CHANGE_INTERVAL = 0.1                      -- coalesce volume/pitch change
 local LIVE_INTERVAL = 2
 
 local ready = {}            -- [ply] = true once the client runs PBS with our protocol
+local paused = {}           -- [ply] = true: they ran it, and compare or have it off for now
 local soundIds, soundNames, nextSound = {}, {}, 1
 local registered = {}       -- [ply] = { [soundId] = true }
 local loopingNames = {}     -- wave name -> true, reported by clients from cue points
@@ -250,25 +251,26 @@ local function ReplaceFor( players, entIndex, chan, name, loops, patch )
 	end
 end
 
--- Loops the game plays itself (started while nobody ran PBS, or left to it), by entity and channel: a
--- sound there ends them, as in Source, but the game never hears of one that PBS takes, and they
--- played on for good.
+-- Loops the game plays itself (started while nobody ran PBS, or left to it), by entity and channel (on
+-- CHAN_AUTO by name: there only the same loop ends it): a sound there ends them, as in Source, but
+-- the game never hears of one that PBS takes, and they played on for good.
 local gameLoops = {}
+local function LoopKey( chan, name ) return chan == CHAN_AUTO and "auto|" .. name or chan end
 local function NoteGameLoop( entIndex, chan, name )
-	if ( entIndex == 0 or chan == CHAN_AUTO or chan == CHAN_STATIC ) then return end
+	if ( entIndex == 0 or chan == CHAN_STATIC ) then return end
 	local on = gameLoops[ entIndex ]
 	if ( Rules.Loops( name ) or loopingNames[ name ] == true ) then
 		if ( !on ) then on = {} gameLoops[ entIndex ] = on end
-		on[ chan ] = name
+		on[ LoopKey( chan, name ) ] = name
 	elseif ( on ) then
-		on[ chan ] = nil
+		on[ LoopKey( chan, name ) ] = nil
 	end
 end
-local function EndGameLoop( entIndex, chan, pos, players )
+local function EndGameLoop( entIndex, chan, new, pos, players )
 	local on = gameLoops[ entIndex ]
-	local name = on and on[ chan ]
+	local name = on and on[ LoopKey( chan, new ) ]
 	if ( !name ) then return end
-	on[ chan ] = nil
+	on[ LoopKey( chan, new ) ] = nil
 	local rf = RecipientFilter()
 	for _, ply in ipairs( players ) do rf:AddPlayer( ply ) end
 	C.reemitting = true
@@ -276,20 +278,84 @@ local function EndGameLoop( entIndex, chan, pos, players )
 	C.reemitting = false
 end
 
+-- A sound PBS plays or, for a loop, may play later: its record, with nobody hearing it yet.
+local function NewInstance( data, name, entIndex, pos, chan, volume, level, patch, loops, watch )
+	-- A free id (round 14): ids wrap at 65,535 while a long-lived loop keeps its own, and a reused
+	-- one made the client drop that loop's record without stopping it (it played on for good).
+	local id, tries = nextInst, 0
+	while ( instances[ id ] and tries < 65535 ) do id, tries = id % 65535 + 1, tries + 1 end
+	local inst = {
+		id = id, key = entIndex .. "|" .. name, name = name, origName = data.OriginalSoundName, entIndex = entIndex, pos = pos, chan = chan,
+		keyOrig = data.OriginalSoundName and ( entIndex .. "|" .. data.OriginalSoundName ) or nil,
+		vol = volume or 1, pitch = data.Pitch or 100, level = level, patch = patch, loops = loops, watch = watch, ent = data.Entity, lastActive = CurTime(), players = {}, created = CurTime(),
+	}
+	nextInst = id % 65535 + 1
+	instances[ inst.id ] = inst
+	byKey[ inst.key ] = inst
+	if ( inst.keyOrig ) then byKey[ inst.keyOrig ] = byKey[ inst.keyOrig ] or inst end
+	byEnt[ entIndex ] = byEnt[ entIndex ] or {}
+	byEnt[ entIndex ][ inst.id ] = true
+	if ( patch ) then byPatch[ patch ] = inst end
+
+	-- (Played low it lasts longer. A length the server can't read, for want of the file: a minute, so a
+	-- stop still finds it.)
+	-- (It takes the file's name without the characters in front that say how it is played.)
+	local ok, duration = pcall( SoundDuration, ( string.gsub( name, "^[%*%?!#><%^@%)}]+", "" ) ) )
+	local known = ok and isnumber( duration ) and duration > 0
+	inst.expires = CurTime() + ( known and duration / math.Clamp( ( data.Pitch or 100 ) / 100, 0.1, 2.55 ) or 60 ) + 1
+	-- A patch may be faded and bent and stopped much later, so it is kept; but one that plays a file to
+	-- its end is over then, and add-ons that make a new one for every shot never stop them.
+	if ( patch and known and !loops and PBS.ServerReads( name ) ) then
+		inst.finite = true
+		inst.expires = inst.expires + duration + 5
+	end
+	local slot = math.floor( inst.expires / SLOT )
+	ending[ slot ] = ending[ slot ] or {}
+	table.insert( ending[ slot ], inst )
+	firstSlot = math.min( firstSlot, slot )
+	return inst
+end
+
+-- A loop that starts while whoever runs PBS only compares, or has it off for now: the game plays it, and
+-- it is noted like the ones handed over, so it comes back to PBS with them. players: who hears it.
+local function NoteForLater( data, entIndex, name, patch, players )
+	if ( next( paused ) == nil and relayCvar:GetBool() ) then return false end
+	if ( !Rules.Loops( name ) and loopingNames[ name ] != true or Rules.Classify( data ) != "take" ) then return false end
+	local watch
+	if ( !C.Context() ) then
+		watch = Watcher( data.Entity )
+		if ( !watch ) then return false end
+	end
+	if ( patch and byPatch[ patch ] ) then return true end
+	local pos = Rules.Position( data )
+	players = players or Audience( data, pos )
+	local back = false
+	for _, ply in ipairs( players ) do back = back or paused[ ply ] or ready[ ply ] end
+	if ( !back ) then return false end
+	local inst = NewInstance( data, name, entIndex, pos, data.Channel or CHAN_AUTO, data.Volume, data.SoundLevel, patch, true, watch )
+	inst.vanillaPlayers = players
+	inst.vanillaVol, inst.vanillaPitch = inst.vol, inst.pitch
+	return true
+end
+-- A sound the game plays and PBS leaves to it.
+local function LeaveToGame( data, entIndex, name, patch, players )
+	if ( !NoteForLater( data, entIndex, name, patch, players ) ) then NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name ) end
+end
+
 local function OnEmit( data )
-	if ( C.reemitting or !relayCvar:GetBool() ) then return end
-	-- With nobody on PBS just now only the loops handed to the game matter (SwitchLoops): their stops
-	-- and changes, and what replaces them, so none comes back that has ended.
-	local nobody = next( ready ) == nil
+	if ( C.reemitting ) then return end
+	-- With nobody on PBS just now (or pbs_relay 0) only the loops handed to the game matter
+	-- (SwitchLoops): their stops and changes, and what replaces them, so none comes back that has ended.
+	local nobody = next( ready ) == nil or !relayCvar:GetBool()
 	if ( nobody and next( instances ) == nil ) then
-		if ( ( data.Flags or 0 ) == 0 ) then NoteGameLoop( Rules.EntityIndex( data.Entity ), data.Channel or CHAN_AUTO, data.SoundName or "" ) end
+		local ctx = C.Context()
+		if ( ( data.Flags or 0 ) == 0 or ctx and ctx.patch ) then LeaveToGame( data, Rules.EntityIndex( data.Entity ), data.SoundName or "", ctx and ctx.patch ) end
 		return
 	end
 
 	local flags = data.Flags or 0
 	local entIndex = Rules.EntityIndex( data.Entity )
 	local name = data.SoundName or ""
-	local key = entIndex .. "|" .. name
 	local T = PBS.Trace and PBS.Trace.on and PBS.Trace or nil   -- pbs_trace (sh_trace.lua)
 
 	-- A stop ends every copy of that sound on the entity, as in Source (only the newest one
@@ -325,7 +391,7 @@ local function OnEmit( data )
 
 	if ( nobody ) then
 		ReplaceOnChannel( entIndex, data.Channel or CHAN_AUTO, name, Rules.Loops( name ) or loopingNames[ name ] == true, patch )
-		NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name )
+		LeaveToGame( data, entIndex, name, patch )
 		return
 	end
 
@@ -348,7 +414,6 @@ local function OnEmit( data )
 	if ( C.AskGamemode( data ) == false ) then if ( T ) then T.Note( "muted", data, "by the gamemode" ) end return false end
 	if ( isstring( data.SoundName ) and data.SoundName != name ) then
 		name = data.SoundName
-		key = entIndex .. "|" .. name
 	end
 
 	local pos = Rules.Position( data )
@@ -363,7 +428,7 @@ local function OnEmit( data )
 	end
 	if ( #pbsPlayers == 0 ) then
 		ReplaceFor( vanillaPlayers, entIndex, data.Channel or CHAN_AUTO, name, loops, patch )
-		NoteGameLoop( entIndex, data.Channel or CHAN_AUTO, name )
+		LeaveToGame( data, entIndex, name, patch, vanillaPlayers )
 		if ( T ) then T.Note( "vanilla: nobody with PBS hears it", data ) end
 		return
 	end
@@ -383,46 +448,14 @@ local function OnEmit( data )
 	end
 	-- Speech keeps a quiet vanilla copy for everyone (lip sync, captions), so with anyone
 	-- who doesn't run PBS in earshot it stays fully vanilla.
-	if ( speech and #vanillaPlayers > 0 ) then if ( T ) then T.Note( "vanilla: speech, a listener without PBS", data ) end return end
-
+	-- (It still ends the line before it, which PBS may be playing: the two lines may have reached
+	-- different players.)
 	local chan = data.Channel or CHAN_AUTO
 	ReplaceOnChannel( entIndex, chan, name, loops, patch )
-	EndGameLoop( entIndex, chan, pos, pbsPlayers )
+	if ( speech and #vanillaPlayers > 0 ) then if ( T ) then T.Note( "vanilla: speech, a listener without PBS", data ) end return end
+	EndGameLoop( entIndex, chan, name, pos, pbsPlayers )
 
-	-- A free id (round 14): ids wrap at 65,535 while a long-lived loop keeps its own, and a reused
-	-- one made the client drop that loop's record without stopping it (it played on for good).
-	local id, tries = nextInst, 0
-	while ( instances[ id ] and tries < 65535 ) do id, tries = id % 65535 + 1, tries + 1 end
-	local inst = {
-		id = id, key = key, name = name, origName = data.OriginalSoundName, entIndex = entIndex, pos = pos, chan = chan,
-		keyOrig = data.OriginalSoundName and ( entIndex .. "|" .. data.OriginalSoundName ) or nil,
-		vol = volume or 1, pitch = data.Pitch or 100, level = level, patch = patch, loops = loops, watch = watch, ent = data.Entity, lastActive = CurTime(), players = {}, created = CurTime(),
-	}
-	nextInst = id % 65535 + 1
-	instances[ inst.id ] = inst
-	byKey[ key ] = inst
-	if ( inst.keyOrig ) then byKey[ inst.keyOrig ] = byKey[ inst.keyOrig ] or inst end
-	byEnt[ entIndex ] = byEnt[ entIndex ] or {}
-	byEnt[ entIndex ][ inst.id ] = true
-	if ( patch ) then byPatch[ patch ] = inst end
-
-	-- (Played low it lasts longer. A length the server can't read, for want of the file: a minute, so a
-	-- stop still finds it.)
-	-- (It takes the file's name without the characters in front that say how it is played.)
-	local ok, duration = pcall( SoundDuration, ( string.gsub( name, "^[%*%?!#><%^@%)}]+", "" ) ) )
-	local known = ok and isnumber( duration ) and duration > 0
-	inst.expires = CurTime() + ( known and duration / math.Clamp( ( data.Pitch or 100 ) / 100, 0.1, 2.55 ) or 60 ) + 1
-	-- A patch may be faded and bent and stopped much later, so it is kept; but one that plays a file to
-	-- its end is over then, and add-ons that make a new one for every shot never stop them.
-	if ( patch and known and !loops and PBS.ServerReads( name ) ) then
-		inst.finite = true
-		inst.expires = inst.expires + duration + 5
-	end
-	local slot = math.floor( inst.expires / SLOT )
-	ending[ slot ] = ending[ slot ] or {}
-	table.insert( ending[ slot ], inst )
-	firstSlot = math.min( firstSlot, slot )
-
+	local inst = NewInstance( data, name, entIndex, pos, chan, volume, level, patch, loops, watch )
 	local soundId = SoundId( name )
 	local delayMs = ( data.SoundTime and data.SoundTime > CurTime() ) and ( data.SoundTime - CurTime() ) * 1000 or 0
 	local e = {
@@ -684,18 +717,41 @@ net.Receive( N.READY, function( _, ply )
 	if ( version == N.VERSION and isReady ) then
 		local was = ready[ ply ]
 		ready[ ply ] = true
+		paused[ ply ] = nil
 		registered[ ply ] = {}   -- the client starts with an empty name table
 		if ( !was ) then
 			TellReady( ply )
-			SwitchLoops( ply, true )
+			if ( relayCvar:GetBool() ) then SwitchLoops( ply, true ) end
 		end
 	else
 		local was = ready[ ply ]
 		ready[ ply ] = nil
 		queues[ ply ] = nil
-		if ( was ) then SwitchLoops( ply, false ) end
+		if ( was ) then
+			paused[ ply ] = true
+			SwitchLoops( ply, false )
+		end
 	end
 end )
+
+-- pbs_relay switched while sounds play: the loops go over to the game and back, as when a player
+-- compares (they stayed in PBS, at their last volume).
+cvars.AddChangeCallback( "pbs_relay", function( _, _, new )
+	local on = ( tonumber( new ) or 0 ) != 0
+	for ply in pairs( ready ) do
+		if ( IsValid( ply ) ) then
+			if ( !on ) then
+				for _, inst in pairs( instances ) do
+					if ( inst.players[ ply ] and ( inst.loops or loopingNames[ inst.name ] == true ) ) then
+						local q = Queue( ply )
+						if ( !Unqueue( q, inst.id ) ) then q.evr[ #q.evr + 1 ] = { type = N.STOP, inst = inst.id, fade = 0.05 } end
+					end
+				end
+			end
+			SwitchLoops( ply, on )
+		end
+	end
+end, "pbs_relay_switch" )
 
 -- Whether every file a sound can play is one the server reads itself: then Rules.Loops' answer
 -- stands, whatever a client says.
@@ -731,7 +787,7 @@ net.Receive( N.LOOPS, function( _, ply )
 end )
 
 hook.Add( "PlayerDisconnected", "pbs_relay", function( ply )
-	ready[ ply ] = nil
+	ready[ ply ], paused[ ply ] = nil, nil
 	toldAt[ ply ] = nil
 	queues[ ply ] = nil
 	registered[ ply ] = nil

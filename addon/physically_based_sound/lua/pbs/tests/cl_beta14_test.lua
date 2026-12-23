@@ -5,12 +5,14 @@ local CONFIG = "pbs_test/beta14.json"
 if ( !file.Exists( CONFIG, "DATA" ) ) then return end
 local config = util.JSONToTable( file.Read( CONFIG, "DATA" ) or "" ) or {}   -- only: "compare", "voices" or "nukes"
 
--- The first seven of these that loop: four for the server, three for this client.
+-- The first nine of these that loop: four for the server, three for this client, two that start later.
 local CANDIDATES = { "plats/elevator_move_loop1.wav", "ambient/machines/combine_terminal_loop1.wav", "ambient/machines/city_ventpump_loop1.wav", "ambient/machines/turbine_loop_1.wav", "ambient/machines/turbine_loop_2.wav",
 	"ambient/machines/turbine_loop_3.wav", "ambient/machines/engine1.wav", "ambient/machines/engine4.wav", "ambient/machines/diesel_engine_idle1.wav", "ambient/machines/laundry_machine1_amb.wav", "ambient/machines/machine3.wav",
 	"ambient/machines/machine6.wav", "ambient/machines/machine_whine1.wav", "ambient/machines/lab_loop1.wav", "ambient/machines/power_transformer_loop_1.wav", "ambient/machines/power_transformer_loop_2.wav",
 	"ambient/machines/air_conditioner_loop_1.wav", "ambient/machines/train_idle.wav", "ambient/machines/big_truck.wav", "ambient/fire/fire_small_loop1.wav", "ambient/fire/fire_med_loop1.wav", "ambient/fire/fire_big_loop1.wav" }
 local LOOPS, OWN = {}, {}
+local LATE = {}    -- two more that only start while comparing: the server's and this client's
+local PROP = 0     -- the server's can, by index
 
 local function Write( rec )
 	rec.realm = "CL"
@@ -27,7 +29,7 @@ local function Ask( step, timeout )
 	replies[ step ] = nil
 	net.Start( "pbs_beta14" )
 	net.WriteString( step )
-	if ( step == "loops" ) then for i = 1, 4 do net.WriteString( LOOPS[ i ] ) end end
+	if ( step == "loops" ) then for i = 1, 4 do net.WriteString( LOOPS[ i ] ) end net.WriteString( LATE[ 1 ] ) end
 	if ( step == "bot_wall" ) then net.WriteVector( behind ) end
 	net.SendToServer()
 	local stop = SysTime() + ( timeout or 10 )
@@ -48,12 +50,13 @@ local function Compare()
 	Wait( 3 )
 	for _, name in ipairs( CANDIDATES ) do
 		if ( file.Exists( "sound/" .. name, "GAME" ) and PBS.Engine.LoopsNow( name ) == true ) then
-			if ( #LOOPS < 4 ) then LOOPS[ #LOOPS + 1 ] = name elseif ( #OWN < 3 ) then OWN[ #OWN + 1 ] = name end
+			if ( #LOOPS < 4 ) then LOOPS[ #LOOPS + 1 ] = name elseif ( #OWN < 3 ) then OWN[ #OWN + 1 ] = name elseif ( #LATE < 2 ) then LATE[ #LATE + 1 ] = name end
 		end
 	end
-	Write( { kind = "files", loops = LOOPS, own = OWN } )
-	if ( #OWN < 3 ) then return end
+	Write( { kind = "files", loops = LOOPS, own = OWN, late = LATE } )
+	if ( #LATE < 2 ) then return end
 	Ask( "loops" )
+	PROP = math.Round( ( Ask( "which" ) or vector_origin ).x )
 	-- This client's own: a plain loop that stays, one that is stopped while comparing, and a patch.
 	me:EmitSound( OWN[ 1 ], 75, 100, 0.5, CHAN_STATIC )
 	me:EmitSound( OWN[ 2 ], 75, 100, 0.5, CHAN_STATIC )
@@ -65,24 +68,39 @@ local function Compare()
 	Wait( 1.5 )
 	rec.vanilla = PBS.Engine.UseVanilla()
 	rec.during, rec.ownDuring, rec.patchPlays = Counts( LOOPS ), Counts( OWN ), patch:IsPlaying()
-	Ask( "while_comparing" )
+	Ask( "while_comparing" )   -- (and starts a fifth loop)
 	me:StopSound( OWN[ 2 ] )
 	patch:ChangeVolume( 0.2, 0 )
+	-- One of this client's that only starts now.
+	me:EmitSound( LATE[ 2 ], 75, 100, 0.5, CHAN_STATIC )
 	Wait( 1 )
 	RunConsoleCommand( "pbs_ab", "0" )
 	Wait( 2 )
-	-- Wanted: { 1, 0, 1, 0 } and { 1, 0, 1 }.
-	rec.after, rec.ownAfter = Counts( LOOPS ), Counts( OWN )
+	-- Wanted: { 1, 0, 1, 0 }, { 1, 0, 1 } and { 1, 1 }.
+	rec.after, rec.ownAfter, rec.lateAfter = Counts( LOOPS ), Counts( OWN ), Counts( LATE )
 	-- Changed while comparing: 0.3 (the server's) and 0.2 (this client's).
 	rec.volumes = { PBS.Relay.VolumeOf( LOOPS[ 3 ] ) or -1, PBS.Relay.VolumeOf( OWN[ 3 ] ) or -1 }
-	rec.ok = table.concat( rec.after, "" ) == "1010" and table.concat( rec.ownAfter, "" ) == "101" and table.concat( rec.during, "" ) == "0000"
+	rec.ok = table.concat( rec.after, "" ) == "1010" and table.concat( rec.ownAfter, "" ) == "101" and table.concat( rec.lateAfter, "" ) == "11" and table.concat( rec.during, "" ) == "0000"
 		and math.abs( rec.volumes[ 1 ] - 0.3 ) < 0.02 and math.abs( rec.volumes[ 2 ] - 0.2 ) < 0.02
 	Write( rec )
+	-- This client's motor on a channel of the can, and the server's "off" there: it stops.
+	local can = Entity( PROP )
+	if ( IsValid( can ) ) then
+		can:EmitSound( OWN[ 2 ], 75, 100, 0.5, CHAN_BODY )
+		Wait( 1 )
+		local motor = { kind = "motor", before = PBS.Relay.CountPlaying( OWN[ 2 ] ) }
+		Ask( "motor_off" )
+		Wait( 1 )
+		motor.after = PBS.Relay.CountPlaying( OWN[ 2 ] )
+		motor.ok = motor.before == 1 and motor.after == 0
+		Write( motor )
+	end
 	Ask( "loops_end" )
 	me:StopSound( OWN[ 1 ] )
+	me:StopSound( LATE[ 2 ] )
 	patch:Stop()
 	Wait( 1 )
-	Write( { kind = "compare_end", loops = Counts( LOOPS ), own = Counts( OWN ) } )
+	Write( { kind = "compare_end", loops = Counts( LOOPS ), own = Counts( OWN ), late = Counts( LATE ) } )
 end
 
 -- Of the places past the walls round you, on the floor there, the one a voice reaches you from the
@@ -183,7 +201,14 @@ local function Nukes()
 		local plays = {}
 		PBS.Engine.Play = function( name, pos, vel, opts )
 			local handle, why, made = play( name, pos, vel, opts )
-			if ( PBS.Compat.inBlast ) then plays[ #plays + 1 ] = { name = name, pos = pos, played = handle != nil } end
+			if ( PBS.Compat.inBlast ) then
+				plays[ #plays + 1 ] = { name = name, pos = pos, played = handle != nil, why = why, at = SysTime() }
+			elseif ( handle ) then
+				-- Its file wasn't read yet: held, and started here once it is (cl_relay.lua).
+				for _, p in ipairs( plays ) do
+					if ( p.name == name and !p.played ) then p.played, p.pos, p.waited = true, pos, math.Round( SysTime() - p.at, 3 ) break end
+				end
+			end
 			return handle, why, made
 		end
 		local at = Ask( step )
@@ -192,7 +217,7 @@ local function Nukes()
 		local rec = { kind = step, there = at != nil and at != vector_origin, sounds = {} }
 		if ( rec.there ) then
 			for _, p in ipairs( plays ) do
-				rec.sounds[ #rec.sounds + 1 ] = { name = p.name, played = p.played, towards = math.Round( ( at - eye ):GetNormalized():Dot( ( p.pos - eye ):GetNormalized() ), 3 ) }
+				rec.sounds[ #rec.sounds + 1 ] = { name = p.name, played = p.played, why = p.why, waited = p.waited, towards = math.Round( ( at - eye ):GetNormalized():Dot( ( p.pos - eye ):GetNormalized() ), 3 ) }
 			end
 		end
 		Write( rec )

@@ -75,13 +75,14 @@ end
 
 if ( CLIENT ) then
 	-- Where recent explosions were: bomb entities when they go (they explode and remove
-	-- themselves) and loud explosion sounds PBS played.
+	-- themselves), and apart from them loud explosion sounds PBS played.
 	local BOMB_PREFIXES = { "hb_", "gb5_", "gb4_", "gb_", "gw_", "gmissiles_", "sent_nuke" }
-	local recent = {}
+	local bombs, loud = {}, {}
 
-	function Compat.NoteBlast( pos )
-		table.insert( recent, 1, { pos = pos, t = CurTime() } )
-		if ( #recent > 8 ) then recent[ 9 ] = nil end
+	function Compat.NoteBlast( pos, bomb )
+		local list = bomb and bombs or loud
+		table.insert( list, 1, { pos = pos, t = CurTime() } )
+		list[ 9 ] = nil
 	end
 
 	-- Whether a class is a bomb's, found once per class (round 14: seven prefix tests ran on every
@@ -98,18 +99,31 @@ if ( CLIENT ) then
 			end
 			bombClass[ class ] = bomb
 		end
-		if ( bomb ) then Compat.NoteBlast( ent:GetPos() ) end
+		if ( bomb ) then Compat.NoteBlast( ent:GetPos(), true ) end
 	end )
 
-	-- The newest explosion of the last 30 s, as a direction from the listener.
-	function Compat.BlastDirection( from )
-		for _, b in ipairs( recent ) do
-			if ( CurTime() - b.t < 30 ) then
-				local d = b.pos - from
-				if ( d:LengthSqr() > 1 ) then return d:GetNormalized() end
+	-- The explosion of the last 30 s whose wave is due here now, as a direction from the listener. The
+	-- packs' waves grow by 100 units a tick (170 m/s at 66 ticks a second; hb_shockwave_sound_lowsh.lua
+	-- and 73 of the 80 bombs that use it). Until beta14's fourth review it was the newest: a second
+	-- bomb, or a grenade, turned the first one's bang round.
+	local WAVE_PER_TICK = 100
+	local function Due( list, from )
+		local now, speed, best, off = CurTime(), WAVE_PER_TICK / engine.TickInterval()
+		for _, b in ipairs( list ) do
+			local away = b.pos:Distance( from )
+			if ( now - b.t < 30 and away > 1 ) then
+				local d = math.abs( now - b.t - away / speed )
+				if ( !best or d < off ) then best, off = b, d end
 			end
 		end
-		return nil
+		return best and ( best.pos - from ):GetNormalized() or nil
+	end
+	local here   -- while a nuke's own code runs: where it went off (FromBlast)
+	function Compat.BlastDirection( from )
+		local at = here
+		if ( isfunction( at ) ) then at = at() end
+		if ( isvector( at ) and at:DistToSqr( from ) > 1 ) then return ( at - from ):GetNormalized() end
+		return Due( bombs, from ) or Due( loud, from )
 	end
 
 	-- The bomb packs' blast messages: while one is handled, the sound it plays on the player is
@@ -139,7 +153,8 @@ if ( CLIENT ) then
 	-- pos: a place, or a function that knows it once it is needed.
 	local function FromBlast( pos, fn, ... )
 		if ( !PBS.Engine or PBS.Engine.UseVanilla() ) then return fn( ... ) end
-		local flat, inBlast = surface.PlaySound, Compat.inBlast
+		local flat, inBlast, outside = surface.PlaySound, Compat.inBlast, here
+		here = pos
 		surface.PlaySound = function( name )
 			local at = pos
 			if ( isfunction( at ) ) then at = at() end
@@ -149,7 +164,7 @@ if ( CLIENT ) then
 		end
 		Compat.inBlast = true
 		local result = { pcall( fn, ... ) }
-		surface.PlaySound, Compat.inBlast = flat, inBlast
+		surface.PlaySound, Compat.inBlast, here = flat, inBlast, outside
 		if ( !result[ 1 ] ) then ErrorNoHalt( tostring( result[ 2 ] ) .. "\n" ) return end
 		return unpack( result, 2 )
 	end
