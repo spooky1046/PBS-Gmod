@@ -180,6 +180,7 @@ namespace pbs
                 Path& p = out.paths[ out.count ];
                 p.normal = s.normal;
                 p.dist = s.dist;
+                p.low = std::sqrt( kept * std::clamp( 1.0f - m->absorption[ 0 ], 0.0f, 1.0f ) );
                 p.mid = std::sqrt( kept * std::clamp( 1.0f - m->absorption[ 1 ], 0.0f, 1.0f ) );
                 p.high = std::sqrt( kept * std::clamp( 1.0f - m->absorption[ 2 ], 0.0f, 1.0f ) );
                 if ( p.mid > 0.05f ) out.count++;
@@ -386,6 +387,7 @@ namespace pbs
             tap.used = true;
             tap.normal = p.normal;
             tap.dist = p.dist;
+            tap.low = p.low;
             tap.mid = p.mid;
             tap.high = p.high;
             wanted[ at ] = true;
@@ -395,7 +397,7 @@ namespace pbs
         m_base = block.gain;
         const float easeGain = 1.0f - std::exp( -float( n ) / ( rate * 0.015f ) );
         const float easeDelay = 1.0f - std::exp( -float( n ) / ( rate * 0.03f ) );
-        const float trebleCoefficient = Shelf::Coefficient( 5000.0f, m_sampleRate );
+        const float trebleCoefficient = Shelf::Coefficient( 5000.0f, m_sampleRate ), bassCoefficient = Shelf::Coefficient( 1000.0f, m_sampleRate );
         float energy = 0.0f;
         for ( int t = 0; t < kTaps; t++ )
         {
@@ -472,6 +474,9 @@ namespace pbs
                 const float ratio = tap.mid > 1e-4f ? std::clamp( tap.high / tap.mid, 0.05f, 1.0f ) : 1.0f;
                 const float trebleDb = 20.0f * std::log10( ratio ) - ( block.air ? kAirHighDbPerMetre * length : 0.0f );
                 tap.treble.Process( out, n, trebleCoefficient, std::max( -30.0f, trebleDb ), true );
+                // Carpet and curtains leave the bass (0.3 dB is nothing: most walls don't need it).
+                const float bassDb = tap.mid > 1e-4f && tap.low > 1e-4f ? std::clamp( 20.0f * std::log10( tap.low / tap.mid ), -12.0f, 12.0f ) : 0.0f;
+                if ( std::fabs( bassDb ) > 0.3f ) tap.bass.Process( out, n, bassCoefficient, bassDb, false );
                 bus.Add( out, before, tap.shares );
             }
             if ( g1 <= 0.0f && target <= 0.0f )

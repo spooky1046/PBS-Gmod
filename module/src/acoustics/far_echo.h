@@ -14,7 +14,7 @@
 // buildings) where the map has only sky: a faint, dull roll from 150 m out, thinning with range
 // (round 11: a uniform 150-460 m band ended the roll at a wall). Rays are grouped into 40 ms
 // arrivals; past kMaxTaps the nearest-in-time neighbours merge, so the taps cover the whole delay
-// span, not only the loudest. A small rumble (an 8-line FDN, T60 3 s, fed the taps at -15 dB)
+// span, not only the loudest. A small rumble (room_reverb.h, T60 3 s, fed the taps at -15 dB)
 // carries the train down to silence instead of stopping after the last tap. Each tap is smeared a
 // little, and rendered from its
 // direction with the HRTF in one of 8 sectors around you (not through the reverb's first-order

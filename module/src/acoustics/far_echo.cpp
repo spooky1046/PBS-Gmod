@@ -353,7 +353,7 @@ namespace pbs
                 const float* x = m_sector[ k ].data[ 0 ];
                 for ( int i = 0; i < n; i++ ) m_rumbleIn[ size_t( i ) ] += x[ i ] * kRumbleSend;
             }
-            m_rumble.Process( m_rumbleIn.data(), left, right, n );
+            m_rumble.Process( m_rumbleIn.data(), left, right, n, true );
         }
 
         // Each sector from its direction as you face now, a little above the horizon.

@@ -504,6 +504,262 @@ namespace reviewtests
         rig.engine.Shutdown();
     }
 
+    // What gets into your room through a shut door has lost more treble than bass, and rings in here
+    // in that tone (beta14, review 3's N8; until then every band rang as its middle one did).
+    void TestTheTonePassesOn()
+    {
+        std::puts( "the next room's sound rings in yours in its own tone" );
+        Scene s( 0.06f );
+        for ( int b = 0; b < 3; b++ ) s.materials[ 0 ].transmission[ b ] = 0.0001f;
+        s.materials[ 0 ].referenceMetres = UnitsToMetres( 16.0f );
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 160, 144 } );
+        s.Add( { 400, 240, 0 }, { 416, 400, 144 } );
+        Door d;
+        d.entIndex = 7;
+        d.classname = "prop_door_rotating";
+        d.mins = { 400, 160, 0 };
+        d.maxs = { 416, 240, 144 };
+        auto m = std::make_shared<SoundMap>();
+        EngineRig rig;
+        if ( !s.Bake( *m, { { 200, 200, 64 }, { 600, 200, 64 } }, { d } ) || !rig.Start() ) { Check( false, "the rooms bake and the engine starts" ); return; }
+        rig.Use( s, m );
+        for ( size_t k = 0; k < m->doors.size(); k++ ) rig.engine.SetDoorOpen( int( k ), 0.0f );
+        EngineSettings es;
+        es.otherRooms = es.wallSound = 0.0f;   // only what rings in here
+        rig.engine.SetSettings( es );
+        const Vec3 you{ 200, 60, 64 }, here{ 300, 300, 64 }, there{ 600, 60, 64 };
+        auto ring = [ & ]( Vec3 at, double out[ 3 ] )
+        {
+            rig.Hear( you, at );   // (2 s to fill, then stopped)
+            rig.Render( 0.03f );
+            const auto tail = rig.Render( 0.3f );
+            const float hz[ 3 ] = { 400.0f, 2500.0f, 10000.0f };
+            for ( int b = 0; b < 3; b++ ) out[ b ] = BandDb( tail, hz[ b ] ).Both();
+            rig.Render( 4.0f );
+        };
+        double own[ 3 ], next[ 3 ], want[ 3 ];
+        ring( here, own );
+        ring( there, next );
+        Propagator shut( *m );
+        for ( size_t k = 0; k < m->doors.size(); k++ ) shut.SetDoorOpen( int( k ), 0.0f );
+        const Propagation prop = shut.Compute( you, there );
+        for ( int b = 0; b < 3; b++ ) want[ b ] = 10.0 * std::log10( std::max( 1e-12, double( prop.reverberant[ b ] ) * shut.Absorption( m->RegionAt( you ), b ) / 50.265482 ) );
+        const double low = ( next[ 0 ] - own[ 0 ] ) - ( next[ 1 ] - own[ 1 ] ), high = ( next[ 2 ] - own[ 2 ] ) - ( next[ 1 ] - own[ 1 ] );
+        // (These wide bands take in some of their neighbours: +10.6 and -9.2 read +9.2 and -8.5, and a
+        // ring this short wavers by about 1 dB.)
+        Check( want[ 0 ] - want[ 1 ] > 8.0 && std::fabs( low - ( want[ 0 ] - want[ 1 ] ) + 1.4 ) < 2.5 && std::fabs( high - ( want[ 2 ] - want[ 1 ] ) - 0.7 ) < 2.5 && std::fabs( next[ 1 ] - own[ 1 ] - want[ 1 ] ) < 3.0,
+            Fmt( "through a shut door: %.1f dB against a sound in here (%.1f expected), its bass %+.1f dB more (%+.1f), its treble %+.1f (%+.1f)", next[ 1 ] - own[ 1 ], want[ 1 ], low, want[ 0 ] - want[ 1 ], high, want[ 2 ] - want[ 1 ] ) );
+        rig.engine.Shutdown();
+    }
+
+    // Your own room's reverb at your two ears (beta14, filters.h): alike in the bass, apart in the
+    // treble, as loud as before.
+    void TestTwoEars()
+    {
+        std::puts( "a room's reverb at your two ears" );
+        const int rate = 48000, n = rate * 6;
+        const float t60[ 3 ] = { 2.0f, 1.5f, 0.8f };
+        std::mt19937 rng( 5 );
+        std::normal_distribution<float> noise( 0.0f, 1.0f );
+        std::vector<float> in( size_t( n ), 0.0f ), out[ 2 ];
+        for ( float& x : in ) x = noise( rng );
+        for ( int k = 0; k < 2; k++ )
+        {
+            RoomReverb reverb;
+            reverb.Init( rate );
+            reverb.Configure( t60, 3.0f );
+            std::vector<float> l( size_t( n ), 0.0f ), r( size_t( n ), 0.0f );
+            reverb.Process( in.data(), l.data(), r.data(), n, k == 1 );
+            for ( size_t i = 0; i < l.size(); i++ ) { out[ k ].push_back( l[ i ] ); out[ k ].push_back( r[ i ] ); }
+        }
+        // How alike two ears are in a band: their sum against their difference.
+        auto alike = [ & ]( const std::vector<float>& ears, float hz )
+        {
+            std::vector<float> x( ears.size() );
+            for ( size_t i = 0; i < ears.size(); i += 2 ) { x[ i ] = ears[ i ] + ears[ i + 1 ]; x[ i + 1 ] = ears[ i ] - ears[ i + 1 ]; }
+            const EarsDb d = BandDb( x, hz, rate );
+            const double sum = std::pow( 10.0, d.left / 10.0 ), apart = std::pow( 10.0, d.right / 10.0 );
+            return ( sum - apart ) / ( sum + apart );
+        };
+        const double bass = alike( out[ 1 ], 100.0f ), mid = alike( out[ 1 ], 300.0f ), treble = alike( out[ 1 ], 2500.0f ), before = alike( out[ 0 ], 100.0f );
+        double louder = 0.0;
+        for ( float hz : { 100.0f, 300.0f, 1000.0f, 4000.0f } ) louder = std::max( louder, std::fabs( BandDb( out[ 1 ], hz, rate ).Both() - BandDb( out[ 0 ], hz, rate ).Both() ) );
+        Check( bass > 0.7 && mid > 0.3 && mid < 0.75 && std::fabs( treble ) < 0.2 && louder < 1.0,
+            Fmt( "alike %.2f at 100 Hz (without it %.2f), %.2f at 300 Hz, %.2f at 2.5 kHz; loudness within %.1f dB", bass, before, mid, treble, louder ) );
+    }
+
+    // Middle band, filtered.
+    std::vector<double> Middle( const std::vector<float>& x, int rate )
+    {
+        const double w = 6.283185307 * 2500.0 / rate, alpha = std::sin( w ) / 2.0, c = std::cos( w ), a0 = 1.0 + alpha;
+        std::vector<double> y( x.size() );
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for ( size_t i = 0; i < x.size(); i++ )
+        {
+            y[ i ] = ( alpha * x[ i ] - alpha * x2 + 2.0 * c * y1 - ( 1.0 - alpha ) * y2 ) / a0;
+            x2 = x1; x1 = x[ i ]; y2 = y1; y1 = y[ i ];
+        }
+        return y;
+    }
+
+    // A room's ring starts with the room and only fades from there (review 4: every tail came 31 ms late,
+    // and one in a small room that rings long up to 34 ms later still: a hole after the first bounces, then
+    // a swell). And a big hall rings in the middle as long as it should, however short its treble.
+    void TestWhenTheRingStarts()
+    {
+        std::puts( "when a room's ring starts" );
+        const int rate = 48000, n = rate * 4;
+        struct { const char* what; float t[ 3 ], path; } rooms[] = {
+            { "a carpeted bedroom", { 0.6f, 0.41f, 0.31f }, 2.4f }, { "a tiled bathroom", { 1.3f, 1.02f, 0.55f }, 1.8f },
+            { "the same with no way out", { 6.6f, 2.8f, 0.83f }, 1.8f }, { "a steel hangar", { 3.8f, 5.3f, 1.0f }, 16.0f } };
+        for ( const auto& room : rooms )
+        {
+            std::vector<double> heard( size_t( n ), 0.0 );
+            for ( uint32_t seed = 1; seed <= 6; seed++ )
+            {
+                RoomReverb reverb;
+                reverb.Init( rate );
+                reverb.Configure( room.t, room.path, seed );
+                std::vector<float> in( size_t( n ), 0.0f ), l( size_t( n ), 0.0f ), r( size_t( n ), 0.0f );
+                in[ 0 ] = 1.0f;
+                for ( int at = 0; at + 256 <= n; at += 256 ) reverb.Process( in.data() + at, l.data() + at, r.data() + at, 256 );
+                for ( const auto* ear : { &l, &r } )
+                {
+                    const auto y = Middle( *ear, rate );
+                    for ( size_t i = 0; i < y.size(); i++ ) heard[ i ] += y[ i ] * y[ i ];
+                }
+            }
+            double all = 0.0, centre = 0.0;
+            for ( size_t i = 0; i < heard.size(); i++ ) { all += heard[ i ]; centre += heard[ i ] * double( i ) / rate; }
+            centre /= all;
+            if ( room.path < 10.0f )
+            {
+                // Against an even fade from the start.
+                double early = 0.0;
+                for ( int i = rate / 100; i < rate / 50; i++ ) early += heard[ size_t( i ) ];
+                const double k = 13.8155 / room.t[ 1 ], even = std::exp( -k * 0.01 ) - std::exp( -k * 0.02 ), off = 10.0 * std::log10( early / all / even );
+                Check( std::fabs( off ) < 2.5 && std::fabs( centre - 1.0 / k ) < std::max( 0.012, 0.05 / k ), Fmt( "%s: 10 to 20 ms after the sound its ring is %+.1f dB off an even fade; its middle at %.0f ms (%.0f)", room.what, off, centre * 1000.0, 1000.0 / k ) );
+                continue;
+            }
+            double left = 0.0;
+            for ( size_t i = heard.size(); i-- > 0; ) { left += heard[ i ]; heard[ i ] = left; }
+            size_t a = 0, b = 0;
+            while ( heard[ a ] > heard[ 0 ] * 0.316 ) a++;
+            while ( heard[ b ] > heard[ 0 ] * 0.0316 ) b++;
+            const double rings = 6.0 * double( b - a ) / rate;
+            Check( std::fabs( rings / room.t[ 1 ] - 1.0 ) < 0.1, Fmt( "%s set to %.1f s in the middle and %.1f in the treble rings %.1f s in the middle", room.what, room.t[ 1 ], room.t[ 2 ], rings ) );
+        }
+    }
+
+    // A sound in the open just outside a building's opening goes in by the opening itself, not only by
+    // what rings out there (nothing does).
+    void TestInFrontOfAGarage()
+    {
+        std::puts( "a sound in front of an open garage makes it ring" );
+        Scene s( 0.05f );
+        SkyYard( s, 1600, 1200 );
+        // 12 x 8 x 3 m inside, its front (x = 0) open 200 wide and 112 high.
+        s.Add( { 0, -173, 118 }, { 488, 173, 134 } );
+        s.Add( { 472, -173, 0 }, { 488, 173, 118 } );
+        s.Add( { 0, -173, 0 }, { 472, -157, 118 } );
+        s.Add( { 0, 157, 0 }, { 472, 173, 118 } );
+        s.Add( { 0, -157, 0 }, { 16, -100, 118 } );
+        s.Add( { 0, 100, 0 }, { 16, 157, 118 } );
+        SoundMap m;
+        if ( !s.Bake( m, { { 200, 0, 64 }, { -400, 0, 64 } } ) ) { Check( false, "the garage bakes" ); return; }
+        const Vec3 you{ 240, 0, 64 }, front{ -197, 0, 64 }, beside{ -20, 700, 64 }, inside{ 120, 60, 64 };
+        const Propagator p( m );
+        const int in = m.RegionAt( you ), out = m.RegionAt( front );
+        const Portal* door = in >= 0 && out >= 0 ? PortalBetween( m, in, out ) : nullptr;
+        if ( in == out || !door ) { Check( false, "the garage is a room of its own" ); return; }
+        const float ring = p.Compute( you, front ).reverberant[ 1 ], round = p.Compute( you, beside ).reverberant[ 1 ], own = p.Compute( you, inside ).reverberant[ 1 ];
+        const float metres = UnitsToMetres( std::sqrt( Dot( door->center - front, door->center - front ) ) );
+        const float expected = door->area / ( 4.0f * 3.14159265f * metres * metres + 2.0f * door->area ) + door->area / p.Absorption( out, 1 );
+        Check( std::fabs( 10.0f * std::log10( ring / own / expected ) ) < 0.5f && ring > 10.0f * round,
+            Fmt( "%.1f m in front of it: %.1f dB under the same sound inside (%.1f by hand); round the corner %.1f", metres, -10.0 * std::log10( ring / own ), -10.0 * std::log10( expected ), -10.0 * std::log10( round / own ) ) );
+    }
+
+    // Into another room while something plays in the old one: the new room rings with what gets in there,
+    // not with a slice of what was all round you a moment ago.
+    void TestIntoAnotherRoom()
+    {
+        std::puts( "into another room while something plays" );
+        Scene s( 0.04f );
+        for ( int b = 0; b < 3; b++ ) s.materials[ 0 ].transmission[ b ] = 0.0001f;
+        s.materials[ 0 ].referenceMetres = UnitsToMetres( 16.0f );
+        s.Shell( { 0, 0, 0 }, { 816, 400, 144 } );
+        s.Add( { 400, 0, 0 }, { 416, 160, 144 } );
+        s.Add( { 400, 240, 0 }, { 416, 400, 144 } );
+        Door d;
+        d.entIndex = 7;
+        d.classname = "prop_door_rotating";
+        d.mins = { 400, 160, 0 };
+        d.maxs = { 416, 240, 144 };
+        auto m = std::make_shared<SoundMap>();
+        EngineRig rig;
+        if ( !s.Bake( *m, { { 200, 200, 64 }, { 600, 200, 64 } }, { d } ) || !rig.Start() ) { Check( false, "the rooms bake and the engine starts" ); return; }
+        rig.Use( s, m );
+        for ( size_t k = 0; k < m->doors.size(); k++ ) rig.engine.SetDoorOpen( int( k ), 0.0f );
+        EngineSettings es;
+        es.otherRooms = es.wallSound = 0.0f;   // only what rings in the room you are in
+        rig.engine.SetSettings( es );
+        const int there = m->RegionAt( { 600, 60, 64 } );
+        ListenerState l;
+        l.position = { 200, 60, 64 };
+        rig.engine.SetListener( l );
+        PlayParams p;
+        p.sound = rig.noise;
+        p.position = { 300, 300, 64 };
+        p.loop = true;
+        rig.engine.Play( p );
+        for ( int i = 0; i < 40; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+        l.position = { 600, 60, 64 };
+        rig.engine.SetListener( l );
+        double loudest = -200.0;
+        for ( int i = 0; i < 60; i++ )
+        {
+            rig.Render( 0.0054f );
+            std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+            loudest = std::max( loudest, double( rig.engine.RoomRingDbForTest( there ) ) );
+        }
+        for ( int i = 0; i < 60; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) ); }
+        double after = 0.0;
+        for ( int i = 0; i < 20; i++ ) { rig.Render( 0.05f ); after += std::pow( 10.0, rig.engine.RoomRingDbForTest( there ) / 10.0 ) / 20.0; }
+        after = 10.0 * std::log10( std::max( 1e-20, after ) );
+        Check( loudest < after + 6.0, Fmt( "the new room's ring never gets louder than it is later: %.1f dB at most in the first moments, %.1f after", loudest, after ) );
+        rig.engine.Shutdown();
+    }
+
+    // A sound that turns into no number at all and leaves that in the room's reverb (the test hook does
+    // both): PBS is heard again at once.
+    void TestBadSampleInARoom()
+    {
+        std::puts( "a bad sample in a room" );
+        Scene s( 0.05f );
+        s.Shell( { 0, 0, 0 }, { 400, 400, 144 } );
+        auto m = std::make_shared<SoundMap>();
+        EngineRig rig;
+        if ( !s.Bake( *m, { { 200, 200, 64 } } ) || !rig.Start() ) { Check( false, "the room bakes and the engine starts" ); return; }
+        rig.Use( s, m );
+        ListenerState l;
+        l.position = { 100, 100, 64 };
+        rig.engine.SetListener( l );
+        PlayParams p;
+        p.sound = rig.noise;
+        p.position = { 300, 300, 64 };
+        p.loop = true;
+        const VoiceHandle bad = rig.engine.Play( p );
+        rig.engine.Play( p );   // plays on beside it
+        for ( int i = 0; i < 20; i++ ) { rig.Render( 0.05f ); std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) ); }
+        rig.engine.SpoilVoiceForTest( bad );
+        rig.Render( 0.1f );
+        const uint32_t silenced = rig.engine.Stats().nonFiniteBlocks;
+        const double after = TotalDb( rig.Render( 0.5f ) );
+        Check( silenced >= 1 && silenced <= 3 && rig.engine.Stats().nonFiniteBlocks == silenced && after > -20.0, Fmt( "%.0f blocks silenced, none after; then %.1f dB", double( silenced ), after ) );
+        rig.engine.Shutdown();
+    }
+
     // Out of the map (noclip through the wall, a plane over it): the last way in is over.
     void TestLeavingTheMap()
     {
@@ -608,6 +864,12 @@ namespace reviewtests
         TestOnTheGround();
         TestSwitches();
         TestReverbsGiveWay();
+        TestTheTonePassesOn();
+        TestTwoEars();
+        TestWhenTheRingStarts();
+        TestInFrontOfAGarage();
+        TestIntoAnotherRoom();
+        TestBadSampleInARoom();
         TestLeavingTheMap();
         TestHearOther();
     }

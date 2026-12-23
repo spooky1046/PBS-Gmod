@@ -41,6 +41,29 @@ namespace pbs
         }
     };
 
+    // The two ears in a room's reverb (beta14). Two outputs that share nothing are right for the
+    // treble, but bass is much longer than a head is wide and reaches both ears nearly alike: with
+    // none of it shared it sounds hollow and presses on the ears. A share 1 / (1 + (f / 300 Hz)^2)
+    // in common, as loud as before in every band (0.9 at 100 Hz, 0.7 at 200, 0.1 at 900; close to
+    // what is measured at people's ears in a diffuse field).
+    struct EarsAlike
+    {
+        float l = 0.0f, r = 0.0f;
+
+        void Reset() { l = r = 0.0f; }
+
+        static float Coefficient( int sampleRate ) { return Shelf::Coefficient( 300.0f, sampleRate ); }
+
+        void Process( float& left, float& right, float coefficient )
+        {
+            l += coefficient * ( left - l );
+            r += coefficient * ( right - r );
+            const float both = ( l + r ) * 0.70710678f;
+            left += both - l;
+            right += both - r;
+        }
+    };
+
     // Peaking (bell) filter, RBJ cookbook: a boost or dip of gainDb around hz, q wide.
     struct Bell
     {

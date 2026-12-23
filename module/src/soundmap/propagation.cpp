@@ -493,6 +493,23 @@ namespace pbs::soundmap
                 const float db = leg.ok ? kDuctLossDbPerM[ band ] * leg.length * kMetresPerUnit + kDuctBendDbPer90[ band ] * leg.turn / 90.0f : 0.0f;
                 return std::pow( 10.0f, -db / 10.0f );
             };
+            // What of the sound itself goes straight out through an opening (beta14, review 4): its share of
+            // all the sound makes (the opening's solid angle, half at most). Indoors the room's ringing
+            // carries far more through; from a yard, where nothing rings, it is all there is: a shot 5 m
+            // in front of an open garage hardly made it ring. Only with a clear line to the opening.
+            const int sourceSpace = m_map.regions[ size_t( rs ) ].space;
+            auto straightOut = [ & ]( const Portal& p, float ringing ) -> float
+            {
+                const Vec3 to = p.center - source;
+                const float units = Length( to ), d = units * kMetresPerUnit;
+                const float facing = units > 1.0f ? std::fabs( Dot( to, p.normal ) ) / units : 1.0f;
+                const float share = p.area * facing / ( 4.0f * kPi * d * d + 2.0f * p.area );
+                if ( share < 0.1f * ringing || m_map.voxel <= 0.0f ) return 0.0f;   // (not worth a look)
+                const int steps = int( units / m_map.voxel );
+                for ( int k = 1; k < steps; k++ )
+                    if ( m_map.RegionAt( source + to * ( float( k ) / float( steps ) ), 0 ) < 0 ) return 0.0f;
+                return share;
+            };
             while ( !queue.empty() )
             {
                 const auto [ e, r ] = queue.top();
@@ -515,11 +532,14 @@ namespace pbs::soundmap
                     // it passes (the cut faces are no absorbers, corners.md F9), but each cell still
                     // takes its own step so the level falls along a long hallway.
                     const bool internal = Internal( p ), intoDuct = IsDuct( q );
+                    const bool fromHere = r == rs || ( sourceSpace >= 0 && m_map.regions[ size_t( r ) ].space == sourceSpace );
+                    const float straight = fromHere && !internal && !intoDuct ? straightOut( p, p.area / Absorption( r, 1 ) ) : 0.0f;
                     for ( int b = 0; b < 3; b++ )
                     {
                         const float share = intoDuct ? std::min( 1.0f, p.area / std::max( 0.01f, m_map.regions[ size_t( q ) ].crossSection ) )
                                           : internal ? std::min( 1.0f, p.area / m_cellAbsorption[ size_t( q ) * 3 + size_t( b ) ] ) : p.area / Absorption( q, b );
-                        next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * along( r, entry[ size_t( r ) ], pi, b ) * passes( p, b ) * share;
+                        next[ b ] = energy[ size_t( r ) * 3 + size_t( b ) ] * along( r, entry[ size_t( r ) ], pi, b ) * passes( p, b ) * share
+                            + straight * passes( p, b ) * 16.0f * kPi / Absorption( q, b );
                     }
                     Into* same = nullptr;
                     for ( Into& i : into )

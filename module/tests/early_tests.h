@@ -58,6 +58,13 @@ namespace earlytests
             Check( p.count == 6 && matched == 6, Fmt( "each of them bounces the sound to you, as far as it goes by hand: %d of 6 (%d bounces)", matched, p.count ) );
             const float kept = std::sqrt( 0.8f * 0.95f );   // 20 % absorbed, 5 % scattered
             Check( p.count > 0 && std::fabs( p.paths[ 0 ].mid - kept ) < 0.01f, Fmt( "a wall that takes 20 %% gives back %.2f of it (expected %.2f)", p.paths[ 0 ].mid, kept ) );
+            // A carpet takes the middle and the treble and leaves the bass (review 4: the bass went with
+            // the middle, 4 dB too low, and a carpet's bounce kept the tone of a hard floor's).
+            const float carpet[ 3 ] = { 0.24f, 0.69f, 0.73f };
+            for ( int b = 0; b < 3; b++ ) s.materials[ 0 ].absorption[ b ] = carpet[ b ];
+            const early::Paths soft = early::Reflect( *s.world, s.materials, surfaces, you, sound, clear );
+            const float bassDb = soft.count > 0 ? 20.0f * std::log10( soft.paths[ 0 ].low / soft.paths[ 0 ].mid ) : 0.0f;
+            Check( std::fabs( bassDb - 3.9f ) < 0.1f, Fmt( "off a carpet the bass comes back %.1f dB stronger than the middle (3.9)", bassDb ) );
         }
         {
             // Openings and things in the way. A long room; a doorway in its left wall just where the
@@ -137,8 +144,8 @@ namespace earlytests
         if ( !bus.Init( engine.Context(), engine.Hrtf(), rate, n ) ) { Check( false, "the bounces' directions can be made" ); return; }
         early::Paths both, one;
         both.count = 2;
-        both.paths[ 0 ] = { { 0, -1, 0 }, -120.0f, 0.9f, 0.8f };   // a wall at y = 120, seen from below
-        both.paths[ 1 ] = { { 0, 1, 0 }, -300.0f, 0.9f, 0.8f };    // and one at y = -300
+        both.paths[ 0 ] = { { 0, -1, 0 }, -120.0f, 0.9f, 0.9f, 0.8f };   // a wall at y = 120, seen from below
+        both.paths[ 1 ] = { { 0, 1, 0 }, -300.0f, 0.9f, 0.9f, 0.8f };    // and one at y = -300
         one = both;
         one.count = 1;
         const DistanceSettings distance;
@@ -233,6 +240,51 @@ namespace earlytests
         Check( made && loudest == 0.0f, Fmt( "silence bounces as silence from the first block on (loudest %.3g)", loudest ) );
     }
 
+    // What a surface keeps of each band is what is heard of its bounce.
+    void TestBounceTone( Engine& engine )
+    {
+        const int rate = engine.SampleRate(), n = engine.FrameSize();
+        const DistanceSettings distance;
+        double tone[ 2 ][ 3 ];
+        for ( int soft = 0; soft < 2; soft++ )
+        {
+            EarlyBus bus;
+            EarlyVoice voice;
+            voice.Init( rate, n );
+            if ( !bus.Init( engine.Context(), engine.Hrtf(), rate, n ) ) { Check( false, "the bounces' directions can be made" ); return; }
+            early::Paths wall;
+            wall.count = 1;
+            wall.paths[ 0 ] = soft ? early::Path{ { 0, 0, 1 }, 0.0f, 0.87f, 0.56f, 0.52f } : early::Path{ { 0, 0, 1 }, 0.0f, 0.56f, 0.56f, 0.56f };
+            std::mt19937 rng( 7 );
+            std::normal_distribution<float> noise( 0.0f, 0.1f );
+            std::vector<float> in( size_t( n ), 0.0f ), out;
+            for ( int b = 0; b < rate * 2 / n; b++ )
+            {
+                for ( float& x : in ) x = noise( rng );
+                EarlyVoice::Block block;
+                block.in = in.data();
+                block.source = { 80, 0, 64 };
+                block.listener = { 0, 0, 64 };
+                block.straight = UnitsToMetres( 80.0f );
+                block.distance = &distance;
+                block.gain = 1.0f;
+                block.air = false;
+                bus.Begin();
+                voice.Process( block, &wall, bus );
+                std::vector<float> l( size_t( n ), 0.0f ), r( size_t( n ), 0.0f );
+                ListenerState listener;
+                listener.position = block.listener;
+                bus.Render( listener, false, 1.0f, l.data(), r.data() );
+                if ( b * n > rate / 2 ) for ( int i = 0; i < n; i++ ) { out.push_back( l[ size_t( i ) ] ); out.push_back( r[ size_t( i ) ] ); }
+            }
+            const float hz[ 3 ] = { 250.0f, 2500.0f, 10000.0f };
+            for ( int b = 0; b < 3; b++ ) tone[ soft ][ b ] = BandDb( out, hz[ b ], rate ).Both();
+            bus.Shutdown();
+        }
+        const double low = tone[ 1 ][ 0 ] - tone[ 0 ][ 0 ], mid = tone[ 1 ][ 1 ] - tone[ 0 ][ 1 ], high = tone[ 1 ][ 2 ] - tone[ 0 ][ 2 ];
+        Check( low > 2.8 && low < 4.0 && mid > -0.5 && mid < 1.2 && high < 0.2 && high > -1.2, Fmt( "a carpet's bounce against an even one of the same middle: bass %+.1f dB, middle %+.1f, treble %+.1f", low, mid, high ) );
+    }
+
     void TestEarlyInEngine()
     {
         std::puts( "first bounces in the engine" );
@@ -240,6 +292,7 @@ namespace earlytests
         if ( !rig.Start() ) { Check( false, "engine starts" ); return; }
         TestCleanStart( rig.engine );
         TestWalk( rig.engine );
+        TestBounceTone( rig.engine );
         const int rate = rig.engine.SampleRate();
         // A crack: 3 ms of noise with a hard start.
         SoundData crack;

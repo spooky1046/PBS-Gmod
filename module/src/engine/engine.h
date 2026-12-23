@@ -253,6 +253,8 @@ namespace pbs
         // Tests only (round 14): the voice's volume becomes NaN on the audio thread, past every check
         // at the boundary, to prove the audio thread's own guards.
         void SpoilVoiceForTest( VoiceHandle voice );
+        // Tests only, from the thread that renders: how loud a room's reverb rings (dB; -200: it has none).
+        float RoomRingDbForTest( int region ) const;
 
         EngineStats Stats();
 
@@ -385,6 +387,7 @@ namespace pbs
         std::unique_ptr<Reflections> m_reflections;
         std::vector<float> m_send;    // reverb bus (mono), audio thread
         std::vector<float> m_farSend; // far echo bus (mono): loud sounds only
+        std::vector<float> m_sendTone;   // a voice's send to a room's reverb while it is made
         std::vector<float> m_spotSend[ Reflections::kSpots ];   // reverb spot buses (experimental)
 
         // Water and ear ringing (audio thread unless noted).

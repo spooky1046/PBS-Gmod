@@ -16,6 +16,9 @@ string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_R
 # doesn't carry the folder it was built in (with the builder's user name). Debuggers still find
 # the PDB next to the binary or through a symbol path.
 add_link_options(/PDBALTPATH:%_PDB%)
+# With debug info the linker keeps code nothing calls and the slack for incremental links: about a
+# third of the DLL, and the release zip has to stay under 20 MiB.
+add_link_options("$<$<CONFIG:RelWithDebInfo>:/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>")
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "PBS targets the 64-bit GMod client only (gmcl_pbs_win64.dll).")

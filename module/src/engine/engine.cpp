@@ -68,6 +68,22 @@ namespace pbs
 
     struct Engine::Voice
     {
+        // What a voice sends to a room's reverb: its level and its tone (as DesignThreeBand's), eased
+        // from block to block.
+        struct SendTone
+        {
+            Shelf low[ 2 ], high[ 2 ];
+            float gain = -1.0f;       // below 0: not started, the first block starts at its level
+            float lowDb = 0.0f, highDb = 0.0f;
+            void Start( float at )
+            {
+                for ( Shelf& f : low ) f.Reset();
+                for ( Shelf& f : high ) f.Reset();
+                gain = at;
+                lowDb = highDb = 0.0f;
+            }
+        };
+
         // Created once at Init and reused, so the audio thread never allocates.
         IPLDirectEffect direct = nullptr;
         IPLBinauralEffect binaural = nullptr;
@@ -129,18 +145,16 @@ namespace pbs
         soundmap::Propagation prop;
         bool hasProp = false;
         float wayAmp[ 3 ] = { 0, 0, 0 };   // per band, eased
-        // Your room's reverb of what the walls give off: the thump and what comes through them, below
-        // and above 500 Hz (applied), what comes through them (eased), and the filter between the two.
-        float appliedThump[ 2 ] = {}, wallSend[ 2 ] = {}, thumpLow = 0.0f;
+        float wallSend[ 3 ] = {};          // what comes through the walls and rings in your room, per band (eased)
         float wallAmp[ 2 ][ 3 ] = {};      // the same for the walls between: the next room's ringing, and a step's thump
         bool awaitPath = false;       // started behind something: waits for the occlusion thread's first result
         bool awaitProp = false;       // started in another room: waits for its first travel through the rooms
         int awaitBlocks = 0;
         float wayLowDb = 0.0f, wayHighDb = 0.0f;   // the last block's: they go along with the gain
         Shelf wayLow[ 2 ], wayHigh[ 2 ];   // its tone (Steam Audio's EQ bands sit at 800 Hz and 8 kHz, ours between 400 / 2500 / 10000 Hz)
-        float appliedOwnSend = -1.0f; // to your room's reverb
-        float appliedNearSend = 0.0f; // to the next room's reverb
-        int nearRegion = -1;          // that room
+        SendTone ownSend;             // to your room's reverb
+        SendTone nearSend;            // to the next room's reverb
+        int ownBus = -1, nearBus = -1;   // the reverbs those two go to (RegionAcoustic::bus)
         // Round 11, stage 4: one coherent direction per sound. The dry sound (line of sight,
         // through the wall, the bend, every way) is rendered once from one eased world-space
         // direction instead of a separate straight and way render.
@@ -180,6 +194,7 @@ namespace pbs
         IPLBinauralEffect binaural = nullptr;
         IPLAudioBuffer mono{}, out{};
         std::vector<float> wetL, wetR;
+        EarsAlike ears;               // your own room, all round you: your two ears' bass (filters.h)
     };
 
     struct Engine::Device
@@ -456,6 +471,7 @@ namespace pbs
         m_occlusion->Start();
         m_send.assign( size_t( config.frameSize ), 0.0f );
         m_farSend.assign( size_t( config.frameSize ), 0.0f );
+        m_sendTone.assign( size_t( config.frameSize ), 0.0f );
         for ( auto& b : m_spotSend ) b.assign( size_t( config.frameSize ), 0.0f );
         {
             // Reverb is optional: without it PBS still plays (direct sound only).
@@ -1116,6 +1132,13 @@ namespace pbs
         PushCommand( c );
     }
 
+    float Engine::RoomRingDbForTest( int region ) const
+    {
+        for ( int k = 0; m_roomBuses && m_regions && region >= 0 && region < m_regionCount && k < kRoomBuses; k++ )
+            if ( m_roomBuses[ size_t( k ) ].region == m_regions[ region ].bus ) return 10.0f * std::log10( std::max( 1e-20f, m_roomBuses[ size_t( k ) ].reverb.Energy() ) );
+        return -200.0f;
+    }
+
     void Engine::SpoilVoiceForTest( VoiceHandle voice )
     {
         if ( !m_initialised || voice == kNoVoice ) return;
@@ -1251,7 +1274,7 @@ namespace pbs
                 v.awaitBlocks = 0;
                 v.wayAmp[ 0 ] = v.wayAmp[ 1 ] = v.wayAmp[ 2 ] = 0.0f;
                 for ( auto& kind : v.wallAmp ) for ( float& a : kind ) a = 0.0f;
-                v.appliedThump[ 0 ] = v.appliedThump[ 1 ] = v.wallSend[ 0 ] = v.wallSend[ 1 ] = v.thumpLow = 0.0f;
+                v.wallSend[ 0 ] = v.wallSend[ 1 ] = v.wallSend[ 2 ] = 0.0f;
                 for ( Shelf& f : v.wayLow ) f.Reset();
                 for ( Shelf& f : v.wayHigh ) f.Reset();
                 v.mediumLogHz = 0.0f;
@@ -1260,9 +1283,9 @@ namespace pbs
                 v.dirWorld = Vec3{};
                 v.primEntry = -1;
                 v.primChallengeMs = 0.0f;
-                v.appliedOwnSend = -1.0f;
-                v.appliedNearSend = 0.0f;
-                v.nearRegion = -1;
+                v.ownSend.Start( -1.0f );
+                v.nearSend.Start( 0.0f );
+                v.ownBus = v.nearBus = -1;
                 v.early.Start();
                 v.earlyUsed = false;
                 v.earlyTail = 0;
@@ -1388,6 +1411,8 @@ namespace pbs
                 if ( c.slot >= m_voices.size() ) break;
                 Voice& v = *m_voices[ c.slot ];
                 if ( v.active && v.generation == c.generation ) v.volume = std::numeric_limits<float>::quiet_NaN();
+                // ... and what a bad sample may have left in the room reverbs' last filter.
+                for ( int k = 0; m_roomBuses && k < kRoomBuses; k++ ) m_roomBuses[ size_t( k ) ].ears.l = std::numeric_limits<float>::quiet_NaN();
                 break;
             }
             case CommandType::SoundMap:
@@ -1406,6 +1431,7 @@ namespace pbs
                         if ( b.region < 0 || b.reverb.Silent() || ( pass == 0 ) != ( b.region == m_blockRegion ) ) continue;
                         RoomBus& ret = m_roomBuses[ size_t( kRoomBuses + moved ) ];
                         std::swap( ret.reverb, b.reverb );
+                        ret.ears = b.ears;
                         ret.region = b.region;
                         ret.from = b.from;
                         ret.area = b.area;
@@ -1715,6 +1741,7 @@ namespace pbs
         {
             RoomBus& b = m_roomBuses[ size_t( k ) ];
             b.reverb.Reset();
+            b.ears.Reset();
             if ( b.binaural ) iplBinauralEffectReset( b.binaural );
             // Where it is heard from follows its sends' energy, which may be NaN too.
             b.fromAcc = Vec3{};
@@ -1726,7 +1753,15 @@ namespace pbs
             if ( !std::isfinite( b.retireGain ) ) b.retireGain = 0.0f;
         }
         m_earlyBus.Reset();
-        for ( auto& v : m_voices ) v->early.Start();
+        for ( auto& v : m_voices )
+        {
+            v->early.Start();
+            // Their sends' filters too: a NaN there would come back into the reverb with every block.
+            v->ownSend.Start( -1.0f );
+            v->nearSend.Start( 0.0f );
+            for ( float& a : v->wallSend ) if ( !std::isfinite( a ) ) a = 0.0f;
+            for ( auto& kind : v->wallAmp ) for ( float& a : kind ) if ( !std::isfinite( a ) ) a = 0.0f;
+        }
         m_ringShelfState[ 0 ] = m_ringShelfState[ 1 ] = 0.0f;
         for ( float& w : m_windState ) w = 0.0f;
         for ( auto& m : m_meter )
@@ -2075,17 +2110,23 @@ namespace pbs
         float reverbHeard = 0.0f;   // its share of your room's reverb, the volume left out
         if ( roomSends && !( flags & SOUND_DRYMIX ) )
         {
-            float ownEnergy = 0.0f, nearEnergy = 0.0f;
+            float ownEnergy = 0.0f, near3[ 3 ] = { 0.0f, 0.0f, 0.0f };
             int nearRegion = -1;
             float travel = metres;
+            // Your room as this sound's travel has it. For a moment after you walk through a door that is
+            // still the room you left (the worker finds your room first, then each sound's way to it):
+            // the old room's send must not go into the new one, where it can be 30 dB too loud.
+            const int ownBus = m_blockRegion >= 0 && hasProp && v.prop.listenerRegion >= 0 && v.prop.listenerRegion < m_regionCount ? m_regions[ v.prop.listenerRegion ].bus : m_blockRegion;
             if ( hasProp )
             {
                 ownEnergy = v.prop.reverberant[ 1 ];
-                if ( v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion )
+                if ( v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != ownBus )
                 {
                     nearRegion = v.prop.neighborRegion;
                     // Heard through the opening: a shut door there lets through only its share.
-                    nearEnergy = v.prop.neighborReverberant[ 1 ] * v.prop.entryPasses[ 1 ];
+                    const float* room = m_regions[ nearRegion ].reverberant;
+                    for ( int b = 0; b < 3; b++ )
+                        near3[ b ] = std::sqrt( std::max( 0.0f, v.prop.neighborReverberant[ b ] * v.prop.entryPasses[ b ] * room[ 1 ] / std::max( 1e-6f, room[ b ] ) ) );
                 }
                 if ( v.prop.wayCount > 0 ) travel = std::max( travel, UnitsToMetres( v.prop.ways[ 0 ].length ) );
             }
@@ -2093,67 +2134,89 @@ namespace pbs
             {
                 ownEnergy = m_regions[ m_blockRegion ].reverberant[ 1 ];   // not in the map (inside a prop?): as if in your room
             }
+            // A send goes on in the reverb it is in, also when that was your room and is now the next one
+            // (or a hallway whose other door is the stronger now); in another reverb it fades in.
+            const int nearBusId = nearRegion >= 0 ? m_regions[ nearRegion ].bus : -1;
+            if ( ownBus != v.ownBus || nearBusId != v.nearBus )
+            {
+                if ( v.ownSend.gain >= 0.0f )
+                {
+                    const Voice::SendTone before[ 2 ] = { v.ownSend, v.nearSend };
+                    const int was[ 2 ] = { v.ownBus, v.nearBus };
+                    auto carry = [ & ]( Voice::SendTone& t, int bus )
+                    {
+                        for ( int k = 0; k < 2; k++ )
+                            if ( bus >= 0 && was[ k ] == bus ) { t = before[ k ]; return; }
+                        t.Start( 0.0f );
+                    };
+                    carry( v.ownSend, ownBus );
+                    carry( v.nearSend, nearBusId );
+                }
+                v.ownBus = ownBus;
+                v.nearBus = nearBusId;
+            }
             const float medium = mediumGain * ( m_listenerInWater ? 0.15f : 1.0f );
             const float sendGain = std::max( 0.0f, v.params.reverbSend ) * medium * DistanceFade( travel, v.params.level, m_settings.distance );
             const float base = v.volume * v.fadeGain * sendGain;
-            reverbHeard = std::sqrt( std::max( 0.0f, ownEnergy ) ) * sendGain * m_roomLevel;
-            auto sendTo = [ & ]( RoomBus* bus, float amp, float& applied )
+            // What rings in a room, per band (beta14, review 3's N8). The room's reverb already gives
+            // each band its share of the room (a flat send comes out with the bass its long bass
+            // ring has), so a sound that got in with less treble than one made in there would have is
+            // sent by the difference: sqrt( e[ b ] * room[ 1 ] / room[ b ] ).
+            auto sendTo = [ & ]( RoomBus* bus, const float ( &amp )[ 3 ], Voice::SendTone& t )
             {
-                const float start = applied < 0.0f ? amp : applied;
-                applied = amp;
-                if ( !bus || ( start < 1e-6f && amp < 1e-6f ) ) return;
-                const float step = ( amp - start ) / float( block );
+                const float peak = std::isfinite( amp[ 0 ] + amp[ 1 ] + amp[ 2 ] ) ? std::max( { amp[ 0 ], amp[ 1 ], amp[ 2 ] } ) : 0.0f, low = std::min( { amp[ 0 ], amp[ 1 ], amp[ 2 ] } );
+                ThreeBand tone{ amp[ 1 ], 0.0f, 0.0f };
+                if ( peak < 1e-6f ) tone = { 0.0f, t.lowDb, t.highDb };   // it fades out in the tone it has
+                else if ( low < peak * 0.98f ) tone = DesignThreeBand( amp, m_config.sampleRate );
+                const float start = t.gain < 0.0f ? tone.gain : t.gain;
+                if ( t.gain < 0.0f ) { t.lowDb = tone.lowDb; t.highDb = tone.highDb; }
+                const float lowFrom = t.lowDb, highFrom = t.highDb;
+                t.gain = tone.gain;
+                t.lowDb = tone.lowDb;
+                t.highDb = tone.highDb;
+                if ( !bus || ( start < 1e-6f && tone.gain < 1e-6f ) ) return;
+                const float step = ( tone.gain - start ) / float( block );
+                float* x = m_sendTone.data();
+                for ( int i = 0; i < block; i++ ) x[ i ] = in[ i ] * ( start + step * float( i + 1 ) );
+                if ( std::fabs( lowFrom ) + std::fabs( tone.lowDb ) > 0.01f )
+                    for ( Shelf& f : t.low ) f.Process( x, block, Shelf::Coefficient( 1000.0f, m_config.sampleRate ), lowFrom, tone.lowDb, false );
+                if ( std::fabs( highFrom ) + std::fabs( tone.highDb ) > 0.01f )
+                    for ( Shelf& f : t.high ) f.Process( x, block, Shelf::Coefficient( 5000.0f, m_config.sampleRate ), highFrom, tone.highDb, true );
                 float* send = bus->send.data();
-                for ( int i = 0; i < block; i++ ) send[ i ] += in[ i ] * ( start + step * float( i + 1 ) );
+                for ( int i = 0; i < block; i++ ) send[ i ] += x[ i ];
                 bus->fed = true;
-                bus->asked += amp * amp;
+                if ( peak > 0.0f ) bus->asked += ( amp[ 0 ] * amp[ 0 ] + amp[ 1 ] * amp[ 1 ] + amp[ 2 ] * amp[ 2 ] ) / 3.0f;
             };
-            sendTo( RoomBusFor( m_blockRegion, 0.0f ), std::sqrt( std::max( 0.0f, ownEnergy ) ) * base, v.appliedOwnSend );
-            // A step's thump out of the ceiling (plan P3) rings in your room as well: its bass only, as
-            // loud as a sound of that strength in here would.
-            float thump[ 2 ] = { m_blockRegion >= 0 && m_blockRegion < m_regionCount ? v.wallAmp[ 1 ][ 0 ] * std::sqrt( std::max( 0.0f, m_regions[ m_blockRegion ].reverberant[ 0 ] ) ) * base : 0.0f, 0.0f };
-            // And what the walls let through of the next room's ringing builds up in yours (beta14,
-            // acoustics/wall_sound.h). reverberant is 16 pi / A of your room, so its share is that over 16 pi.
+            // Your room: the sound itself; a step's thump out of the ceiling, which rings in here as a
+            // sound of that strength in here would (plan P3); and what the walls let through of the
+            // next room's ringing, which builds up in yours (beta14, acoustics/wall_sound.h).
             {
-                const soundmap::WallSound& wall = v.prop.wall;
-                const bool heard = hasProp && wall.heard && m_blockRegion >= 0 && v.prop.sourceRegion != v.prop.listenerRegion && !( flags & SOUND_OMNI );
-                const float ease = 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
-                for ( int k = 0; k < 2; k++ )
+                float own[ 3 ] = { 0.0f, 0.0f, 0.0f };
+                if ( ownBus >= 0 && ownBus < m_regionCount )
                 {
-                    const float e = heard ? v.prop.sourceRoomReverberant[ k ] * wall.leak[ k ] * m_regions[ m_blockRegion ].reverberant[ k ] / 50.265482f : 0.0f;
-                    const float target = std::max( 0.0f, m_settings.wallSound ) * std::sqrt( std::max( 0.0f, e ) );
-                    v.wallSend[ k ] += ( target - v.wallSend[ k ] ) * ( v.appliedGain < 0.0f ? 1.0f : ease );
-                    const float send = v.wallSend[ k ] * base;
-                    thump[ k ] = std::sqrt( thump[ k ] * thump[ k ] + send * send );
-                }
-                reverbHeard = std::sqrt( reverbHeard * reverbHeard + v.wallSend[ 1 ] * v.wallSend[ 1 ] * sendGain * sendGain * m_roomLevel * m_roomLevel );
-            }
-            if ( std::max( { thump[ 0 ], thump[ 1 ], v.appliedThump[ 0 ], v.appliedThump[ 1 ] } ) > 1e-6f )
-            {
-                if ( RoomBus* bus = RoomBusFor( m_blockRegion, 0.0f ) )
-                {
-                    const float a = Shelf::Coefficient( 500.0f, m_config.sampleRate );
-                    const float rise[ 2 ] = { ( thump[ 0 ] - v.appliedThump[ 0 ] ) / float( block ), ( thump[ 1 ] - v.appliedThump[ 1 ] ) / float( block ) };
-                    for ( int i = 0; i < block; i++ )
+                    const float* room = m_regions[ ownBus ].reverberant;
+                    const soundmap::WallSound& wall = v.prop.wall;
+                    const bool heard = hasProp && wall.heard && v.prop.sourceRegion != v.prop.listenerRegion && !( flags & SOUND_OMNI );
+                    const float ease = v.appliedGain < 0.0f ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
+                    for ( int b = 0; b < 3; b++ )
                     {
-                        v.thumpLow += ( in[ i ] - v.thumpLow ) * a;
-                        bus->send[ size_t( i ) ] += v.thumpLow * ( v.appliedThump[ 0 ] + rise[ 0 ] * float( i + 1 ) ) + ( in[ i ] - v.thumpLow ) * ( v.appliedThump[ 1 ] + rise[ 1 ] * float( i + 1 ) );
+                        const float straight = hasProp ? v.prop.reverberant[ b ] * room[ 1 ] / std::max( 1e-6f, room[ b ] ) : ownEnergy;
+                        // (reverberant is 16 pi / A of your room, so a leak's share of it is that over 16 pi.)
+                        const float through = heard ? v.prop.sourceRoomReverberant[ b ] * wall.leak[ b ] * room[ 1 ] / 50.265482f : 0.0f;
+                        v.wallSend[ b ] += ( std::max( 0.0f, m_settings.wallSound ) * std::sqrt( std::max( 0.0f, through ) ) - v.wallSend[ b ] ) * ease;
+                        const float thump = v.wallAmp[ 1 ][ b ] * v.wallAmp[ 1 ][ b ] * room[ 1 ];
+                        own[ b ] = std::sqrt( std::max( 0.0f, straight ) + thump + v.wallSend[ b ] * v.wallSend[ b ] ) * base;
                     }
-                    bus->fed = true;
-                    bus->asked += thump[ 0 ] * thump[ 0 ] + thump[ 1 ] * thump[ 1 ];
                 }
-                v.appliedThump[ 0 ] = thump[ 0 ];
-                v.appliedThump[ 1 ] = thump[ 1 ];
+                else v.wallSend[ 0 ] = v.wallSend[ 1 ] = v.wallSend[ 2 ] = 0.0f;
+                sendTo( RoomBusFor( ownBus, 0.0f ), own, v.ownSend );
+                reverbHeard = std::sqrt( std::max( 0.0f, ownEnergy ) + v.wallSend[ 1 ] * v.wallSend[ 1 ] ) * sendGain * m_roomLevel;
             }
-            if ( nearRegion != v.nearRegion )
-            {
-                v.nearRegion = nearRegion;
-                v.appliedNearSend = 0.0f;   // another room: fade in
-            }
-            const float nearAmp = std::sqrt( std::max( 0.0f, nearEnergy ) ) * base * kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
-            RoomBus* nearBus = nearRegion >= 0 && ( nearAmp > 1e-5f || v.appliedNearSend > 1e-5f ) ? RoomBusFor( nearRegion, nearAmp ) : nullptr;
-            if ( nearBus ) sendTo( nearBus, nearAmp, v.appliedNearSend );
-            else v.appliedNearSend = 0.0f;   // fades in when it gets one
+            for ( float& a : near3 ) a *= base * kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
+            const float nearAmp = std::sqrt( ( near3[ 0 ] * near3[ 0 ] + near3[ 1 ] * near3[ 1 ] + near3[ 2 ] * near3[ 2 ] ) / 3.0f );
+            RoomBus* nearBus = nearRegion >= 0 && ( nearAmp > 1e-5f || v.nearSend.gain > 1e-5f ) ? RoomBusFor( nearRegion, nearAmp ) : nullptr;
+            if ( nearBus ) sendTo( nearBus, near3, v.nearSend );
+            else v.nearSend.Start( 0.0f );   // fades in when it gets one
             if ( nearBus && nearAmp > 1e-9f )
             {
                 // Where this voice's share comes in (round 11): its opening, crossed over to the room
@@ -2723,6 +2786,7 @@ namespace pbs
             if ( ret )
             {
                 std::swap( ret->reverb, pick->reverb );
+                ret->ears = pick->ears;
                 ret->region = pick->region;
                 ret->from = pick->from;
                 ret->area = pick->area;
@@ -2736,6 +2800,7 @@ namespace pbs
         }
         const RegionAcoustic& r = m_regions[ region ];
         pick->reverb.Configure( r.reverbTime, r.meanFreePath, uint32_t( region ) );
+        pick->ears.Reset();
         pick->region = region;
         pick->idle = 0;
         pick->fed = false;
@@ -2824,11 +2889,14 @@ namespace pbs
             b.own = ownEnd;
             if ( ownStart > 1e-4f || ownEnd > 1e-4f )
             {
+                const float ears = EarsAlike::Coefficient( m_config.sampleRate );
                 for ( int i = 0; i < block; i++ )
                 {
                     const float g = ownStart + ownStep * float( i + 1 );
-                    left[ i ] += b.wetL[ size_t( i ) ] * g;
-                    right[ i ] += b.wetR[ size_t( i ) ] * g;
+                    float l = b.wetL[ size_t( i ) ], r = b.wetR[ size_t( i ) ];
+                    b.ears.Process( l, r, ears );
+                    left[ i ] += l * g;
+                    right[ i ] += r * g;
                 }
             }
             if ( !b.hasFrom || ( ownStart > 0.9999f && ownEnd > 0.9999f ) ) continue;

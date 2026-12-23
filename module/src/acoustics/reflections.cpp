@@ -156,10 +156,12 @@ namespace pbs
         // Far echo: without it the reverb still works.
         m_farReady = m_farEcho.Init( m_context, m_hrtf, sampleRate, frameSize );
 
-        // The late tail's FDN: lines for a mid-sized room; its times follow the room (Retune).
+        // The late tail's FDN: long lines, enough of them for a hall that rings 8 s (lines for a mid-sized
+        // room rang like metal in one); its times follow the room (Retune). In a small room it never
+        // matters: that is silent when this takes over.
         const float lateStart[ 3 ] = { 1.0f, 1.0f, 1.0f };
         m_late.Init( sampleRate );
-        m_late.Configure( lateStart, 8.0f, 3u );
+        m_late.Configure( lateStart, 24.0f, 3u );
         m_lateIn.assign( size_t( frameSize ), 0.0f );
         for ( int b = 0; b < 3; b++ ) m_lateApplied[ b ] = 1.0f;
         m_lateFeedApplied = 0.0f;
@@ -964,7 +966,7 @@ namespace pbs
                 const float step = ( feed - m_lateFeedApplied ) / float( m_frameSize );
                 for ( int i = 0; i < m_frameSize; i++ ) m_lateIn[ size_t( i ) ] = m_ambi.data[ 0 ][ i ] * ( m_lateFeedApplied + step * float( i + 1 ) );
                 m_lateFeedApplied = feed;
-                m_late.Process( m_lateIn.data(), m_out.data[ 0 ], m_out.data[ 1 ], m_frameSize );
+                m_late.Process( m_lateIn.data(), m_out.data[ 0 ], m_out.data[ 1 ], m_frameSize, true );
             }
         }
         // Far echo, with the reverb (and its level).

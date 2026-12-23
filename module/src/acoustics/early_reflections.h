@@ -55,13 +55,13 @@ namespace pbs
             int missed = 0;           // searches since it was last found
         };
 
-        // One bounce: the plane that mirrors the sound, and what it keeps of it (amplitude, middle
-        // tones and treble).
+        // One bounce: the plane that mirrors the sound, and what it keeps of it (amplitude, per band:
+        // a carpet keeps the bass and takes the rest).
         struct Path
         {
             Vec3 normal;
             float dist = 0.0f;
-            float mid = 0.0f, high = 0.0f;
+            float low = 0.0f, mid = 0.0f, high = 0.0f;
         };
         struct Paths
         {
@@ -150,9 +150,9 @@ namespace pbs
             float dist = 0.0f;
             float delay = -1.0f;                        // samples, eased (< 0: not started)
             float gain = 0.0f;                          // at the end of the last block
-            float mid = 0.0f, high = 0.0f;
+            float low = 0.0f, mid = 0.0f, high = 0.0f;
             float shares[ EarlyBus::kDirections ] = {}; // of the directions, eased (a step while you run past a wall buzzes)
-            Shelf treble;
+            Shelf treble, bass;
         };
         static constexpr int kTaps = early::kMaxPaths + 4;   // some for those fading out
 
