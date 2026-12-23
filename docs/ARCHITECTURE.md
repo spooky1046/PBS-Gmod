@@ -239,7 +239,8 @@ counts, and less within 1 m of its nearer end; a sound keeps that from pass to p
 least once however the corners share it: two close together would cost nothing. The map's
 own small props (`ConvexSolid::thing`) count as cars and crates (`ThingLossDb`), the less the more of a
 building stands there too. In one room there is always a way round: when none was found (`StandIn`) it costs
-23 / 30 / 40 dB, as a leg of a way between rooms does. `Way::outdoor` and
+what one round a building does and goes 25 m further than the straight line (indoors 23 / 30 / 40 dB, as a leg
+of a way between rooms does, and 10 m). Not behind what players or props close off: there may be none. `Way::outdoor` and
 `DirectPath::bendOut` keep the outdoor part apart, as its limit and the sound's level go over all of it.
 
 **Steps on the floor above** (`ContactLossDb`): by the floor's weight a square metre. If the wall below

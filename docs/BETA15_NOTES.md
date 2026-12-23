@@ -33,4 +33,13 @@ indoors.
 
 ## Tested
 
-TESTED
+- **Without the game:** all 724 checks pass, most of the new ones on small test worlds. On four real maps,
+  walking past what hides a sound changes it by more than 6 dB in 29 of 8,900 steps of 10 cm; with
+  beta14's rules in 41.
+- **In the game, on gm_construct:** behind a building steps get 16 to 20 dB quieter and guns 8 to 10; far
+  guns 7 dB quieter at 30 m and 12 at 90 m; a gun pointing away 10 dB quieter with the same echo; no jump
+  over 1.5 dB while walking. With 48 sounds at once PBS's background work takes 2.2 ms a pass
+  (2.1 before), forty times a second and beside the game.
+- **By reviewers:** three read all of it in two rounds. They found no crash; what they did find is fixed.
+- **Not checked yet:** frames per second in a busy fight, and how it sounds to a person. That last one is
+  yours.

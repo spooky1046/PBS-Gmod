@@ -72,8 +72,12 @@ known. Anything else is new.
 
 Run both programs with no arguments for the full suites. Each prints `N checks, M failed` and
 returns 0 only when nothing failed. In December 2026 (beta15): `pbs_tests` 223 checks,
-`pbs_soundmap_tests` 495 checks. One after the other they take about six minutes;
+`pbs_soundmap_tests` 501 checks. One after the other they take about six minutes;
 `powershell -File tools/run-tests.ps1` runs them side by side in under a minute.
+
+A new sound map test has to be listed in `kTests` (end of `module/tests/soundmap_tests.cpp`): a mode such
+as `outside` calls its tests itself, so it can pass there and still be missing from the full run. The
+number of checks tells.
 
 ```powershell
 module/build/RelWithDebInfo/pbs_tests.exe [outDir]     # outDir: where its WAV files go

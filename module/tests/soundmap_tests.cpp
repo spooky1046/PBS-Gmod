@@ -3152,6 +3152,7 @@ int main( int argc, char** argv )
         { "SteadyRoundCorners", [] { cornertests::TestSteadyRoundCorners(); } },
         { "Buildings", [] { cornertests::TestBehindBuildings(); cornertests::TestTreesAndCars(); cornertests::TestThroughTheDoor(); } },
         { "OnTheShelter", [] { cornertests::TestOnTheShelter(); } },
+        { "ThinThings", [] { cornertests::TestThinThingsTogether(); cornertests::TestNoWayRound(); cornertests::TestJointInTheOpen(); } },
         { "RealWalls", [] { blocktests::TestRealWalls(); blocktests::TestStepsUpstairs(); } },
         { "NextDoor", [] { blocktests::TestNextDoorInEngine(); } },
         { "FarGuns", [] { fartests::TestFarGuns(); fartests::TestShare(); } },

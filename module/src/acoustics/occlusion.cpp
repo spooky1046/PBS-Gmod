@@ -14,6 +14,16 @@ namespace pbs
     {
         constexpr int kMaxSamples = 64;
         constexpr float kProbeOffsetUnits = 8.0f;   // sound probes start this far towards the listener
+        // Whether a line going along d goes into the ground at this triangle, or comes out of it.
+        bool EntersTerrain( const geo::World& w, int tri, Vec3 d )
+        {
+            const auto& idx = w.terrain.triangles[ size_t( tri ) ];
+            const Vec3 p0 = w.terrain.vertices[ size_t( idx[ 0 ] ) ], p1 = w.terrain.vertices[ size_t( idx[ 1 ] ) ], p2 = w.terrain.vertices[ size_t( idx[ 2 ] ) ];
+            const Vec3 e1 = p1 - p0, e2 = p2 - p0;
+            const Vec3 n{ e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
+            return Dot( n, d ) < 0.0f;
+        }
+
         constexpr float kNoWayDb[ 3 ] = { 23.0f, 30.0f, 40.0f };   // what the way round costs when none was found
         constexpr float kEndSlack = 0.999f;         // hits at the very end of a ray don't count
 
@@ -223,20 +233,25 @@ namespace pbs
             if ( solid.kind != geo::SolidKind::Block || t0 >= kEndSlack ) return;
             if ( solid.thing ) things = true; else out.push_back( { t0, t1 } );
         } );
-        // (A hill is its surface alone: from where the line goes in to where it last comes out.)
-        float in = 2.0f, last = -1.0f;
-        s.world->TraceTerrain( a, b, [ & ]( int, float t ) { if ( t < kEndSlack ) { in = std::min( in, t ); last = std::max( last, t ); } } );
-        if ( last >= 0.0f ) out.push_back( { in, last } );
+        // Hills are their surface alone: each from where the line goes in to where it comes out.
+        std::vector<std::pair<float, bool>> ground;
+        s.world->TraceTerrain( a, b, [ & ]( int tri, float t ) { if ( t < kEndSlack ) ground.push_back( { t, EntersTerrain( *s.world, tri, b - a ) } ); } );
+        std::sort( ground.begin(), ground.end() );
+        float in = -1.0f;
+        for ( const auto& [ t, enters ] : ground )
+            if ( enters ) { if ( in < 0.0f ) in = t; }
+            else { out.push_back( { std::max( 0.0f, in ), t } ); in = -1.0f; }
+        if ( in >= 0.0f ) out.push_back( { in, 1.0f } );
         EachCrossed( s, a, b, [ & ]( const Object& o, const geo::ModelGeometry& g )
         {
             const Vec3 la = o.transform.ApplyInverse( a ), lb = o.transform.ApplyInverse( b );
-            float t0, t1;
-            for ( const geo::ConvexSolid& solid : g.solids )
+            g.bvh.Query( la, lb, [ & ]( int i )
             {
-                if ( solid.kind != geo::SolidKind::Block || !geo::ClipSegment( solid, la, lb, t0, t1 ) || t0 >= kEndSlack ) continue;
-                if ( o.thing ) { things = true; return; }
-                out.push_back( { t0, t1 } );
-            }
+                float t0, t1;
+                const geo::ConvexSolid& solid = g.solids[ size_t( i ) ];
+                if ( solid.kind != geo::SolidKind::Block || !geo::ClipSegment( solid, la, lb, t0, t1 ) || t0 >= kEndSlack ) return;
+                if ( o.thing ) things = true; else out.push_back( { t0, t1 } );
+            } );
         } );
         // Less than 0.3 m apart: one obstacle.
         std::sort( out.begin(), out.end() );
@@ -256,16 +271,18 @@ namespace pbs
         if ( length < 1.0f ) return 0.0f;
         const Vec3 side = flat > 1.0f ? Vec3{ -d.y / flat, d.x / flat, 0.0f } : Vec3{ 1.0f, 0.0f, 0.0f };
         const Vec3 up = Vec3{ -d.z * side.y, d.z * side.x, d.x * side.y - d.y * side.x } * ( 1.0f / length );
-        // Each obstacle by itself, from 1 m before it to 1 m behind it (two trunks one behind the other are
-        // two trunks, not a house), and the broadest counts. Beyond six on a line: the first six.
+        // Each obstacle by itself, from 4 m before it to 4 m behind it but no more than halfway to the next (two
+        // trunks one behind the other are two trunks, not a house), and the broadest counts. From closer by, the
+        // end of a fence at an angle would lie further along the line than either point, and hide them from
+        // each other however far to the side. Beyond sixteen on a line: the first sixteen.
         const float metre = 1.0f / ( length * kMetresPerUnit );
         float broadest = 0.0f;
         std::vector<std::pair<float, float>> own;
-        for ( size_t i = 0; i < blockers.size() && i < 6 && broadest < 1.0f; i++ )
+        for ( size_t i = 0; i < blockers.size() && i < 16 && broadest < 1.0f; i++ )
         {
             const auto [ in, out ] = blockers[ i ];
-            const float before = i > 0 ? blockers[ i - 1 ].second : 0.0f, after = i + 1 < blockers.size() ? blockers[ i + 1 ].first : 1.0f;
-            const Vec3 from = a + d * std::max( in - metre, 0.5f * ( before + in ) ), to = a + d * std::min( out + metre, 0.5f * ( out + after ) );
+            const float before = i > 0 ? 0.5f * ( blockers[ i - 1 ].second + in ) : 0.0f, after = i + 1 < blockers.size() ? 0.5f * ( out + blockers[ i + 1 ].first ) : 1.0f;
+            const Vec3 from = a + d * std::max( in - 4.0f * metre, before ), to = a + d * std::min( out + 4.0f * metre, after );
             const Vec3 middle = a + d * ( 0.5f * ( in + out ) );
             const auto open = [ & ]( Vec3 p, Vec3 q ) { Blockers( s, p, q, own ); return own.empty(); };   // (cars and crates aside)
             const auto past = [ & ]( Vec3 way, float metres )
@@ -273,6 +290,7 @@ namespace pbs
                 const Vec3 p = middle + way * ( metres / kMetresPerUnit );
                 return open( from, p ) && open( p, to );
             };
+            if ( past( side, 0.5f ) && past( side * -1.0f, 0.5f ) ) continue;   // a trunk, a post: 1 m at most
             // How far it goes that way, in metres, looking no further than `most`.
             const auto reach = [ & ]( Vec3 way, float most )
             {
@@ -925,11 +943,7 @@ namespace pbs
             const Vec3 d = b - a;
             w.TraceTerrain( a, b, [ & ]( int tri, float t )
             {
-                const auto& idx = w.terrain.triangles[ size_t( tri ) ];
-                const Vec3 p0 = w.terrain.vertices[ size_t( idx[ 0 ] ) ], p1 = w.terrain.vertices[ size_t( idx[ 1 ] ) ], p2 = w.terrain.vertices[ size_t( idx[ 2 ] ) ];
-                const Vec3 e1 = p1 - p0, e2 = p2 - p0;
-                const Vec3 n{ e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
-                hits.push_back( { t, Dot( n, d ) < 0.0f, materialOf( w.terrain.surfaces[ size_t( tri ) ] ) } );
+                hits.push_back( { t, EntersTerrain( w, tri, d ), materialOf( w.terrain.surfaces[ size_t( tri ) ] ) } );
             } );
             std::sort( hits.begin(), hits.end(), []( const Hit& x, const Hit& y ) { return x.t < y.t; } );
             float enter = -1.0f;
@@ -1011,13 +1025,25 @@ namespace pbs
     }
 
     // In one room there is always a way round, behind a hill as behind a wall. When none was found (stairs
-    // round three corners, a detour of more than 25 m), what BendLegs gives a way it can't work out.
+    // round three corners, a detour of more than kBendMaxDetour), it is taken for one just too long to find: out
+    // in the open what buildings take, indoors what BendLegs gives a way it can't work out and 10 m more to go.
+    // Only behind the map itself: what players or props close off may have none.
     void Occlusion::StandIn( const Snapshot& s, Vec3 listener, Vec3 source, DirectPath& r ) const
     {
         if ( !s.blocks || !s.soundMap || r.bent || r.occlusion >= 1.0f || !s.settings.thickness ) return;
         const int room = s.soundMap->RegionAt( listener );
-        if ( room < 0 || s.soundMap->RegionAt( source ) != room ) return;
-        for ( int k = 0; k < 3; k++ ) r.transmission[ k ] = std::max( r.transmission[ k ], std::pow( 10.0f, -kNoWayDb[ k ] / 20.0f ) );
+        if ( room < 0 || s.soundMap->RegionAt( source ) != room || !s.world->Blocked( listener, source, kEndSlack ) ) return;
+        const float beyond = s.outdoors && size_t( room ) < s.outdoors->size() ? s.settings.farCorners * ( *s.outdoors )[ size_t( room ) ] : 0.0f;
+        const float share = soundmap::OutdoorShare( s.level );
+        for ( int k = 0; k < 3; k++ )
+        {
+            r.bendIn[ k ] = ( 1.0f - beyond ) * kNoWayDb[ k ];
+            r.bendOut[ k ] = beyond * soundmap::kOutdoorWayDb[ k ];
+            r.bend[ k ] = std::pow( 10.0f, -( r.bendIn[ k ] + share * r.bendOut[ k ] ) / 20.0f );
+        }
+        r.bendLength = Length( source - listener ) + ( 0.4f + 0.6f * beyond ) * kBendMaxDetour;
+        r.bendFrom = source;
+        r.bent = true;
     }
 
     void Occlusion::Fan( const Snapshot& s, Vec3 origin, int azimuths, bool elevations, std::vector<Vec3>& out ) const
@@ -1441,8 +1467,11 @@ namespace pbs
         // A single new corner between the listener and the first held corner.
         DirectPath sub = r;
         std::vector<Vec3> subCorners;
-        // (Not the sound's own line: how broad what hides it is stays as it is.)
-        Width* const width = std::exchange( s.width, nullptr );
+        // (Not the sound's own line: how broad what hides it is stays as it is. Only the corner counts here, so
+        // it needn't be measured.)
+        Width none;
+        none.value = 0.0f;
+        Width* const width = std::exchange( s.width, &none );
         Bend( s, listener, held[ 0 ], near, sub, &subCorners );
         s.width = width;
         if ( !sub.bent || subCorners.size() != 1 ) return false;

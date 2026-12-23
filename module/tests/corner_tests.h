@@ -147,6 +147,36 @@ namespace cornertests
         const double a = Reaches( one.At( you, step ) ), b = Reaches( two.At( you, step ) ), c = Reaches( wall.At( you, step ) ), d = Reaches( house.At( you, step ) );
         Check( a > -3.0 && b > -4.0 && c > -4.0 && d < -15.0, Fmt( "steps 14 m off: behind a trunk %.1f dB, behind two in a row %.1f, behind one against a house's wall %.1f (behind a house %.1f)", a, b, c, d ) );
 
+        // A fence 2 m long at 45 degrees (a row of small posts), a house behind seven posts, two mounds 0.8 m broad.
+        Yard fence( { seed }, []( Scene& s ) { for ( int i = 0; i < 9; i++ ) { const float at = -28.0f + 7.0f * float( i ); s.Add( { 276 + at, at - 4, 0 }, { 284 + at, at + 4, 200 } ); s.world->solids.back().brush = 7; } } );
+        Yard posts( { seed }, []( Scene& s ) { for ( int i = 0; i < 7; i++ ) s.Add( { 40.0f + 30.0f * float( i ), -3, 0 }, { 46.0f + 30.0f * float( i ), 3, 200 } ); s.Add( { 260, -200, 0 }, { 360, 200, 200 } ); } );
+        Yard mounds( { seed }, []( Scene& s )
+        {
+            std::vector<Vec3> mins, maxs;
+            for ( const float x : { 40.0f, 520.0f } )
+            {
+                s.world->terrain.AddPolygon( { { x - 20, -16, 0 }, { x, -16, 100 }, { x, 16, 100 }, { x - 20, 16, 0 } }, 0 );
+                s.world->terrain.AddPolygon( { { x, -16, 100 }, { x + 20, -16, 0 }, { x + 20, 16, 0 }, { x, 16, 100 } }, 0 );
+            }
+            for ( const auto& t : s.world->terrain.triangles )
+            {
+                Vec3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
+                for ( int k = 0; k < 3; k++ )
+                {
+                    const Vec3 v = s.world->terrain.vertices[ size_t( t[ size_t( k ) ] ) ];
+                    lo = { std::min( lo.x, v.x ), std::min( lo.y, v.y ), std::min( lo.z, v.z ) };
+                    hi = { std::max( hi.x, v.x ), std::max( hi.y, v.y ), std::max( hi.z, v.z ) };
+                }
+                mins.push_back( lo ); maxs.push_back( hi );
+            }
+            s.world->terrainBvh.Build( mins, maxs );
+        } );
+        if ( !fence.ok || !posts.ok || !mounds.ok ) { Check( false, "the other yards bake" ); return; }
+        const DirectPath hill = mounds.At( you, step );
+        Yard board( { seed }, []( Scene& s ) { s.Add( { 276, -31, 0 }, { 284, 31, 200 } ); s.world->solids.back().brush = 7; } );
+        const double square = Reaches( board.At( you, step ) ), e = Reaches( fence.At( you, step ) ), f = Reaches( posts.At( you, step ) ), g = Reaches( hill );
+        Check( board.ok && e > square - 3.5 && f < -15.0 && hill.occlusion < 0.5f && g > -4.0, Fmt( "behind a fence 2 m long at an angle %.1f dB (square on and as broad from here %.1f), behind seven posts and a house %.1f, behind two mounds %.1f", e, square, f, g ) );
+
         // The car of the test above, with and without a lamp post in line with it.
         const auto car = []( Scene& s ) { s.Add( { -90, -40, 0 }, { 90, 40, 60 } ); s.world->solids.back().thing = true; s.world->solids.back().brush = -1; };
         Yard alone( { { 0, -300, 64 } }, car );
@@ -183,10 +213,39 @@ namespace cornertests
                 for ( int x = 0; x < y.m->nx; x++ ) if ( y.m->VoxelRegion( x, at, z ) ) y.m->SetVoxelRegion( x, at, z, uint16_t( room + 1 ) );
         const DirectPath step = y.At( you, there ), gun = y.At( you, there, 140 );
         const bool same = y.m->RegionAt( you ) >= 0 && y.m->RegionAt( you ) == y.m->RegionAt( there );
-        const double low = Db( step.transmission[ 0 ] ), mid = Db( step.transmission[ 1 ] ), high = Db( step.transmission[ 2 ] );
-        // 20 cm of concrete: 36 / 54 / 60 dB by itself, so what a way that can't be worked out costs is louder.
-        Check( same && Db( apart.transmission[ 1 ] ) < -45.0 && ( !step.bent && std::fabs( low + 23.0 ) < 0.6 && std::fabs( mid + 30.0 ) < 0.6 && std::fabs( high + 40.0 ) < 0.6 && Db( gun.transmission[ 1 ] ) > mid ),
-            Fmt( "%s: a step behind the wall %.1f / %.1f / %.1f dB, a gun %.1f", same ? "one room" : "two rooms", low, mid, high, Db( gun.transmission[ 1 ] ) ) );
+        const double low = Db( step.bend[ 0 ] ), mid = Db( step.bend[ 1 ] ), high = Db( step.bend[ 2 ] );
+        Check( same && !apart.bent && Db( apart.transmission[ 1 ] ) < -45.0 && Db( step.transmission[ 1 ] ) < -45.0 && step.bent && std::fabs( step.bendLength - 1120.0f ) < 1.0f && std::fabs( low + 18.0 ) < 0.1 && std::fabs( mid + 23.0 ) < 0.1 && std::fabs( high + 28.0 ) < 0.1 && std::fabs( Db( gun.bend[ 1 ] ) + 11.5 ) < 0.1,
+            Fmt( "%s: a step behind the wall %.1f / %.1f / %.1f dB, a gun %.1f", same ? "one room" : "two rooms", low, mid, high, Db( gun.bend[ 1 ] ) ) );
+        // Shut in by things players built there is no way round: nothing made up.
+        Yard box( { { 0, -500, 64 } }, []( Scene& ) {} );
+        if ( !box.ok ) { Check( false, "the empty yard bakes" ); return; }
+        const auto slab = [ & ]( int key, Vec3 lo, Vec3 hi )
+        {
+            std::vector<Vec3> hull;
+            for ( int c = 0; c < 6; c++ )
+            {
+                const int axis = c / 2, u = ( axis + 1 ) % 3, v = ( axis + 2 ) % 3;
+                const auto at = [ & ]( bool pu, bool pv )
+                {
+                    const float l[ 3 ] = { lo.x, lo.y, lo.z }, h[ 3 ] = { hi.x, hi.y, hi.z };
+                    float p[ 3 ];
+                    p[ axis ] = c % 2 ? h[ axis ] : l[ axis ]; p[ u ] = pu ? h[ u ] : l[ u ]; p[ v ] = pv ? h[ v ] : l[ v ];
+                    return Vec3{ p[ 0 ], p[ 1 ], p[ 2 ] };
+                };
+                const Vec3 q[ 4 ] = { at( false, false ), at( true, false ), at( true, true ), at( false, true ) };
+                for ( int k : { 0, 1, 2, 0, 2, 3 } ) hull.push_back( q[ c % 2 ? k : ( 4 - k ) % 4 ] );
+            }
+            const std::string name = "slab" + std::to_string( key );
+            box.o.SetShape( name, { hull }, 0 );
+            box.o.SetShapeObject( key, name, 0, geo::Transform::FromAngles( { 0, 0, 0 }, { 0, 0, 0 } ) );
+        };
+        slab( 1, { -80, -80, 1 }, { -72, 80, 120 } );
+        slab( 2, { 72, -80, 1 }, { 80, 80, 120 } );
+        slab( 3, { -80, -80, 1 }, { 80, -72, 120 } );
+        slab( 4, { -80, 72, 1 }, { 80, 80, 120 } );
+        slab( 5, { -80, -80, 112 }, { 80, 80, 120 } );
+        const DirectPath in = box.At( { 0, 0, 64 }, { 0, 400, 64 } );
+        Check( in.occlusion < 0.01f && !in.bent, Fmt( "shut in a bunker of props: no way round made up (%.0f %% in view)", 100.0 * in.occlusion ) );
     }
 
     // A joint the bake cut across a trench: a bend there comes in bit by bit.
