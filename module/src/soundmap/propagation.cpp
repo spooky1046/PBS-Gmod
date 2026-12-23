@@ -87,6 +87,14 @@ namespace pbs::soundmap
         }
         m_doorOpen.assign( map.doors.size(), 1.0f );
         BuildDucts();
+        m_exits.resize( n );
+        for ( size_t i = 0; i < map.portals.size(); i++ )
+        {
+            const Portal& p = map.portals[ i ];
+            if ( Internal( p ) || IsDuct( p.a ) || IsDuct( p.b ) ) continue;
+            for ( int side : { p.a, p.b } )
+                if ( const int of = map.regions[ size_t( side ) ].space; of >= 0 && size_t( of ) < n ) m_exits[ size_t( of ) ].push_back( int( i ) );
+        }
     }
 
     //
@@ -500,29 +508,42 @@ namespace pbs::soundmap
             const int sourceSpace = m_map.regions[ size_t( rs ) ].space;
             // Feet and grenades are on the ground, and mostly in a cube the bake counts as ground: the
             // line starts in the air next to it (review 5: over half of the lines were refused there).
-            Vec3 air = source;
-            for ( int k = 1; k <= 2 * std::max( 1, m_map.coarseScale ) && m_map.RegionAt( air, 0 ) < 0; k++ )
-                for ( float up : { 1.0f, -1.0f } )
-                {
-                    air = source + Vec3{ 0.0f, 0.0f, up * float( k ) * m_map.voxel };
-                    if ( m_map.RegionAt( air, 0 ) >= 0 ) break;
-                }
-            auto straightOut = [ & ]( const Portal& p, float ringing ) -> float
+            auto inAir = [ & ]( Vec3 at ) -> Vec3
             {
-                // The rectangle's solid angle over the sphere: up to a half, right in it.
+                Vec3 air = at;
+                for ( int k = 1; k <= 2 * std::max( 1, m_map.coarseScale ) && m_map.RegionAt( air, 0 ) < 0; k++ )
+                    for ( float up : { 1.0f, -1.0f } )
+                    {
+                        air = at + Vec3{ 0.0f, 0.0f, up * float( k ) * m_map.voxel };
+                        if ( m_map.RegionAt( air, 0 ) >= 0 ) break;
+                    }
+                return air;
+            };
+            const Vec3 air = inAir( source );
+            auto clear = [ & ]( Vec3 from, Vec3 at ) -> bool
+            {
+                if ( m_map.voxel <= 0.0f ) return false;
+                const Vec3 to = at - from;
+                const int steps = int( Length( to ) / m_map.voxel );
+                for ( int k = 1; k < steps; k++ )
+                    if ( m_map.RegionAt( from + to * ( float( k ) / float( steps ) ), 0 ) < 0 ) return false;
+                return true;
+            };
+            // The rectangle's solid angle over the sphere: up to a half, right in it.
+            auto shareOf = [ & ]( const Portal& p ) -> float
+            {
                 const Vec3 rel = source - p.center;
                 const float u = Dot( rel, p.axisU ), v = Dot( rel, p.axisV ), h = std::max( 1.0f, std::fabs( Dot( rel, p.normal ) ) );
                 const float w2 = 0.5f * std::max( 1.0f, p.width ), h2 = 0.5f * std::max( 1.0f, p.height );
                 const auto corner = [ h ]( float a, float b ) { return std::atan2( a * b, h * std::sqrt( a * a + b * b + h * h ) ); };
                 const float whole = ( corner( w2 - u, h2 - v ) + corner( w2 + u, h2 - v ) + corner( w2 - u, h2 + v ) + corner( w2 + u, h2 + v ) ) / ( 4.0f * kPi );
                 const float filled = std::min( 1.0f, p.area / ( 4.0f * w2 * h2 * kMetresPerUnit * kMetresPerUnit ) );   // (it isn't always a rectangle)
-                const float share = std::clamp( whole * filled, 0.0f, 0.5f );
-                if ( share < 0.1f * ringing || m_map.voxel <= 0.0f ) return 0.0f;   // (not worth a look)
-                const Vec3 to = p.center - air;
-                const int steps = int( Length( to ) / m_map.voxel );
-                for ( int k = 1; k < steps; k++ )
-                    if ( m_map.RegionAt( air + to * ( float( k ) / float( steps ) ), 0 ) < 0 ) return 0.0f;
-                return share;
+                return std::clamp( whole * filled, 0.0f, 0.5f );
+            };
+            auto straightOut = [ & ]( const Portal& p, float ringing ) -> float
+            {
+                const float share = shareOf( p );
+                return share >= 0.1f * ringing && clear( air, p.center ) ? share : 0.0f;   // (less: not worth a look)
             };
             while ( !queue.empty() )
             {
@@ -581,17 +602,95 @@ namespace pbs::soundmap
                 out.sourceRoomReverberant[ b ] = energy[ size_t( rs ) * 3 + size_t( b ) ];
             }
             out.reverberantEntry = rl == rs ? -1 : entry[ size_t( rl ) ];
+            auto comesBy = [ & ]( const Portal& p, int next )
+            {
+                out.neighborRegion = next;
+                out.entryCenter = p.center;
+                out.entryHalfWidth = std::max( 48.0f, 0.5f * p.width );
+                out.entryVia = p.center + p.normal * ( next == p.b ? out.entryHalfWidth : -out.entryHalfWidth );   // normal: a -> b
+                out.entryArea = p.area;
+                for ( int b = 0; b < 3; b++ ) out.entryPasses[ b ] = passes( p, b );
+            };
             if ( out.reverberantEntry >= 0 )
             {
                 const Portal& p = m_map.portals[ size_t( out.reverberantEntry ) ];
-                out.neighborRegion = p.a == rl ? p.b : p.a;
+                comesBy( p, p.a == rl ? p.b : p.a );
                 for ( int b = 0; b < 3; b++ )   // at the opening it is heard from (a duct's: past its loss)
                     out.neighborReverberant[ b ] = energy[ size_t( out.neighborRegion ) * 3 + size_t( b ) ] * along( out.neighborRegion, entry[ size_t( out.neighborRegion ) ], out.reverberantEntry, b );
-                out.entryCenter = p.center;
-                out.entryHalfWidth = std::max( 48.0f, 0.5f * p.width );
-                out.entryVia = p.center + p.normal * ( out.neighborRegion == p.b ? out.entryHalfWidth : -out.entryHalfWidth );   // normal: a -> b
-                out.entryArea = p.area;
-                for ( int b = 0; b < 3; b++ ) out.entryPasses[ b ] = passes( p, b );
+            }
+
+            // You both are in one room (or in stretches of one hallway): the room next to it that answers
+            // best (beta15, docs/BETA14_PLAN.md, F). What gets in there is what gets in for someone standing
+            // in it (above); it comes back out of the opening as RenderRoomBuses plays it.
+            const int mySpace = m_map.regions[ size_t( rl ) ].space;
+            const bool together = mySpace >= 0 && size_t( mySpace ) < m_exits.size() && mySpace == sourceSpace
+                && ( out.neighborRegion < 0 || m_map.regions[ size_t( out.neighborRegion ) ].space == mySpace );
+            if ( together )
+            {
+                constexpr float kFar = 30.0f / kMetresPerUnit;   // from you to the opening
+                constexpr float kLeast = -13.8f;                 // -60 dB: too faint to give it a reverb
+                // How fast a room's ring dies (its energy falls by e^-this in a second).
+                auto dies = [ & ]( int region )
+                {
+                    const Region& g = m_map.regions[ size_t( region ) ];
+                    return 13.8155f / std::max( 0.05f, g.reverbTime[ 1 ] * OutdoorRing( g ) );
+                };
+                const float ownDies = dies( rl ), under = std::log( std::max( 1e-20f, 0.1f * out.reverberant[ 1 ] ) );
+                // How loud it is when you hear it (the energy's logarithm): at once, unless your own room
+                // rings over it by more than 10 dB; then once that has died down so far. A room that doesn't
+                // ring longer than yours never comes out.
+                auto comesOut = [ & ]( float heard, int region ) -> float
+                {
+                    const float level = std::log( std::max( 1e-20f, heard ) );
+                    if ( level >= under ) return level;
+                    const float slower = ownDies - dies( region );
+                    return slower < 0.5f ? -1e9f : level - dies( region ) * ( under - level ) / slower;
+                };
+                struct Next { const Portal* p = nullptr; int region = -1, from = -1; float straight = 0.0f, out = 0.0f, rated = -1e9f; };
+                auto fills = [ & ]( const Next& n, float straight, int b )
+                {
+                    const float ringing = energy[ size_t( n.from ) * 3 + size_t( b ) ] > 0.0f ? energy[ size_t( n.from ) * 3 + size_t( b ) ] : out.reverberant[ b ];
+                    return ( ringing * n.p->area + straight * 16.0f * kPi ) / Absorption( n.region, b ) * passes( *n.p, b );
+                };
+                // All of them as if nothing stood in between; then a look at the best, till one holds.
+                Next best[ 4 ];
+                for ( int pi : m_exits[ size_t( mySpace ) ] )
+                {
+                    Next n;
+                    n.p = &m_map.portals[ size_t( pi ) ];
+                    const Vec3 to = n.p->center - listener;
+                    const float d2 = Dot( to, to );
+                    if ( d2 > kFar * kFar ) continue;
+                    n.from = m_map.regions[ size_t( n.p->a ) ].space == mySpace ? n.p->a : n.p->b;
+                    n.region = n.from == n.p->a ? n.p->b : n.p->a;
+                    n.straight = shareOf( *n.p );
+                    n.out = passes( *n.p, 1 ) * n.p->area / ( 4.0f * kPi * std::max( d2 * kMetresPerUnit * kMetresPerUnit, std::max( 0.05f, n.p->area ) / ( 2.0f * kPi ) ) );
+                    n.rated = comesOut( fills( n, n.straight, 1 ) * n.out, n.region );
+                    if ( n.rated < kLeast ) continue;
+                    for ( Next& b : best )
+                        if ( n.rated > b.rated ) std::swap( n, b );
+                }
+                Next found;
+                float seen = 0.0f;
+                const Vec3 ears = best[ 0 ].p ? inAir( listener ) : listener;
+                for ( Next& n : best )
+                {
+                    if ( !n.p || n.rated <= found.rated ) break;
+                    // From round a corner of the building you don't hear it: how much of the opening you see
+                    // (its middle and, of a wide one, near both sides; not in the cubes its frame is in).
+                    const Vec3 side = n.p->axisU * std::clamp( 0.5f * n.p->width - 1.5f * m_map.voxel, 0.0f, 0.35f * n.p->width );
+                    const float open = ( float( clear( ears, n.p->center ) ) + float( clear( ears, n.p->center + side ) ) + float( clear( ears, n.p->center - side ) ) ) / 3.0f;
+                    if ( open <= 0.0f ) continue;
+                    n.straight = straightOut( *n.p, n.p->area / Absorption( n.from, 1 ) );
+                    n.rated = comesOut( fills( n, n.straight, 1 ) * n.out * open, n.region );
+                    if ( n.rated >= kLeast && n.rated > found.rated ) { found = n; seen = open; }
+                }
+                if ( found.p )
+                {
+                    out.answers = true;
+                    comesBy( *found.p, found.region );
+                    for ( int b = 0; b < 3; b++ ) out.neighborReverberant[ b ] = fills( found, found.straight, b ) * seen;
+                }
             }
         }
 

@@ -15,6 +15,9 @@
 //    (coupled rooms, the standard balance for a partition with full transmission). A corridor of
 //    stretches thus carries sound on, losing a few dB per stretch, the more absorbent the more. A
 //    vent carries what goes in at one mouth to the other, less the duct model's loss (beta9).
+//  - Back to you, when you both are in one room: a room next to it fills through its opening and rings
+//    longer or louder than yours does, so it answers from there (beta15): the garage you fire in front
+//    of, the hall behind the open door of a small room.
 //
 // Pure functions of the map, the door states and two points: cheap enough to run for every sound
 // on a worker thread several times a second.
@@ -117,6 +120,9 @@ namespace pbs::soundmap
         float entryHalfWidth = 48.0f;
         float entryArea = 0.0f;   // m^2
         float entryPasses[ 3 ] = { 1, 1, 1 };   // how much of it passes, per band (a shut door: its loss)
+        // The sound and you are in one room, and that is a room next to it which answers: it says nothing
+        // about where the sound is.
+        bool answers = false;
         WallSound wall;
     };
 
@@ -193,6 +199,8 @@ namespace pbs::soundmap
         std::vector<float> m_absorption;       // per region: its space's
         std::vector<float> m_cellAbsorption;   // per region: its own (joints inside its space not counted)
         std::vector<float> m_doorOpen;
+        // Per space (Region::space): the openings that lead out of it to another room (no ducts).
+        std::vector<std::vector<int>> m_exits;
 
         // Duct regions (round 12): their voxels in a box, a chamfer distance field from each of their
         // portals, and the legs between their portals (worked out once, at load).

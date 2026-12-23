@@ -2899,6 +2899,7 @@ namespace
 #include "early_tests.h"           // beta10 (the first bounce off the walls)
 #include "wall_tests.h"            // beta13 (walls and floors that carry sound)
 #include "object_tests.h"          // beta10 (cars, props and contraptions)
+#include "answer_tests.h"
 #include "review_tests.h"
 
 void AskForFullSpeed();   // full_speed.cpp
@@ -2910,6 +2911,7 @@ int main( int argc, char** argv )
     if ( argc > 2 && std::string( argv[ 1 ] ) == "frametime" ) return bakeprocess::FrameTimeMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 24.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 4 );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "handover" ) return handover::HandoverMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 16.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 2000 );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "walls" ) return walltests::WallMapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "answers" ) return answertests::MapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "round" ) return walltests::RoundMapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
     if ( argc > 1 && std::string( argv[ 1 ] ) == "contention" ) return handover::ContentionMode( argc > 2 ? std::atof( argv[ 2 ] ) : 10.0 );
     // "handover": only the hand-over test (round 13).
@@ -3037,6 +3039,13 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "answers": only the rooms next to yours that answer a sound in yours (beta15).
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "answers" )
+    {
+        answertests::All();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "review": only the checks from the review of beta13.
     if ( argc > 1 && std::string( argv[ 1 ] ) == "review" )
     {
@@ -3112,7 +3121,8 @@ int main( int argc, char** argv )
         { "TestLookFurther", [] { walltests::TestLookFurther(); } },
         { "TestOnTheFloor", [] { walltests::TestOnTheFloor(); } },
         { "TestWallsInEngine", [] { walltests::TestWallsInEngine(); } },
-        { "All", [] { reviewtests::All(); } },
+        { "Review", [] { reviewtests::All(); } },
+        { "Answers", [] { answertests::All(); } },
         { "TestDeafness", [] { TestDeafness(); } },
         { "TestTown", [] { TestTown(); } },
     };

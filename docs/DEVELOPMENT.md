@@ -100,6 +100,8 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `review` | One check for each mistake the review of beta13 found: layered walls, ways that ran through a roof, terrain, two doorways, switches without a click, reverbs that give way, the string round what stands in the open. |
 | `walls <bsp> [voxel]` | A real map: what a look at the walls costs, and how many steps on the floors above are in plain hearing. |
 | `round <bsp> [voxel]` | A real map: how often a way round what stands in the open is found (from each end, and as you walk), and what a search costs. |
+| `answers` | Only the rooms next to yours that answer a sound in yours (beta15). |
+| `answers <bsp> [voxel]` | A real map: how often and how loud a room answers, and what finding out costs. |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
 | `map <bsp> [voxel]` | Bake a real map from its BSP file with its own seeds and report rooms, portals and times (default voxel 24). |

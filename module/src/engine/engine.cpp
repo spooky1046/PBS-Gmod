@@ -2216,7 +2216,8 @@ namespace pbs
                 sendTo( RoomBusFor( ownBus, 0.0f ), own, v.ownSend );
                 reverbHeard = std::sqrt( std::max( 0.0f, ownEnergy ) + v.wallSend[ 1 ] * v.wallSend[ 1 ] ) * sendGain * m_roomLevel;
             }
-            for ( float& a : near3 ) a *= base * kOtherRoomsBase * std::max( 0.0f, m_settings.otherRooms );
+            // (A room that answers a sound in yours does so as loud as it is, without the +3 dB.)
+            for ( float& a : near3 ) a *= base * ( v.prop.answers ? 1.0f : kOtherRoomsBase ) * std::max( 0.0f, m_settings.otherRooms );
             const float nearAmp = std::sqrt( ( near3[ 0 ] * near3[ 0 ] + near3[ 1 ] * near3[ 1 ] + near3[ 2 ] * near3[ 2 ] ) / 3.0f );
             RoomBus* nearBus = nearRegion >= 0 && ( nearAmp > 1e-5f || v.nearSend.gain > 1e-5f ) ? RoomBusFor( nearRegion, nearAmp ) : nullptr;
             if ( nearBus ) sendTo( nearBus, near3, v.nearSend );
@@ -2444,8 +2445,9 @@ namespace pbs
             }
         }
         // The next room's reverb, from its opening: steers a little (weight 0.5), at the level its
-        // bus plays it (the same sum as the send and RenderRoomBuses).
-        if ( audible && hasProp && v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion && m_roomLevel > 0.0f && v.params.reverbSend > 0.0f )
+        // bus plays it (the same sum as the send and RenderRoomBuses). One that only answers says nothing
+        // about where the sound is.
+        if ( audible && hasProp && !v.prop.answers && v.prop.neighborRegion >= 0 && v.prop.neighborRegion < m_regionCount && m_regions[ v.prop.neighborRegion ].bus != m_blockRegion && m_roomLevel > 0.0f && v.params.reverbSend > 0.0f )
         {
             const Vec3 to = v.prop.entryCenter - m_listener.position;
             const float len = std::sqrt( Dot( to, to ) );
