@@ -2903,6 +2903,7 @@ namespace
 #include "review_tests.h"
 #include "far_tests.h"             // beta15 (how loud far sounds are, and what the room takes of them)
 #include "block_tests.h"           // beta15 (walls that block like real ones, steps on the floor above)
+#include "corner_tests.h"          // beta15 (buildings and hills out in the open)
 
 void AskForFullSpeed();   // full_speed.cpp
 
@@ -2914,6 +2915,7 @@ int main( int argc, char** argv )
     if ( argc > 2 && std::string( argv[ 1 ] ) == "handover" ) return handover::HandoverMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 16.0f, argc > 4 ? std::atoi( argv[ 4 ] ) : 2000 );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "walls" ) return walltests::WallMapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "answers" ) return answertests::MapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
+    if ( argc > 2 && std::string( argv[ 1 ] ) == "outside" ) return cornertests::MapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
     if ( argc > 2 && std::string( argv[ 1 ] ) == "round" ) return walltests::RoundMapMode( argv[ 2 ], argc > 3 ? float( std::atof( argv[ 3 ] ) ) : 32.0f );
     if ( argc > 1 && std::string( argv[ 1 ] ) == "contention" ) return handover::ContentionMode( argc > 2 ? std::atof( argv[ 2 ] ) : 10.0 );
     // "handover": only the hand-over test (round 13).
@@ -3055,6 +3057,13 @@ int main( int argc, char** argv )
         std::printf( "%d checks, %d failed\n", g_checks, g_failed );
         return g_failed == 0 ? 0 : 1;
     }
+    // "outside": only buildings, trees and roofs out in the open.
+    if ( argc > 1 && std::string( argv[ 1 ] ) == "outside" )
+    {
+        cornertests::All();
+        std::printf( "%d checks, %d failed\n", g_checks, g_failed );
+        return g_failed == 0 ? 0 : 1;
+    }
     // "blocks": only what walls take from quiet and loud sounds, and steps on the floor above.
     if ( argc > 1 && std::string( argv[ 1 ] ) == "blocks" )
     {
@@ -3139,6 +3148,10 @@ int main( int argc, char** argv )
         { "TestWallsInEngine", [] { walltests::TestWallsInEngine(); } },
         { "Review", [] { reviewtests::All(); } },
         { "Answers", [] { answertests::All(); } },
+        { "GunPointsAway", [] { fartests::TestGunPointsAway(); } },
+        { "SteadyRoundCorners", [] { cornertests::TestSteadyRoundCorners(); } },
+        { "Buildings", [] { cornertests::TestBehindBuildings(); cornertests::TestTreesAndCars(); cornertests::TestThroughTheDoor(); } },
+        { "OnTheShelter", [] { cornertests::TestOnTheShelter(); } },
         { "RealWalls", [] { blocktests::TestRealWalls(); blocktests::TestStepsUpstairs(); } },
         { "NextDoor", [] { blocktests::TestNextDoorInEngine(); } },
         { "FarGuns", [] { fartests::TestFarGuns(); fartests::TestShare(); } },

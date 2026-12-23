@@ -31,7 +31,7 @@ local cv = {
 	wind = CreateClientConVar( "pbs_wind", "1", true, false, "Air rushing past your ears when you move fast: falling, open vehicles, noclip (0 = off, 1 = full).", 0, 1 ),
 	bodyBlock = CreateClientConVar( "pbs_body_block", "1", true, false, "People and NPCs between you and a sound take a little of its treble (0 = off, 1 = full).", 0, 1 ),
 	ground = CreateClientConVar( "pbs_ground_effect", "1", true, false, "Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection (0 = off, 1 = full).", 0, 1 ),
-	muzzle = CreateClientConVar( "pbs_muzzle", "1", true, false, "Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full).", 0, 1 ),
+	muzzle = CreateClientConVar( "pbs_muzzle", "1", true, false, "Guns are louder and brighter in front of the barrel than behind the shooter; their echo is the same all round (0 = off, 1 = full).", 0, 1 ),
 	otherRooms = CreateClientConVar( "pbs_other_rooms", "1", true, false, "Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3).", 0, 3 ),
 	-- beta10: the first bounce off the walls (module/src/acoustics/early_reflections.h).
 	early = CreateClientConVar( "pbs_early", "1", true, false, "The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound.", 0, 2 ),
@@ -40,6 +40,7 @@ local cv = {
 	walls = CreateClientConVar( "pbs_wall_sound", "1", true, false, "Walls and floors carry sound (needs a sound map): noise next door is heard from the wall, steps and drops upstairs thump through the ceiling. 0 = off, 1 = as worked out, up to 3.", 0, 3 ),
 	-- beta15: walls take from speech and steps what real ones do (module/src/acoustics/occlusion.h, WallPasses).
 	wallsBlock = CreateClientConVar( "pbs_walls_block", "1", true, false, "Walls block speech, steps and other quiet sounds like real walls (needs a sound map and pbs_wall_sound). Guns and explosions come through as before. 0 = off.", 0, 1 ),
+	farCorners = CreateClientConVar( "pbs_far_corners", "1", true, false, "Out in the open, buildings and hills between you and a sound block it (needs a sound map). Doors and corners indoors stay as they are. 0 = off.", 0, 1 ),
 	-- beta15: how far away a gun sounds, and the room round far sounds (module/src/engine/distance.h).
 	fullDistance = CreateClientConVar( "pbs_distance_full", "1", true, false, "Guns, explosions and other very loud sounds get quieter with distance: 0 = hardly, like the normal game, 1 = half as much as in reality, 2 = as much as in reality (from 6 m on).", 0, 2 ),
 	farRoom = CreateClientConVar( "pbs_far_room", "0.5", true, false, "Far sounds in a room that rings: how much you hear the room instead of the sound itself (needs a sound map). 0 = off, 0.5 = half as much as in reality, 1 = as in reality.", 0, 1 ),
@@ -343,18 +344,21 @@ function Engine.ListenerPos()
 end
 
 -- Muzzle directivity: a gun is louder in front of its barrel than behind the shooter (measured
--- muzzle blasts: several dB overall, more in the treble). Returns a volume factor and a treble
--- change in dB for a weapon sound from `ent` heard at `listener`.
+-- muzzle blasts: 15 to 20 dB straight behind a rifle, more in the treble; here 10 dB, or a gun that
+-- points away is lost behind a house). Returns a volume factor, a treble change in dB and what the
+-- rooms and the far echo get on top, for a weapon sound from `ent` heard at `listener`: they hear it
+-- from every side, so they get as much of it whichever way it points (docs/BETA14_PLAN.md, E).
 function Engine.Muzzle( ent, listener )
 	local k = cv.muzzle:GetFloat()
-	if ( k <= 0 or !IsValid( ent ) ) then return 1, 0 end
+	if ( k <= 0 or !IsValid( ent ) ) then return 1, 0, 1 end
 	local shooter = ent:IsWeapon() and ent:GetOwner() or ent
-	if ( !IsValid( shooter ) or shooter == LocalPlayer() or !( shooter:IsPlayer() or shooter:IsNPC() ) ) then return 1, 0 end
+	if ( !IsValid( shooter ) or shooter == LocalPlayer() or !( shooter:IsPlayer() or shooter:IsNPC() ) ) then return 1, 0, 1 end
 	local aim = isfunction( shooter.GetAimVector ) and shooter:GetAimVector() or shooter:GetForward()
 	local to = listener - shooter:EyePos()
-	if ( to:LengthSqr() < 1 ) then return 1, 0 end
+	if ( to:LengthSqr() < 1 ) then return 1, 0, 1 end
 	local behind = ( 1 - aim:Dot( to:GetNormalized() ) ) / 2   -- 0 in front .. 1 straight behind
-	return 10 ^ ( -5 * behind * k / 20 ), -6 * behind * k
+	local gain = 10 ^ ( -10 * behind * k / 20 )
+	return gain, -6 * behind * k, 1 / gain
 end
 
 -- Ground effect: over soft ground the reflection off the ground cancels the middle tones of a
@@ -486,12 +490,12 @@ function Engine.Play( name, pos, vel, opts )
 	-- Explosions: more bass (round 8: they lacked weight).
 	if ( opts.blast ) then lowDb = lowDb + cv.blastBass:GetFloat() end
 	local listener = Engine.ListenerPos()
-	local dip = 0
+	local dip, roomSend = 0, 1
 	if ( !attach ) then
 		-- A gun heard from behind the shooter is quieter and duller than from in front.
 		if ( opts.chan == CHAN_WEAPON and level >= 100 ) then
-			local gain, dull = Engine.Muzzle( opts.ent, listener )
-			volume, highDb, made = volume * gain, highDb + dull, made * gain
+			local gain, dull, rooms = Engine.Muzzle( opts.ent, listener )
+			volume, highDb, made, roomSend = volume * gain, highDb + dull, made * gain, rooms
 		end
 		dip = Engine.GroundDip( pos, listener )
 	end
@@ -510,7 +514,7 @@ function Engine.Play( name, pos, vel, opts )
 		volume, pitch / 100, level, flags, opts.loop == true, delayed, lowDb, highDb, send, cabinExempt,
 		attach != nil, attach and attach.x or 0, attach and attach.y or 0, attach and attach.z or 0, inWater, dip, tailGateDb,
 		!attach and PBS.Map and PBS.Map.GroupOf( opts.ent ) or 0,
-		opts.start or 0, opts.once == true )   -- partway into its file; never looping (cl_files.lua)
+		opts.start or 0, opts.once == true, roomSend )   -- partway into its file; never looping (cl_files.lua)
 	if ( handle == 0 ) then return nil, result or "notloaded" end
 	return handle, nil, made
 end

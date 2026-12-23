@@ -48,6 +48,7 @@ namespace pbs
         {
             Vec3 dir;                          // from the listener
             int space = -1;                    // the acoustic space behind the wall; -1: none, or your own
+            bool own = false;                  // ... your own, over a roof out in the open: only for steps on it
             float passes[ 3 ] = { 0, 0, 0 };   // amplitude straight through it, per band: of a gun
             float quiet[ 3 ] = { 0, 0, 0 };    // ... and of speech (WallPasses)
             Vec3 point, normal;                // on your side of the wall, facing you
@@ -61,9 +62,11 @@ namespace pbs
 
         // visible( a, b ): nothing in between, doors and things that move included. through: how much
         // more than real walls these let through (amplitude; 0 none, OcclusionSettings::through). blocks:
-        // quiet sounds lose what a real wall takes (OcclusionSettings::blocks).
+        // quiet sounds lose what a real wall takes (OcclusionSettings::blocks). outdoors: how far your room
+        // is out in the open (soundmap::OutdoorPlaces): there a roof over you carries steps on it, though it is
+        // your own room up there too.
         void Look( const geo::World& world, const std::vector<AcousticMaterial>& materials, const soundmap::SoundMap& map, Vec3 listener, int listenerSpace,
-            const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through = 1.0f, bool blocks = false );
+            const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through = 1.0f, bool blocks = false, float outdoors = 0.0f );
 
         // level: the sound's (WallPasses). solid( p ): is p in a wall or a floor; without it a floor's thump
         // is only heard from the spot right under it.

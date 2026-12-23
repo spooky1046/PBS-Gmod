@@ -786,12 +786,21 @@ namespace pbs::geo
             if ( it == in.propModels.end() || it->second.hulls.empty() ) { out.stats.propsMissing++; continue; }
             const Transform t = Transform::FromAngles( p.origin, p.angles );
             const int surface = out.SurfaceId( "prop:" + it->second.surface );
+            Vec3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };   // the model's own box
+            for ( const auto& hull : it->second.hulls )
+                for ( const Vec3& v : hull )
+                {
+                    lo = { std::min( lo.x, v.x ), std::min( lo.y, v.y ), std::min( lo.z, v.z ) };
+                    hi = { std::max( hi.x, v.x ), std::max( hi.y, v.y ), std::max( hi.z, v.z ) };
+                }
+            const bool thing = std::max( hi.x - lo.x, hi.y - lo.y ) < 240.0f && hi.z - lo.z < 120.0f;
             for ( const auto& hull : it->second.hulls )
             {
                 std::vector<Vec3> world( hull.size() );
                 for ( size_t v = 0; v < hull.size(); v++ ) world[ v ] = t.Apply( hull[ v ] );
                 ConvexSolid solid;
                 if ( !SolidFromHull( world, surface, solid ) ) continue;
+                solid.thing = thing;
                 for ( size_t v = 0; v + 2 < world.size(); v += 3 )
                 {
                     std::vector<Vec3> tri{ world[ v ], world[ v + 1 ], world[ v + 2 ] };

@@ -103,6 +103,8 @@ module/build/RelWithDebInfo/pbs_soundmap_tests.exe
 | `answers` | Only the rooms next to yours that answer a sound in yours (beta15). |
 | `answers <bsp> [voxel]` | A real map: how often and how loud a room answers, and what finding out costs. |
 | `blocks` | Only what walls take from quiet and loud sounds, and steps on the floor above (beta15). |
+| `outside` | Only what buildings, trees, cars and roofs out in the open take from a sound, and doorways that cost what they did (beta15). |
+| `outside <bsp> [voxel]` | A real map: what buildings and hills take from sounds 10 to 40 m off outside, against until beta14, and what finding the way round costs. |
 | `farther` | Only how loud far sounds are and what the room takes of them (beta15). |
 | `handover` | Only the hand-over test (round 13). |
 | `ultra` | Only the Ultra tests (`ultra_tests.h`, including `TestUltraEstimateRates`). |
@@ -303,11 +305,12 @@ The settings window shows most of them with a description and a cost tag (`OPTIO
 | `pbs_wind` | client | 1 | Air rushing past your ears when you move fast: falling, open vehicles, noclip (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_body_block` | client | 1 | People and NPCs between you and a sound take a little of its treble (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_ground_effect` | client | 1 | Over grass, dirt, sand and snow, far sounds lose some middle tones to the ground's reflection (0 = off, 1 = full). | `cl_engine.lua` |
-| `pbs_muzzle` | client | 1 | Guns are louder and brighter in front of the barrel than behind the shooter (0 = off, 1 = full). | `cl_engine.lua` |
+| `pbs_muzzle` | client | 1 | Guns are louder and brighter in front of the barrel than behind the shooter, up to 10 dB; the rooms and the far echo get the same whichever way they point (0 = off, 1 = full). | `cl_engine.lua` |
 | `pbs_other_rooms` | client | 1 | Sound from other rooms, through doorways and down hallways (0 = none, 1 = default, up to 3). | `cl_engine.lua` |
 | `pbs_early` | client | 1 | The first bounce of a sound off the walls round you, each from its own side (needs a sound map): 0 = off, 1 = sounds within 12 m, 2 = every sound. | `cl_engine.lua` |
 | `pbs_wall_sound` | client | 1 | Walls and floors carry sound (needs a sound map): noise next door from the wall, steps and drops upstairs through the ceiling. 0 = off, up to 3. | `cl_engine.lua` |
 | `pbs_walls_block` | client | 1 | Walls take from speech and steps what real walls take; guns and explosions still come through (needs a sound map and `pbs_wall_sound`). 0 = every sound as until beta14. | `cl_engine.lua` |
+| `pbs_far_corners` | client | 1 | Out in the open, buildings and hills between you and a sound block it (needs a sound map); guns lose half of that. Corners and doors indoors stay as they are. 0 = as until beta14. | `cl_engine.lua` |
 | `pbs_early_level` | client | 1 | How loud the first bounces off the walls are (1 = as the walls reflect them). | `cl_engine.lua` |
 | `pbs_settings_version` | client | 0 | Internal: version of the saved PBS settings. | `cl_engine.lua` |
 | `pbs_notice` | client | 1 | Say in chat when Physically Based Sound can't run. | `cl_loader.lua` |

@@ -224,9 +224,23 @@ sound of level 140 and more loses the first, one of 75 and less the second, and 
 work like that. It needs a sound map and `pbs_wall_sound`: without them nothing would make up for what
 the wall takes, so they keep the first loss.
 
+**Buildings and hills** (beta15, `pbs_far_corners`): an edge indoors costs at most 2 / 4 / 11 dB per 90
+degrees of turn, as walls bring the sound round. Out in the open nothing does, so there an edge takes what
+a barrier takes (`OutdoorEdgeDb`: 14 / 18 / 22 dB at most, 18 / 23 / 28 for a whole way; half for a gun,
+`OutdoorShare`). `OutdoorPlaces` says how far each room is outside: by the sky in its boundary, and what
+opens widely onto such a place (under a shelter, a bridge) counts too. An opening counts as the less open of
+its two rooms, so a house's door costs what it did. `Occlusion::Broad` measures how far to both sides,
+and up and down, the obstacle goes: up to 1 m (trunks, lamp posts, a railing's beam) nothing changes, from
+4 m on all of it counts; a sound keeps that from pass to pass and follows it over about 0.3 s
+(`Occlusion::Width`), as it differs at every step along railings and porches. The whole detour counts at
+least once however the corners share it: two close together would cost nothing. The map's
+own small props (`ConvexSolid::thing`) count as cars and crates (`ThingLossDb`). `Way::outdoor` and
+`DirectPath::bendOut` keep the outdoor part apart, as its limit and the sound's level go over all of it.
+
 **Steps on the floor above** (`ContactLossDb`): by the floor's weight a square metre. If the wall below
 hides the place under the walker, the thump goes along the slab, as long as that is solid all the way,
-to where you can see your ceiling: 9 dB for the junction, 0.5 dB a metre, fading out from 8 to 12 m.
+to where you can see your ceiling: 9 dB for the junction, 0.5 dB a metre, fading out from 8 to 12 m. A
+roof over you out in the open carries them too, though it is the same outdoor room above it.
 
 A sound's place for the walls is worked out by `ProbePoint` in `occlusion.cpp`: it leaves the floor or
 wall it touches on its own side, never through it.

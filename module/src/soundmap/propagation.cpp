@@ -60,6 +60,54 @@ namespace pbs::soundmap
         }
     }
 
+    float OutdoorEdgeDb( float excessMetres, int band )
+    {
+        const float n = 2.0f * std::max( 0.0f, excessMetres ) * kBandHz[ band ] / kSpeedOfSound;
+        return std::min( kOutdoorEdgeDb[ band ], 10.0f * std::log10( 1.0f + 20.0f * n ) );
+    }
+
+    std::vector<float> OutdoorPlaces( const SoundMap& map )
+    {
+        const size_t n = map.regions.size();
+        const auto weight = []( float open ) { return std::clamp( ( open - 0.1f ) / 0.3f, 0.0f, 1.0f ); };
+        const auto spaceOf = [ & ]( int r ) { const int space = map.regions[ size_t( r ) ].space; return size_t( space >= 0 && size_t( space ) < n ? space : r ); };
+        struct Space { float boundary = 0.0f, open = 0.0f, area = 0.0f, outside = 0.0f; };
+        std::vector<Space> spaces( n );
+        for ( size_t r = 0; r < n; r++ )
+        {
+            Space& s = spaces[ spaceOf( int( r ) ) ];
+            s.boundary += map.regions[ r ].surface + map.regions[ r ].openings;
+            s.open += map.regions[ r ].openings;
+        }
+        for ( const Portal& p : map.portals )
+        {
+            const size_t a = spaceOf( p.a ), b = spaceOf( p.b );
+            if ( a == b ) continue;
+            spaces[ a ].area += p.area;
+            spaces[ b ].area += p.area;
+            spaces[ a ].outside += p.area * weight( map.regions[ size_t( p.b ) ].skyFraction );
+            spaces[ b ].outside += p.area * weight( map.regions[ size_t( p.a ) ].skyFraction );
+        }
+        std::vector<float> out( n );
+        for ( size_t r = 0; r < n; r++ )
+        {
+            const Space& s = spaces[ spaceOf( int( r ) ) ];
+            const float sky = map.regions[ r ].skyFraction, open = s.boundary > 0.0f ? std::max( 0.0f, s.open / s.boundary - sky ) : 0.0f;
+            out[ r ] = weight( sky + ( s.area > 0.0f ? open * s.outside / s.area : 0.0f ) );
+        }
+        return out;
+    }
+
+    void Propagator::Turn( const Portal& p, float excessUnits, float degrees, float out[ 3 ], float outdoor[ 3 ] ) const
+    {
+        const float open = farCorners <= 0.0f ? 0.0f : farCorners * std::min( Outdoors( p.a ), Outdoors( p.b ) );
+        for ( int band = 0; band < 3; band++ )
+        {
+            out[ band ] = ( 1.0f - open ) * BendLoss( excessUnits, degrees, band );
+            outdoor[ band ] = open > 0.0f ? open * OutdoorEdgeDb( excessUnits * kMetresPerUnit, band ) : 0.0f;
+        }
+    }
+
     Propagator::Propagator( const SoundMap& map ) : m_map( map )
     {
         const size_t n = map.regions.size();
@@ -86,6 +134,7 @@ namespace pbs::soundmap
                 m_absorption[ r * 3 + size_t( b ) ] = g.space >= 0 && size_t( g.space ) < n ? std::max( 0.5f, space[ size_t( g.space ) * 3 + size_t( b ) ] ) : m_cellAbsorption[ r * 3 + size_t( b ) ];
         }
         m_doorOpen.assign( map.doors.size(), 1.0f );
+        m_outdoors = OutdoorPlaces( map );
         BuildDucts();
         m_exits.resize( n );
         for ( size_t i = 0; i < map.portals.size(); i++ )
@@ -435,9 +484,9 @@ namespace pbs::soundmap
             }
     }
 
-    void Propagator::TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ] ) const
+    void Propagator::TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ], float outdoor[ 3 ] ) const
     {
-        for ( int band = 0; band < 3; band++ ) out[ band ] = 0.0f;
+        for ( int band = 0; band < 3; band++ ) out[ band ] = outdoor[ band ] = 0.0f;
         const Portal& p = m_map.portals[ size_t( portal ) ];
         bool clamped = false;
         const Vec3 x = Through( p, a, b, clamped ), in = x - a, on = b - x;
@@ -445,10 +494,10 @@ namespace pbs::soundmap
         if ( !clamped || lin < 1e-3f || lon < 1e-3f ) return;
         const float turn = std::acos( std::clamp( Dot( in, on ) / ( lin * lon ), -1.0f, 1.0f ) ) * 57.29578f;
         if ( Internal( p ) && turn < 20.0f ) return;   // a joint inside one space, as in Compute
-        for ( int band = 0; band < 3; band++ ) out[ band ] = BendLoss( lin + lon - Length( b - a ), turn, band );
+        Turn( p, lin + lon - Length( b - a ), turn, out, outdoor );
     }
 
-    Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs ) const
+    Propagation Propagator::Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs, int level ) const
     {
         Propagation out;
         const int regions = int( m_map.regions.size() );
@@ -891,7 +940,7 @@ namespace pbs::soundmap
             }
             w.entryHalfWidth = std::max( 48.0f, 0.5f * m_map.portals[ size_t( last ) ].width );
             std::vector<DuctLegSpread> spread( n + 1 );
-            std::vector<std::array<float, 3>> turned( n, { 0.0f, 0.0f, 0.0f } );
+            std::vector<std::array<float, 3>> turned( n, { 0.0f, 0.0f, 0.0f } ), edges( n, { 0.0f, 0.0f, 0.0f } );
             float ductTurn = 0.0f;
             Vec3 at = source;
             for ( size_t i = 0; i < n; i++ )
@@ -914,9 +963,10 @@ namespace pbs::soundmap
                 const bool freeJoint = Internal( p ) && turn < 20.0f;
                 const bool ductJoint = duct[ i ].ok && duct[ i + 1 ].ok;
                 if ( ductJoint && turn >= 10.0f ) ductTurn += turn;
+                if ( bent[ i ] && !freeJoint && !ductJoint ) Turn( p, excess, turn, turned[ i ].data(), edges[ i ].data() );
+                w.AddOutdoor( edges[ i ].data(), OutdoorShare( level ) );
                 for ( int band = 0; band < 3; band++ )
                 {
-                    if ( bent[ i ] && !freeJoint && !ductJoint ) turned[ i ][ size_t( band ) ] = BendLoss( excess, turn, band );
                     w.loss[ band ] += turned[ i ][ size_t( band ) ];
                     w.loss[ band ] += -10.0f * std::log10( std::max( 1e-6f, passes( p, band ) ) );
                 }
@@ -944,7 +994,11 @@ namespace pbs::soundmap
                 {
                     o.portal[ i ] = chain[ size_t( i ) ];
                     o.at[ i ] = x[ size_t( i ) ];
-                    for ( int band = 0; band < 3; band++ ) o.turn[ i ][ band ] = turned[ size_t( i ) ][ size_t( band ) ];
+                    for ( int band = 0; band < 3; band++ )
+                    {
+                        o.turn[ i ][ band ] = turned[ size_t( i ) ][ size_t( band ) ];
+                        o.turnOutdoor[ i ][ band ] = edges[ size_t( i ) ][ size_t( band ) ];
+                    }
                 }
                 for ( int i = 0; i <= o.count; i++ )
                 {

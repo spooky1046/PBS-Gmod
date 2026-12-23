@@ -101,6 +101,7 @@ function Map.PushSettings()
 		through = cv.floor:GetFloat(),
 		walls = PBS.cvars.walls:GetFloat() > 0,
 		blocks = PBS.cvars.wallsBlock:GetBool(),
+		farCorners = PBS.cvars.farCorners:GetFloat(),
 	} )
 	if ( PBS.module.SetReverbSettings ) then
 		PBS.module.SetReverbSettings( {
@@ -131,6 +132,7 @@ end
 cvars.AddChangeCallback( "pbs_early", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_wall_sound", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_walls_block", function() Map.PushSettings() end, "pbs_map" )
+cvars.AddChangeCallback( "pbs_far_corners", function() Map.PushSettings() end, "pbs_map" )
 cvars.AddChangeCallback( "pbs_objects", function( _, old, new )
 	if ( Map.state.phase == "active" and ( ( tonumber( old ) or 0 ) > 0 ) != ( ( tonumber( new ) or 0 ) > 0 ) ) then Map.RefreshObjects() end
 end, "pbs_map_objects" )

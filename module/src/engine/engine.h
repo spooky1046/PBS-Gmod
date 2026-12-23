@@ -59,6 +59,9 @@ namespace pbs
         float lowShelfDb = 0.0f;    // below ~200 Hz
         float highShelfDb = 0.0f;   // above ~3.5 kHz
         float reverbSend = 1.0f;
+        // On top of that, for all that rings and echoes of it: a gun that points away from you is quieter
+        // for you (its volume), but the room hears it from every side (beta15; Lua's Engine.Muzzle).
+        float roomSend = 1.0f;
         bool cabinExempt = false;   // part of the vehicle the listener sits in: never muffled by its cabin
         // Attached to the listener (your own gun, a blast that reached you): played at the
         // listener's position plus attachOffset (world axes), following the listener on the audio
@@ -242,7 +245,13 @@ namespace pbs
         void SetDoorOpen( int door, float open );
         // How a sound at `source` travels to `listener` through the sound map (diagnostics,
         // pbs_why). Game thread.
-        soundmap::Propagation Travel( Vec3 listener, Vec3 source ) const { return !m_propagator ? soundmap::Propagation{} : m_occlusion ? m_occlusion->Travel( *m_propagator, listener, source ) : m_propagator->Compute( listener, source ); }
+        soundmap::Propagation Travel( Vec3 listener, Vec3 source ) const
+        {
+            if ( !m_propagator ) return {};
+            if ( !m_occlusion ) return m_propagator->Compute( listener, source );
+            m_propagator->farCorners = m_occlusion->Settings().farCorners;
+            return m_occlusion->Travel( *m_propagator, listener, source );
+        }
 
         // How much of a sound PBS doesn't play itself (voice chat, a video on a screen) reaches you:
         // 0..1 of what it is in plain view at that distance (mid band; straight, through walls, round

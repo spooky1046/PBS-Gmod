@@ -51,6 +51,9 @@ namespace pbs::geo
         SolidKind kind = SolidKind::Block;
         int brush = -1;              // BSP brush it came from (-1 for props), for diagnosis
         uint32_t contents = 0;
+        // Part of a map prop no larger than a car: sound goes round it as round one a player put there
+        // (ThingLossDb), not as round a building.
+        bool thing = false;
     };
 
     struct TriangleMesh

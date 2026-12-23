@@ -47,6 +47,26 @@ namespace pbs::soundmap
         return kPer90[ band ] * ( degrees > 0.0f ? degrees : 0.0f ) / 90.0f;
     }
 
+    // beta15 (docs/BETA14_PLAN.md, B): out in the open nothing brings the sound round to you, so there an
+    // edge takes what a barrier takes: 10 log10( 1 + 20 N ), N = 2 x the detour / the wavelength (ISO
+    // 9613-2 has 3 + 20 N, which would step by 5 dB at the shadow line), at most 14 / 18 / 22 dB per edge
+    // and 18 / 23 / 28 for a whole way (the standard: 20 and 25 in every band). Loud sounds lose half of
+    // it (a gun; level 75 all of it), so that a shot behind a house isn't gone. The limits are to be tuned
+    // by ear.
+    constexpr float kOutdoorEdgeDb[ 3 ] = { 14.0f, 18.0f, 22.0f };
+    constexpr float kOutdoorWayDb[ 3 ] = { 18.0f, 23.0f, 28.0f };
+    float OutdoorEdgeDb( float excessMetres, int band );
+    // How much of it a sound of this level loses: 1 up to 75, half from 140 on.
+    inline float OutdoorShare( int level )
+    {
+        const float t = float( level - 75 ) / 65.0f;
+        return 1.0f - 0.5f * ( t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t );
+    }
+    // How far each room is out in the open: 0 up to a tenth of its boundary open to the sky, 1 from 0.4 on.
+    // What opens onto such a place counts like sky, so that the air under a shelter's roof or a bridge is
+    // outside too, and a room with a door and a window isn't.
+    std::vector<float> OutdoorPlaces( const SoundMap& map );
+
     struct Way
     {
         Vec3 from;                   // the last opening's point on the way: where it seems to come from
@@ -58,6 +78,19 @@ namespace pbs::soundmap
         // round 12: DuctSpread).
         float spread = 0.0f;
         float loss[ 3 ] = { 0, 0, 0 };   // dB per band from bending and doors (not distance); in ducts, their walls and bends too
+        // What the edges out in the open take, all together: `loss` has it in it, limited
+        // (kOutdoorWayDb) and by the sound's level (OutdoorShare). AddOutdoor keeps the two in step.
+        float outdoor[ 3 ] = { 0, 0, 0 };
+        void AddOutdoor( const float db[ 3 ], float share )
+        {
+            for ( int b = 0; b < 3; b++ )
+            {
+                const float before = outdoor[ b ] < kOutdoorWayDb[ b ] ? outdoor[ b ] : kOutdoorWayDb[ b ];
+                outdoor[ b ] = outdoor[ b ] + db[ b ] > 0.0f ? outdoor[ b ] + db[ b ] : 0.0f;
+                const float after = outdoor[ b ] < kOutdoorWayDb[ b ] ? outdoor[ b ] : kOutdoorWayDb[ b ];
+                loss[ b ] += share * ( after - before );
+            }
+        }
         int portals = 0;             // openings passed
         int entry = -1;              // the portal it enters your room by
         float entryHalfWidth = 48.0f;   // half the entry opening's width (at least 48 u), for the crossfade
@@ -142,6 +175,7 @@ namespace pbs::soundmap
             Vec3 at[ kMost ];
             int region[ kMost + 1 ];       // the room leg k runs in (0: from the sound, count: to you)
             float turn[ kMost ][ 3 ];      // dB the way loses by turning at each opening, in its loss
+            float turnOutdoor[ kMost ][ 3 ];   // ... and between two rooms out in the open, in its outdoor
             uint32_t ducts = 0;            // bit k: leg k runs along a duct
         } openings[ kWays ];
         Way ways[ kWays ];                 // strongest first, as the openings
@@ -152,6 +186,8 @@ namespace pbs::soundmap
     {
     public:
         explicit Propagator( const SoundMap& map );
+        // How far a room is out in the open, 0 to 1 (OutdoorPlaces).
+        float Outdoors( int region ) const { return m_outdoors[ size_t( region ) ]; }
         // The map it reads (round 13: one built off the game thread is copied for that map only).
         const SoundMap& Map() const { return m_map; }
 
@@ -162,15 +198,18 @@ namespace pbs::soundmap
         // A shut door's loss per band (dB): a solid wooden door (mass law, ~25 kg/m^2).
         float closedDoorLoss[ 3 ] = { 20.0f, 30.0f, 35.0f };
         int maxHops = 12;
+        // Edges out in the open take what a barrier takes (kOutdoorEdgeDb): 1, or 0 as until beta14. An
+        // opening counts as the less open of its two rooms: a house's door costs what it always did.
+        float farCorners = 1.0f;
 
         Propagation Compute( Vec3 listener, Vec3 source ) const;
-        // The same with the rooms already decided (e.g. by HoldRegion); -1 looks one up.
-        Propagation Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs = nullptr ) const;
+        // The same with the rooms already decided (e.g. by HoldRegion); -1 looks one up. level: the sound's.
+        Propagation Compute( Vec3 listener, Vec3 source, int listenerRegion, int sourceRegion, WayLegs* legs = nullptr, int level = 75 ) const;
         // How strong a way is (spreading over its spreading length, and the mid-band loss).
         static float Strength( const Way& w );
         static void SortWays( Way* ways, int count, WayLegs::Openings* openings );   // strongest first
-        // dB lost by turning at an opening on the way from a to b.
-        void TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ] ) const;
+        // dB lost by turning at an opening on the way from a to b; outdoor: the part of an edge in the open.
+        void TurnLoss( int portal, Vec3 a, Vec3 b, float out[ 3 ], float outdoor[ 3 ] ) const;
 
         // A room with hysteresis (round 11, directions.md 4.3): a point that steps into another room
         // counts there only after 2 calls in a row (50 ms at the worker's 40 Hz) or once it is a
@@ -196,10 +235,13 @@ namespace pbs::soundmap
         DuctLeg DuctPath( int region, Vec3 from, int portal ) const;
 
     private:
+        void Turn( const Portal& p, float excessUnits, float degrees, float out[ 3 ], float outdoor[ 3 ] ) const;
+
         const SoundMap& m_map;
         std::vector<float> m_absorption;       // per region: its space's
         std::vector<float> m_cellAbsorption;   // per region: its own (joints inside its space not counted)
         std::vector<float> m_doorOpen;
+        std::vector<float> m_outdoors;         // per region
         // Per space (Region::space): the openings that lead out of it to another room (no ducts).
         std::vector<std::vector<int>> m_exits;
 

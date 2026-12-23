@@ -234,7 +234,7 @@ namespace pbs
         bool Finite( const PlayParams& p )
         {
             return Finite( p.position ) && Finite( p.velocity ) && Finite( p.attachOffset ) && Finite( p.volume ) && Finite( p.pitch ) &&
-                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb ) && Finite( p.startSeconds );
+                   Finite( p.lowShelfDb ) && Finite( p.highShelfDb ) && Finite( p.reverbSend ) && Finite( p.roomSend ) && Finite( p.groundDipDb ) && Finite( p.tailGateDb ) && Finite( p.startSeconds );
         }
         bool Finite( const ListenerState& l ) { return Finite( l.position ) && Finite( l.forward ) && Finite( l.up ) && Finite( l.velocity ); }
         bool Finite( const Body& b ) { return Finite( b.bottom ) && Finite( b.top ) && Finite( b.radius ); }
@@ -1993,8 +1993,13 @@ namespace pbs
         }
         const float mediumGain = std::pow( 10.0f, v.mediumDb / 20.0f );
 
-        // Ground effect: over soft ground at a distance, the middle tones cancel (Lua's estimate).
-        if ( v.params.groundDipDb < -0.1f ) v.ground.Process( in, block, 500.0f, 0.7f, std::max( -15.0f, v.params.groundDipDb ), m_config.sampleRate );
+        // Ground effect: over soft ground at a distance, the middle tones cancel (Lua's estimate). For as
+        // much of the sound as you see: what a building or a hill takes has the ground's part in it.
+        if ( v.params.groundDipDb < -0.1f )
+        {
+            const float seen = v.usePath ? std::clamp( v.pathApplied.occlusion, 0.0f, 1.0f ) : 1.0f;
+            v.ground.Process( in, block, 500.0f, 0.7f, std::max( -15.0f, v.params.groundDipDb ) * seen, m_config.sampleRate );
+        }
 
         // People and NPCs in the way: each takes about 3 dB of treble (up to 9), eased.
         float bodyTarget = 0.0f;
@@ -2105,7 +2110,7 @@ namespace pbs
                 if ( v.reverbSpot == -2 ) v.reverbSpot = m_reflections->SpotFor( v.position );
                 if ( v.reverbSpot >= 0 && !m_reflections->SpotLive( v.reverbSpot ) ) v.reverbSpot = -1;
                 float* bus = v.reverbSpot >= 0 ? m_spotSend[ size_t( v.reverbSpot ) ].data() : m_send.data();
-                const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * std::max( 0.0f, v.params.reverbSend ) * medium * ( v.reverbSpot >= 0 ? 1.0f : through );
+                const float send = std::sqrt( distanceGain ) * v.volume * v.fadeGain * std::max( 0.0f, v.params.reverbSend * v.params.roomSend ) * medium * ( v.reverbSpot >= 0 ? 1.0f : through );
                 const float sendStart = v.appliedSend < 0.0f ? send : v.appliedSend;
                 const float sendStep = ( send - sendStart ) / float( block );
                 for ( int i = 0; i < block; i++ ) bus[ i ] += in[ i ] * ( sendStart + sendStep * float( i + 1 ) );
@@ -2115,7 +2120,7 @@ namespace pbs
             // file has recorded; through the walls like the reverb.
             if ( v.params.level >= 100 )
             {
-                const float far = std::sqrt( distanceGain ) * v.volume * v.fadeGain * medium * through;
+                const float far = std::sqrt( distanceGain ) * v.volume * v.fadeGain * std::max( 0.0f, v.params.roomSend ) * medium * through;
                 const float farStart = v.appliedFar < 0.0f ? far : v.appliedFar;
                 const float farStep = ( far - farStart ) / float( block );
                 for ( int i = 0; i < block; i++ ) m_farSend[ size_t( i ) ] += in[ i ] * ( farStart + farStep * float( i + 1 ) );
@@ -2136,6 +2141,7 @@ namespace pbs
             if ( roomSends && hasProp && v.prop.sourceRegion >= 0 && distanceGain > 1e-5f && !( flags & ( SOUND_DRYMIX | SOUND_OMNI ) ) && ( m_settings.farRoom > 0.0f || v.farShare > 0.0f ) )
             {
                 const RegionAcoustic& room = m_regions[ v.prop.sourceRegion ];
+                // (Without roomSend: a gun that points away hands over no less for it.)
                 const float k = m_roomLevel * std::max( 0.0f, v.params.reverbSend ) * ( m_listenerInWater ? 0.15f : 1.0f );
                 const float fade = DistanceFade( metres, v.params.level, m_settings.distance );
                 plain = GameDistanceGain( metres, v.params.level, m_settings.distance );
@@ -2247,7 +2253,7 @@ namespace pbs
                 v.nearBus = nearBusId;
             }
             const float medium = mediumGain * ( m_listenerInWater ? 0.15f : 1.0f );
-            const float sendGain = std::max( 0.0f, v.params.reverbSend ) * medium * DistanceFade( travel, v.params.level, m_settings.distance );
+            const float sendGain = std::max( 0.0f, v.params.reverbSend * v.params.roomSend ) * medium * DistanceFade( travel, v.params.level, m_settings.distance );
             const float base = v.volume * v.fadeGain * sendGain;
             // What rings in a room, per band (beta14, review 3's N8). The room's reverb already gives
             // each band its share of the room (a flat send comes out with the bass its long bass
@@ -2349,7 +2355,7 @@ namespace pbs
             b.straight = metres;
             b.level = v.params.level;
             b.distance = &m_settings.distance;
-            const float send = std::max( 0.0f, v.params.reverbSend ) * mediumGain * ( m_listenerInWater ? 0.15f : 1.0f ) * m_settings.earlyLevel * m_roomLevel;
+            const float send = std::max( 0.0f, v.params.reverbSend * v.params.roomSend ) * mediumGain * ( m_listenerInWater ? 0.15f : 1.0f ) * m_settings.earlyLevel * m_roomLevel;
             // Far off they go with the room (ShareWithRoom): what they lose rings on in yours instead. Taken
             // from the bounces as they play, not from the sound as it is now: a shot is over by then.
             RoomBus* takes = v.farBounce < 1.0f && m_roomLevel > 1e-3f ? RoomBusFor( v.ownBus, 0.0f ) : nullptr;
@@ -2525,14 +2531,15 @@ namespace pbs
         if ( audible )
         {
             const soundmap::WallSound& wall = v.prop.wall;
-            const float strength = otherRoom && !( flags & SOUND_OMNI ) ? std::max( 0.0f, m_settings.wallSound ) : 0.0f;
+            // (In your own room only a step on a roof over you, out in the open: contact, never heard.)
+            const float strength = hasProp && !( flags & SOUND_OMNI ) ? std::max( 0.0f, m_settings.wallSound ) : 0.0f;
             const float ease = v.appliedGain < 0.0f ? 1.0f : 1.0f - std::exp( -float( block ) / ( float( m_config.sampleRate ) * 0.06f ) );
             const Vec3 toContact = wall.contactFrom - m_listener.position;
             const float contactLen = std::sqrt( Dot( toContact, toContact ) );
             float target[ 2 ][ 3 ] = {};
-            if ( strength > 0.0f && wall.heard && !( flags & SOUND_DRYMIX ) )
+            if ( strength > 0.0f && otherRoom && wall.heard && !( flags & SOUND_DRYMIX ) )
             {
-                const float field = DistanceFade( metres, v.params.level, m_settings.distance ) * m_roomLevel * std::max( 0.0f, v.params.reverbSend );
+                const float field = DistanceFade( metres, v.params.level, m_settings.distance ) * m_roomLevel * std::max( 0.0f, v.params.reverbSend * v.params.roomSend );
                 for ( int b = 0; b < 3; b++ ) target[ 0 ][ b ] = strength * field * std::sqrt( std::max( 0.0f, v.prop.sourceRoomReverberant[ b ] * wall.share[ b ] ) );
             }
             if ( strength > 0.0f && wall.contact && ( flags & SOUND_CONTACT ) )
@@ -2575,7 +2582,7 @@ namespace pbs
                 a.weight = 0.5f;
                 a.dry = false;
                 for ( int b = 0; b < 3; b++ )
-                    a.e[ b ] = std::max( 0.0f, v.prop.neighborReverberant[ b ] * v.prop.entryPasses[ b ] ) * fade * fade * boost * boost * v.params.reverbSend * v.params.reverbSend
+                    a.e[ b ] = std::max( 0.0f, v.prop.neighborReverberant[ b ] * v.prop.entryPasses[ b ] ) * fade * fade * boost * boost * v.params.reverbSend * v.params.reverbSend * v.params.roomSend * v.params.roomSend
                         * m_roomLevel * m_roomLevel * area / ( 12.566371f * d2 ) * farSend * farSend;
             }
         }

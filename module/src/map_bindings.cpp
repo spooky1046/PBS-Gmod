@@ -807,6 +807,7 @@ namespace pbs
             s.through = std::clamp( TableNumber( LUA, 1, "through", s.through ), 0.0f, 4.0f );
             s.walls = TableBool( LUA, 1, "walls", s.walls );
             s.blocks = TableBool( LUA, 1, "blocks", s.blocks );
+            s.farCorners = std::clamp( TableNumber( LUA, 1, "farCorners", s.farCorners ), 0.0f, 1.0f );
             if ( Occ() ) Occ()->SetSettings( s );
             return 0;
         }

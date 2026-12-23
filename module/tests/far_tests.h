@@ -178,6 +178,49 @@ namespace fartests
         rig.engine.Shutdown();
     }
 
+    // A gun 20 m off that points away from you: 10 dB quieter for you, and the hall rings as loud
+    // (PlayParams::roomSend; docs/BETA14_PLAN.md, E). The shares of the room and the distance are on.
+    void TestGunPointsAway()
+    {
+        std::puts( "a gun that points away: quieter, its echo isn't" );
+        Scene s( 0.08f );
+        auto m = std::make_shared<SoundMap>();
+        EngineRig rig;
+        if ( !Hall( s, *m ) || !rig.Start() ) { Check( false, "the hall bakes, the engine starts" ); return; }
+        rig.Use( s, m );
+        auto noise = MakeNoise( rig.engine.SampleRate() );
+        noise.frames = rig.engine.SampleRate() / 20;
+        noise.samples.resize( size_t( noise.frames * noise.channels ) );
+        const SoundId burst = rig.engine.Sounds().AddMade( "burst", std::move( noise ) );
+        double shot[ 2 ] = {}, ring[ 2 ] = {};
+        for ( int k = 0; k < 4; k++ )   // at you and away; without rooms for the shot itself, then with them
+        {
+            const bool away = k % 2 == 1, rooms = k >= 2;
+            Set( rig, 0.5f, 1.0f, 0.0f );
+            rig.ReverbLevel( rooms ? 0.42f : 0.0f );
+            ListenerState l;
+            l.position = { 847, 330, 64 };
+            rig.engine.SetListener( l );
+            for ( int i = 0; i < 200 && ( i < 5 || rig.engine.Stats().roomReverbs > 0 ); i++ ) { rig.Render( 0.1f ); if ( i < 5 ) std::this_thread::sleep_for( std::chrono::milliseconds( 20 ) ); }
+            PlayParams p;
+            p.sound = burst;
+            p.position = { 60, 330, 64 };
+            p.level = 140;
+            p.reverbSend = 0.6f;
+            p.volume = away ? std::pow( 10.0f, -0.5f ) : 1.0f;
+            p.roomSend = 1.0f / p.volume;
+            const VoiceHandle h = rig.engine.Play( p );
+            Propagation way;
+            for ( int i = 0; i < 400 && !rig.engine.GetOcclusion()->PropagationFor( ( h & 0xFFFF ) - 1, uint16_t( h >> 16 ), way ); i++ ) std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+            const double first = BandDb( rig.Render( 0.05f ), 2500.0f ).Both();
+            rig.Render( 0.1f );
+            const double after = BandDb( rig.Render( 0.4f ), 2500.0f ).Both();
+            if ( !rooms ) shot[ away ] = first; else ring[ away ] = after;
+        }
+        Check( std::fabs( shot[ 0 ] - shot[ 1 ] - 10.0 ) < 0.5 && std::fabs( ring[ 0 ] - ring[ 1 ] ) < 0.5, Fmt( "pointing away: the shot itself %+.1f dB, the hall's ring %+.1f", shot[ 1 ] - shot[ 0 ], ring[ 1 ] - ring[ 0 ] ) );
+        rig.engine.Shutdown();
+    }
+
     // Outside there is no room to give anything to; and what distance takes doesn't come back as reverb.
     void TestInTheOpen()
     {
@@ -230,6 +273,7 @@ namespace fartests
         TestFarGuns();
         TestShare();
         TestHallTakesItsShare();
+        TestGunPointsAway();
         TestInTheOpen();
         TestWalkOut();
     }

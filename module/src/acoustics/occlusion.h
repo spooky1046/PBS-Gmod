@@ -84,6 +84,9 @@ namespace pbs
         // Walls take from quiet sounds what real ones do (AcousticMaterial::quiet). Only together with
         // `walls` and a sound map: without them nothing would be left of a step on the floor above.
         bool blocks = true;
+        // Buildings and hills between you and a sound out in the open take what a barrier takes
+        // (soundmap::OutdoorEdgeDb), with a sound map: 1, or 0 as until beta14.
+        float farCorners = 1.0f;
     };
 
     struct DirectPath
@@ -97,6 +100,9 @@ namespace pbs
         float bend[ 3 ] = { 0.0f, 0.0f, 0.0f };
         float bendLength = 0.0f;         // units
         Vec3 bendFrom;
+        // What `bend` is made of, dB: edges indoors (and things), and edges out in the open before their
+        // limit for a whole way and the sound's level.
+        float bendIn[ 3 ] = { 0.0f, 0.0f, 0.0f }, bendOut[ 3 ] = { 0.0f, 0.0f, 0.0f };
     };
 
     // Loss in dB of bending round an edge with a detour of excessMetres, at a frequency
@@ -139,6 +145,7 @@ namespace pbs
         bool HasWorld() const;
         bool WorldLoaded() const { return m_worldFlag.load( std::memory_order_relaxed ); }   // lock-free (audio thread)
         void SetSettings( const OcclusionSettings& settings );
+        OcclusionSettings Settings() const { std::lock_guard<std::mutex> lock( m_mutex ); return m_settings; }
 
         void SetListener( Vec3 ear );
         // group: what the sound belongs to (see SetShapeObject). -1: what it was (nothing, for a new generation).
@@ -170,7 +177,11 @@ namespace pbs
         // Like Compute, but it keeps the corner(s) found on the previous call while their legs stay
         // clear, and grows the chain when the listener walks past a new corner (the worker's
         // per-voice behaviour, exposed for tests). Reset `hold` for a new sound or a teleport.
-        struct BendHold { std::vector<Vec3> corners; bool has = false; };
+        // How broad what hides a sound is (Broad) and how far outside the way round it goes, kept from pass
+        // to pass: looked at again every fourth one and followed gently (about 0.3 s). Among railings and
+        // along a porch both can be another thing at every step.
+        struct Width { float value = -1.0f, place = 1.0f, seen = 0.0f, seenPlace = 1.0f; int pass = 0, looked = 0, followed = 0; };
+        struct BendHold { std::vector<Vec3> corners; bool has = false; Width width; };
         // full: a fresh search (else only the held corners are re-checked, as on the worker's
         // passes between searches).
         DirectPath ComputeHold( Vec3 listener, Vec3 source, BendHold& hold, bool full = true ) const;
@@ -199,7 +210,7 @@ namespace pbs
         // the spot: for tests and the debug view. walk: what one that moves keeps from step to step, as
         // the worker does (made at the first call).
         struct Walk;
-        soundmap::Propagation Travel( const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, std::shared_ptr<Walk>* walk = nullptr ) const;
+        soundmap::Propagation Travel( const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, std::shared_ptr<Walk>* walk = nullptr, int level = 75, int searches = 1 << 30 ) const;
         // Wall crossings along a line, for tests and the debug view: material and metres.
         struct Crossing { int material; float metres; };
         std::vector<Crossing> Crossings( Vec3 a, Vec3 b ) const;
@@ -247,9 +258,11 @@ namespace pbs
             std::vector<float> doorOpen;
             std::shared_ptr<const soundmap::Propagator> builtPropagator;
             // For the sound at hand (Aim): what it belongs to, and the objects either end is inside of.
-            int group = 0;
+            int group = 0, level = 75;
             std::vector<int> inside;
             bool blocks = false;             // OcclusionSettings::blocks, with all it needs
+            std::shared_ptr<const std::vector<float>> outdoors;   // soundmap::OutdoorPlaces of soundMap
+            Width* width = nullptr;          // of the sound being worked on, while its held way is looked at
         };
         // Puts both ends out of what they are stuck in (the ear only when it is in a wall).
         static void Aim( Snapshot& s, Vec3& listener, Vec3& source, int group );
@@ -259,7 +272,14 @@ namespace pbs
         // those that don't count for the sound at hand.
         template <class F> static void EachCrossed( const Snapshot& s, Vec3 a, Vec3 b, F&& visit );
         static bool InsideObject( const Snapshot& s, Vec3 p );
-        static bool OnlyThings( const Snapshot& s, Vec3 a, Vec3 b );   // no wall and no door on the line a-b
+        // No wall and no door on the line a-b; mapProps: the map's own small props are things too.
+        static bool OnlyThings( const Snapshot& s, Vec3 a, Vec3 b, bool mapProps = false );
+        // How much of a building stands on the line a-b, 0 to 1, by how far it goes to the sides, or up and
+        // down when that is less: up to 1 m (a trunk, a lamp post, a railing's beam) nothing, as sound comes
+        // past both sides of it; from 4 m on all. corner: where the way round was found.
+        float Broad( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner ) const;
+        // The same through Snapshot::width, if there is one, and with it place (0 to 1, how far outside).
+        float BroadHeld( const Snapshot& s, Vec3 a, Vec3 b, Vec3 corner, float& place ) const;
 
         struct Slot
         {
@@ -273,7 +293,7 @@ namespace pbs
         };
 
         // Worker: the last bending result per slot, reused between searches.
-        struct BendCache { uint16_t generation = 0; bool searched = false; bool hasCorner = false; std::vector<Vec3> corners; };
+        struct BendCache { uint16_t generation = 0; bool searched = false; bool hasCorner = false; std::vector<Vec3> corners; Width width; };
 
         struct SourceInput
         {
@@ -298,9 +318,9 @@ namespace pbs
         // keeps (each pushed a little into the open) are written to foundCorners when given.
         void Bend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, DirectPath& r, std::vector<Vec3>* foundCorners = nullptr ) const;
         // Loss of a way round a known chain of corners (listener -> corners... -> source).
-        void Finish( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& corners, DirectPath& r, std::vector<Vec3>* foundCorners ) const;
+        void Finish( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& corners, DirectPath& r, std::vector<Vec3>* foundCorners, float open = -1.0f ) const;
         // Re-check a held chain's legs (2-3 rays); recompute the loss when every leg is still clear.
-        bool Rebend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& corners, DirectPath& r ) const;
+        bool Rebend( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& corners, DirectPath& r, float open = -1.0f ) const;
         // Grow a held chain by one corner when the listener walks past it (cap on the corner count).
         bool ExtendChain( const Snapshot& s, Vec3 listener, Vec3 source, const std::vector<Vec3>& near, std::vector<Vec3>& held, DirectPath& r, int cap, float direct ) const;
         // One search step that holds the previous corner(s): a fresh search (full) or a cheap re-check.
@@ -319,6 +339,7 @@ namespace pbs
         struct LegBend
         {
             float loss[ 3 ] = { 0, 0, 0 };       // dB
+            float outdoor[ 3 ] = { 0, 0, 0 };    // dB at edges out in the open (Way::outdoor)
             float extra = 0.0f;                  // units it is longer than the straight line
             Vec3 corners[ kLegCorners ];         // from the leg's free end (you, the sound) to the opening
             int count = 0;                       // 0: no way round found
@@ -337,11 +358,11 @@ namespace pbs
         };
         // The way round from a leg's free end to an opening's mouth in that room (way_round.h); the
         // corners held from before are kept unless the new way is clearly shorter.
-        bool LegRound( const Snapshot& bare, const soundmap::SoundMap& map, int region, Vec3 end, Vec3 mouth, const LegBend* held, way::Search& search, LegBend& out ) const;
-        bool LegAlong( const Snapshot& bare, Vec3 end, Vec3 mouth, const Vec3* corners, int count, LegBend& out ) const;   // by these corners (a few rays), if they are clear
+        bool LegRound( const Snapshot& bare, const soundmap::SoundMap& map, int region, Vec3 end, Vec3 mouth, const LegBend* held, way::Search& search, float open, LegBend& out ) const;
+        bool LegAlong( const Snapshot& bare, Vec3 end, Vec3 mouth, const Vec3* corners, int count, float open, LegBend& out ) const;   // by these corners (a few rays), if they are clear
         // bare: a snapshot of the map alone. who: the sound (its slot and generation). searches: what
         // looking for ways round may still cost, in cubes of air (a thousand take about half a millisecond).
-        void BendLegs( const Snapshot& bare, const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, soundmap::WayLegs& legs, soundmap::Propagation& prop, LegCache& cache, uint32_t who, int& searches ) const;
+        void BendLegs( const Snapshot& bare, const soundmap::Propagator& rooms, Vec3 listener, Vec3 source, soundmap::WayLegs& legs, soundmap::Propagation& prop, LegCache& cache, uint32_t who, int level, int& searches ) const;
         void Worker();
 
         mutable std::mutex m_mutex;          // guards everything below up to the slots
@@ -376,6 +397,7 @@ namespace pbs
         std::atomic<bool> m_newSource{ false };   // set under m_mutex: a sound started, run a pass now (or take it in mid-pass)
 
         std::shared_ptr<const soundmap::SoundMap> m_soundMap;   // guarded by m_mutex
+        std::shared_ptr<const std::vector<float>> m_outdoors;   // ... and how far its rooms are out in the open
         std::shared_ptr<const soundmap::Propagator> m_builtPropagator;   // guarded by m_mutex: m_soundMap's, or null
         std::vector<float> m_doorOpen;                          // guarded by m_mutex
         // Published per voice with a sequence count (writer: worker; reader: audio thread).

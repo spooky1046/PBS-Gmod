@@ -39,7 +39,7 @@ namespace pbs::walls
     }
 
     void Look( const geo::World& world, const std::vector<AcousticMaterial>& materials, const soundmap::SoundMap& map, Vec3 listener, int listenerSpace,
-        const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through, bool blocks )
+        const std::function<bool( Vec3, Vec3 )>& visible, std::vector<Ray>& rays, float through, bool blocks, float outdoors )
     {
         const std::vector<Vec3>& sphere = Sphere();
         rays.assign( sphere.size(), Ray{} );
@@ -105,7 +105,10 @@ namespace pbs::walls
                 if ( gap < 8.0f ) break;                  // beyond reach
                 const int space = SpaceAt( map, a - ray.normal * ( run.t1 * length + std::min( 24.0f, gap * 0.5f ) ) );
                 if ( space < 0 ) continue;                // outside the map between two shells
-                if ( space == listenerSpace ) break;      // a pillar: your own room goes on behind it
+                // A pillar: your own room goes on behind it. But a roof out in the open (a shelter, a
+                // bridge) carries steps on it down to you.
+                ray.own = space == listenerSpace;
+                if ( ray.own && ( outdoors < 0.05f || ray.normal.z > -0.7f ) ) break;
                 ray.space = space;
                 ray.depth = run.t1 * length - 1.0f;
                 ray.middle = middle;
@@ -121,7 +124,7 @@ namespace pbs::walls
                 }
                 WallPasses( passes, passes, 1.0f, through, ray.passes );
                 WallPasses( passes, quiet, blocks ? 0.0f : 1.0f, through, ray.quiet );
-                ray.through = through;
+                ray.through = ray.own ? through * outdoors : through;
                 break;
             }
         }
@@ -158,7 +161,7 @@ namespace pbs::walls
                 if ( off < under.off ) under = { &ray, gap, off };
                 if ( ray.area > 0.0f && off < own.off ) own = { &ray, gap, off };
             }
-            if ( ray.space != sourceSpace ) continue;
+            if ( ray.own || ray.space != sourceSpace ) continue;
             float w = 0.0f;
             for ( int b = 0; b < 3; b++ )
             {
