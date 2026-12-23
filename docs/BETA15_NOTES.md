@@ -41,5 +41,7 @@ indoors.
   over 1.5 dB while walking. With 48 sounds at once PBS's background work takes 2.2 ms a pass
   (2.1 before), forty times a second and beside the game.
 - **By reviewers:** three read all of it in two rounds. They found no crash; what they did find is fixed.
-- **Not checked yet:** frames per second in a busy fight, and how it sounds to a person. That last one is
-  yours.
+- **Frame rate:** in a busy scene on gm_construct (64 props knocking about, NPCs walking) PBS's own work
+  takes 0.35 ms of each frame, about 2 % at 60 frames a second. With and without PBS the frame rate
+  swung more by itself than any difference between them, as other programs were running.
+- **Not checked yet:** how it sounds to a person. That one is yours.
